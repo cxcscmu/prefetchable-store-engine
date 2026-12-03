@@ -16,7 +16,8 @@ All integers in binary files are little-endian. "Row-major" means the last dimen
   moved-store.json          the manifest (section 2): the file the engine opens first
   config.json, generation_config.json, chat_template.jinja, tokenizer.json, tokenizer_config.json, ...
                             copied from the release as released
-  LICENSE, README.md        the release's licence; the model card
+  LICENSE, README.md        the release's licence (Inkling 2 Mini also NOTICE.md); the model card
+  sha256.txt                optional: file hashes for `shasum -a 256 -c`
   resident.safetensors      every non-expert tensor of the text model, as released (bf16; Inkling 2 Mini also f32)
   store/meta.json           the converter's own description of the records (the manifest repeats what the engine needs)
   store/layer_XX.bin        the routed experts of physical layer XX (section 3)
@@ -30,7 +31,8 @@ All integers in binary files are little-endian. "Row-major" means the last dimen
 
 - Expert files are `store/layer_{L:02d}.bin`, one per physical layer. A layer that runs more than once per token
   (Inkling 2 Mini's loop) has one file.
-- Every file except the manifest is listed in the manifest's `parts`, with its size and sha256.
+- Every weight, configuration, tokenizer and licence file is listed in the manifest's `parts`, with its size and sha256
+  (`sha256.txt`, where a folder has one, is not listed; nor is anything in `.dmeng/`).
 - A profile may name its own expert files for some layers (section 2.1, `profiles.<name>.experts`); the folder's
   files stay as they are.
 
