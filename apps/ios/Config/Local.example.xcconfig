@@ -3,3 +3,4 @@
 DEVELOPMENT_TEAM = ABCDE12345
 PRODUCT_BUNDLE_IDENTIFIER = com.yourname.movedstore
 // APP_DISPLAY_NAME = PhoneStore
+// APP_DEVELOPER = Your Name

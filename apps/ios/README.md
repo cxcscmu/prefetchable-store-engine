@@ -60,7 +60,7 @@ in testing.
    `apps/ios/Config/Local.xcconfig` and put in your team ID (Xcode › Settings › Accounts; add your Apple ID there if
    it is not listed) and a bundle identifier of your own, such as `com.yourname.movedstore`. `Local.xcconfig` is not
    committed, so these values stay on your Mac. The version and the name under the icon are in
-   `Config/Base.xcconfig`. If you choose a team in **Signing & Capabilities** instead, Xcode writes it into the
+   `Config/Base.xcconfig`; `APP_DEVELOPER` in `Local.xcconfig` puts your name under Settings › About. If you choose a team in **Signing & Capabilities** instead, Xcode writes it into the
    project file, where it would be committed.
 3. Connect the iPhone with a cable, unlock it and trust the Mac. Turn on **Developer Mode** (Settings › Privacy &
    Security › Developer Mode; the phone restarts).

@@ -13,6 +13,9 @@ CURRENT_PROJECT_VERSION = 1
 // The name under the icon on the home screen.
 APP_DISPLAY_NAME = PhoneStore
 
+// The name in Settings › About › Developed by, for your own builds (set it in Local.xcconfig). Empty hides the row.
+APP_DEVELOPER =
+
 // Signing: the 10-character team ID and a bundle identifier of your own.
 DEVELOPMENT_TEAM =
 PRODUCT_BUNDLE_IDENTIFIER = com.example.movedstore

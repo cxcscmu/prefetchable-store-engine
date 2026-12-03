@@ -17,5 +17,8 @@
 	     hash, not encryption). With this key App Store Connect does not ask the export-compliance question per upload. -->
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
+	<!-- Settings › About shows this as "Developed by": APP_DEVELOPER, set in Config/Local.xcconfig; empty hides the row. -->
+	<key>AppDeveloperName</key>
+	<string>$(APP_DEVELOPER)</string>
 </dict>
 </plist>
