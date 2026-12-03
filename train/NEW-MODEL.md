@@ -474,11 +474,11 @@ the logits and ids of eleven fixed runs; with `BASELINE=` a refactor can be chec
 - `build/dmeng --model MODEL_DIR --prompt-file IDS --n 64 --verify-check 32` (exit 3 on a difference), where the family
   has a verify pass.
 - `build/dm_gate` for ids through the C API, to compare with `dmeng --out-ids`.
-- An independent reference on the real model: `tests/qwen3_5_moe/compare_mlx.py` and
-  `tests/inkling2_loop/compare_mlx.py` teacher-force 60 tokens through dmeng and through a separate MLX runner
-  (`mlx_run.py`, not in this repository) and pass when every top-1 difference is a near tie (the reference's own top-2
-  margin under 0.5). For a new family write the same comparison against a transformers or MLX implementation of the
-  release, run on the stored weights. The repository has such a script for the 35B and Inkling 2 Mini only.
+- An independent reference on the real model: `tests/<family>/compare_mlx.py` teacher-forces 60 tokens through dmeng
+  and through a separate MLX runner (`reference/inkling2_loop/mlx_run.py`, `reference/qwen4_exp/mlx_run.py`; the 35B's
+  script takes a runner passed with `--mlx-run`, none is in this repository) and passes when every top-1 difference is a
+  near tie (the reference's own top-2 margin under 0.5). For a new family write the same comparison against a
+  transformers or MLX implementation of the release, run on the stored weights ([tests/README.md](../tests/README.md)).
 - The stored weights against the release: the loss of the model as stored, measured in the trainer with the weights
   replaced stage by stage (`QUANT=1` in `train/router_qwen4_exp.py`, [train/README.md](README.md)).
 

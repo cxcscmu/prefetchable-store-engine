@@ -75,15 +75,38 @@ The two drivers write ids or decision lines for a comparison made outside them.
 
 ## Optional: the real models against an independent MLX runner
 
-`qwen3_5_moe/compare_mlx.py` and `inkling2_loop/compare_mlx.py` teacher-force the real model through dmeng and through a
-separate Python/MLX runner (an `mlx_run.py` with an exact mode, not part of this repo) over the same 60 tokens and compare
-the logits position by position. They load the full model twice, so they are not part of a routine run.
+`inkling2_loop/compare_mlx.py`, `qwen4_exp/compare_mlx.py` and `qwen3_5_moe/compare_mlx.py` teacher-force the real
+model through dmeng and through a separate Python/MLX runner over the same 60 tokens and compare the logits position by
+position: PASSED when every top-1 difference is a near tie (the runner's own top-2 margin under 0.5). They load the full
+model twice, so they are not part of a routine run.
+
+The runners are in `reference/`, run in their exact mode (the released router's choice, a missing expert read on the
+spot) and are what the compare scripts use by default:
+
+| runner | family | needs |
+|---|---|---|
+| `reference/inkling2_loop/mlx_run.py` | Inkling 2 Mini | mlx, mlx-lm with the Inkling 2 model (mlx-lm PR 2086), numpy, tokenizers, jinja2 |
+| `reference/qwen4_exp/mlx_run.py` | Qwen3.8-Flash-Next | `reference/qwen4_exp/requirements.txt` (mlx-vlm 0.7.12 pinned; torch to read the reference); its model code is the community MLX port vendored in `reference/qwen4_exp/qwen4_exp/` (Qwen Community License 1.0) |
+
+This repository has no MLX runner for Qwen3.6-35B-A3B: `qwen3_5_moe/compare_mlx.py` needs one passed with `--mlx-run`,
+taking the same `--check` / `--check-save` interface as the Qwen3.8-Flash-Next runner.
 
 ```bash
-python tests/inkling2_loop/compare_mlx.py --model MODEL --mlx-run PATH/mlx_run.py --mlx-python PATH/python
+python tests/inkling2_loop/compare_mlx.py --model MODEL --mlx-python PATH/python
+python tests/qwen4_exp/compare_mlx.py --model MODEL --mlx-python PATH/python
 python tests/qwen3_5_moe/compare_mlx.py --model MODEL --mlx-run PATH/mlx_run.py --mlx-python PATH/python
 ```
 
 Steps can run one at a time (`prepare`, `mlx`, `compare`); `WRAP` prefixes every process that loads the model (a guard
-that waits for a quiet machine, for example). Without the model folder or the MLX runner they print `skipped: ...` and
-exit 0.
+that waits for a quiet machine, for example); `EXTRA` and `MLX_EXTRA` add flags to dmeng's and the runner's run. An
+`ids.txt` already in the output folder (`CMP_OUT`) is used instead of the prompt and dmeng's continuation. Without the
+model folder or the MLX runner they print `skipped: ...` and exit 0.
+
+On the tiny Inkling 2 Mini (`inkling2_loop/make_tiny.py`, 60 random ids written to `ids.txt`), compared at the same
+precision, the runner and dmeng agree: `EXTRA="--prec f32 --resident RES0" MLX_EXTRA="--dtype float32 --resident-bits 0"`
+(RES0 from `python/derive/inkling2_loop.py MODEL --bits 0`, the released bf16 matrices) gives 60 of 60 top-1 equal, the
+largest logit difference 1.4e-5. At the default settings (the runner's bf16 activations, dmeng's 16-bit integer
+activations, both with 8-bit in-memory weights) the tiny random model does not pass, and is not expected to: its logits
+(largest about 4) move by 0.6 to 1.2 at each of the first four positions when only the in-memory weights are quantised
+to 8 bits (the release's MLX model in float32, as released against quantised), and such differences grow along the
+positions. The real model's near-tie test is the meaningful one at those settings.

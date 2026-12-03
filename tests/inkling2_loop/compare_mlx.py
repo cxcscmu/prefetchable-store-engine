@@ -1,21 +1,24 @@
-"""Optional check on the REAL model: dmeng against an independent Python/MLX runner (an Inkling mlx_run.py with --mode
-exact: the released routing, misses read on the spot, 8-bit resident attention + head from the same codes, bf16
-activations; not part of this repo), teacher-forced over the same N tokens, position by position.
+"""Optional check on the REAL model: dmeng against an independent Python/MLX runner (reference/inkling2_loop/mlx_run.py,
+--mode exact: the released routing, misses read on the spot, 8-bit resident attention + head from the same codes, bf16
+activations), teacher-forced over the same N tokens, position by position.
 
-  python tests/inkling2_loop/compare_mlx.py [all|prepare|mlx|compare] --model MODEL --mlx-run PATH/mlx_run.py [--mlx-python PY]
-  (env instead of flags: DM_MODEL, MLX_RUN, MLX_PY; DMENG_BIN another binary; CMP_OUT the output folder, default
-  build/tests/inkling2_loop/vs_mlx; N positions, default 60; EXTRA more dmeng flags for the teacher-forced run, TAG a
-  suffix for its files; WRAP a command prefix for every process that loads the model, e.g. a guard that waits for a quiet
-  machine; TIE the near-tie margin, default 0.5: a logit near 30 x tanh(.) in bf16 is spaced ~0.125, and MLX rounds the
-  head's output to bf16)
+  python tests/inkling2_loop/compare_mlx.py [all|prepare|mlx|compare] --model MODEL [--mlx-run PATH/mlx_run.py]
+      [--mlx-python PY]
+  (env instead of flags: DM_MODEL, MLX_RUN (default the runner in reference/), MLX_PY (a python with mlx and mlx-lm with
+  the Inkling 2 model, mlx-lm PR 2086); DMENG_BIN another binary; CMP_OUT the output folder, default
+  build/tests/inkling2_loop/vs_mlx; N positions, default 60; EXTRA more dmeng flags for the teacher-forced run,
+  MLX_EXTRA more runner flags, TAG a suffix for its files; WRAP a command prefix for every process that loads the model,
+  e.g. a guard that waits for a quiet machine; TIE the near-tie margin, default 0.5: a logit near 30 x tanh(.) in bf16
+  is spaced ~0.125, and MLX rounds the head's output to bf16)
 
   prepare  dmeng: the Pittsburgh prompt + dmeng's own greedy continuation, cut to N ids; then teacher-forced logits over
            them (--teacher, --dump-logits)
   mlx      the MLX runner on the same ids (--check-ids SPEC --check-save MLX.npz, token by token)
   compare  top-1 agreement, max / mean |logit diff|; PASSED when every top-1 disagreement is a near tie (MLX's own top-2
            margin < TIE)
-Skips (exit 0, a "skipped: ..." line) when the model folder or the MLX runner is absent. Needs numpy (and the tokenizer's
-`tokenizers`, through python/run.py).
+An ids.txt already in the output folder is used as it is (a model folder without a tokenizer: write N comma-separated
+ids there first). Skips (exit 0, a "skipped: ..." line) when the model folder or the MLX runner is absent. Needs numpy
+(and the tokenizer's `tokenizers`, through python/run.py).
 """
 import argparse, json, os, shlex, subprocess, sys
 
@@ -28,7 +31,7 @@ FAMILY = "inkling2_loop"
 ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
 ap.add_argument("step", nargs="?", default="all", choices=["all", "prepare", "mlx", "compare"])
 ap.add_argument("--model", default=os.environ.get("DM_MODEL"))
-ap.add_argument("--mlx-run", default=os.environ.get("MLX_RUN"))
+ap.add_argument("--mlx-run", default=os.environ.get("MLX_RUN", os.path.join(REPO, "reference", FAMILY, "mlx_run.py")))
 ap.add_argument("--mlx-python", default=os.environ.get("MLX_PY", sys.executable))
 a = ap.parse_args()
 BIN = os.environ.get("DMENG_BIN", os.path.join(REPO, "build", "dmeng"))
@@ -36,6 +39,7 @@ OUT = os.environ.get("CMP_OUT", os.path.join(REPO, "build", "tests", FAMILY, "vs
 N = int(os.environ.get("N", 60))
 TAG = os.environ.get("TAG", "")
 EXTRA = shlex.split(os.environ.get("EXTRA", ""))
+MLX_EXTRA = shlex.split(os.environ.get("MLX_EXTRA", ""))
 WRAP = shlex.split(os.environ.get("WRAP", ""))
 TIE = float(os.environ.get("TIE", 0.5))
 DM = ["--cache-gb", "6"]
@@ -92,7 +96,7 @@ if "mlx" in steps:
     spec = os.path.join(OUT, "check_ids.json")
     json.dump({"ids": ids(), "batch": 0, "step": 0}, open(spec, "w"))
     print(run([a.mlx_python, a.mlx_run, "--dir", a.model, "--mode", "exact", "--core-slots", "64", "--outer-slots", "8", "--check-ids", spec,
-               "--check-save", mlx_path], "mlx_check.log")[-600:])
+               "--check-save", mlx_path, *MLX_EXTRA], "mlx_check.log")[-600:])
 
 if "compare" in steps:
     for p in (ids_path, lg_path, mlx_path):
