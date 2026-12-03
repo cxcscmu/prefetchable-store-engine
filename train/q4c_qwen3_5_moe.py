@@ -11,7 +11,7 @@ refined by weighted least squares; codes = nearest level (round half to even), c
 Scales may be negative (MLX's own affine rule puts the larger-magnitude edge at code 15); w = code * scale + bias holds as is.
 
 Output (safetensors, one group per matrix, the release's tensor name without ".weight" as <base>):
-  <base>.codes   uint8 [rows, cols/2]  two codes per byte, element 2j in the LOW nibble of byte j (FORMAT.md aff4_g64)
+  <base>.codes   uint8 [rows, cols/2]  two codes per byte, element 2j in the LOW nibble of byte j (docs/FORMAT.md, section 2.3, aff4_g64)
   <base>.scales  float16 [rows, cols/64]
   <base>.biases  float16 [rows, cols/64]
   <base>.shape   int64 [2] = [rows (outputs), cols (inputs)]
@@ -113,7 +113,7 @@ TCFG = getattr(TCFG, "text_config", TCFG)
 model, info = Qwen3_5MoeForCausalLM.from_pretrained(SRC, config=TCFG, dtype=torch.bfloat16, device_map="auto" if N_GPU else None, max_memory=mm,
                                                     experts_implementation=E("EXPERTS_IMPL", "grouped_mm" if N_GPU else "eager"), output_loading_info=True)
 assert not {k: v for k, v in info.items() if v and k != "unexpected_keys"}, info
-assert not N_GPU or not [p_ for p_ in model.parameters() if p_.device.type != "cuda"], "parameters offloaded"
+assert not N_GPU or not [p_ for p_ in model.parameters() if p_.device.type != "cuda"], "parameters off the GPU"
 model.eval()
 for p_ in model.parameters():
     p_.requires_grad_(False)
@@ -339,7 +339,7 @@ torch.cuda.empty_cache()
 fit = {"s": round(time.time() - t0), "weight_rel_rms": round(math.sqrt(err_num / err_den), 6), "matrices": len(mats)}
 log("FIT", **fit)
 # the metadata strings are kept as in the run that made the published file (so the file's bytes match)
-meta = {"format": "aff4_g64 resident (engine/unify/FORMAT.md): per matrix <base>.codes uint8 [rows, cols/2] (two per byte, element 2j "
+meta = {"format": "aff4_g64 resident (docs/FORMAT.md, section 2.3): per matrix <base>.codes uint8 [rows, cols/2] (two per byte, element 2j "
                   "in the low nibble of byte j), <base>.scales / <base>.biases float16 [rows, cols/64], <base>.shape int64 [rows, cols]; container stems in matrices[].engine_name (<L>.qkv / .z / .o / .q / .k / .v / .sg / .su / .sd, head) -> <stem>.q4 = codes, .s = scales, .b = biases; "
                   "groups of 64 along the input (cols); w = code * scale + bias (scales may be negative)",
         "fit": "farm_precision.py q4c: per group fp16 scale and bias minimising the calibration-weighted squared error "

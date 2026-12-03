@@ -1,12 +1,13 @@
 """Optional check on the REAL model: dmeng against an independent Python/MLX runner (an mlx_run.py with --mode exact: the
-released routing, misses read on the spot, int8 resident, fp16 activations; not part of this repo), teacher-forced over
-the same N tokens, position by position.
+released routing, misses read on the spot, int8 resident, fp16 activations), teacher-forced over the same N tokens,
+position by position. This repository has no MLX runner for this family (reference/ holds the other two families'):
+pass one with --mlx-run that takes the interface below, as tests/qwen4_exp/compare_mlx.py's runner does.
 
   python tests/qwen3_5_moe/compare_mlx.py [all|prepare|mlx|compare] --model MODEL --mlx-run PATH/mlx_run.py [--mlx-python PY]
   (env instead of flags: DM_MODEL, MLX_RUN, MLX_PY; DMENG_BIN another binary; CMP_OUT the output folder, default
-  build/tests/qwen3_5_moe/vs_mlx; N positions, default 60; EXTRA more dmeng flags for the teacher-forced run, TAG a suffix
-  for its files; WRAP a command prefix for every process that loads the model, e.g. a guard that waits for a quiet machine;
-  TIE the near-tie margin, default 0.5)
+  build/tests/qwen3_5_moe/vs_mlx; N positions, default 60; EXTRA more dmeng flags for the teacher-forced run, MLX_EXTRA
+  more runner flags, TAG a suffix for its files; WRAP a command prefix for every process that loads the model, e.g. a
+  guard that waits for a quiet machine; TIE the near-tie margin, default 0.5)
 
   prepare  dmeng: the Pittsburgh prompt + dmeng's own greedy continuation, cut to N ids; then teacher-forced logits over
            them (--teacher, --dump-logits)
@@ -14,8 +15,8 @@ the same N tokens, position by position.
            runner's Python, which needs torch for --check)
   compare  top-1 agreement, max / mean |logit diff|; PASSED when every top-1 disagreement is a near tie (MLX's own top-2
            margin < TIE)
-Skips (exit 0, a "skipped: ..." line) when the model folder or the MLX runner is absent. Needs numpy (and the tokenizer's
-`tokenizers`, through python/run.py).
+An ids.txt already in the output folder is used as it is. Skips (exit 0, a "skipped: ..." line) when the model folder or
+the MLX runner is absent. Needs numpy (and the tokenizer's `tokenizers`, through python/run.py).
 """
 import argparse, json, os, shlex, subprocess, sys
 
@@ -36,6 +37,7 @@ OUT = os.environ.get("CMP_OUT", os.path.join(REPO, "build", "tests", FAMILY, "vs
 N = int(os.environ.get("N", 60))
 TAG = os.environ.get("TAG", "")
 EXTRA = shlex.split(os.environ.get("EXTRA", ""))
+MLX_EXTRA = shlex.split(os.environ.get("MLX_EXTRA", ""))
 WRAP = shlex.split(os.environ.get("WRAP", ""))
 TIE = float(os.environ.get("TIE", 0.5))
 DM = ["--cache-gb", "3.3", "--mem", "mlock"]
@@ -101,7 +103,7 @@ if "mlx" in steps:
     r = subprocess.run([a.mlx_python, "-c", conv, os.path.join(OUT, "ref_dmeng.npz"), ref_pt], capture_output=True, text=True)
     if r.returncode:
         raise SystemExit("writing the reference .pt with the MLX runner's Python failed (it needs numpy and torch):\n" + r.stderr)
-    print(run([a.mlx_python, a.mlx_run, "--dir", a.model, "--mode", "exact", "--max-slots", "32", "--check", ref_pt, "--check-save", mlx_path, "-v"],
+    print(run([a.mlx_python, a.mlx_run, "--dir", a.model, "--mode", "exact", "--max-slots", "32", "--check", ref_pt, "--check-save", mlx_path, "-v", *MLX_EXTRA],
               "mlx_check.log")[-600:])
 
 if "compare" in steps:

@@ -266,7 +266,7 @@ model cards.
 
 A model family is a short description of its layers, state and expert block in `src/models/<family>/`; the store, the
 step, the routers and the serving are shared. The weight repos share one layout and one manifest
-([docs/MANIFEST-PRESETS.md](docs/MANIFEST-PRESETS.md)).
+([docs/FORMAT.md](docs/FORMAT.md); the run settings in [docs/MANIFEST-PRESETS.md](docs/MANIFEST-PRESETS.md)).
 
 ## What is in the repo
 
@@ -280,6 +280,7 @@ step, the routers and the serving are shared. The weight repos share one layout 
 | `train/` | the training code of the trained files: early routers, calibrated 4-bit in-memory weights, draft heads ([train/README.md](train/README.md)); adding a new model ([train/NEW-MODEL.md](train/NEW-MODEL.md)) |
 | `bindings/c/`, `apps/ios/` | the C API and the iPhone chat app ([apps/ios/README.md](apps/ios/README.md)) |
 | `tests/` | small random models of each family checked against independent references; exactness checks for prefill |
+| `reference/` | an independent Python/MLX runner of Inkling 2 Mini, the reference of `tests/inkling2_loop/compare_mlx.py` on the real model |
 | `bench/` | measurement scripts: benchmarks, serving and agent sessions |
 | `results/` | the run records behind the tables above; `results/flash_next/` the 180B model's conversion checks, router evaluation and the llama.cpp logs |
 
