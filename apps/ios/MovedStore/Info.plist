@@ -6,22 +6,16 @@
 	     INFOPLIST_KEY_ for UIFileSharingEnabled, so it lives here: Documents/ shows in Finder's Files tab. -->
 	<key>UIFileSharingEnabled</key>
 	<true/>
-	<!-- Launch screen and iOS icon from loose files (Icons/), which build without an iOS Simulator runtime;
-	     Mac Catalyst uses Assets.xcassets. -->
+	<!-- Launch screen from loose files (Icons/). The app icon is in Assets.xcassets: App Store Connect takes only an
+	     icon of 1024 x 1024 pixels from an asset catalog. -->
 	<key>UILaunchScreen</key>
 	<dict>
 		<key>UIImageName</key>
 		<string>LaunchLogo</string>
 	</dict>
-	<key>CFBundleIcons</key>
-	<dict>
-		<key>CFBundlePrimaryIcon</key>
-		<dict>
-			<key>CFBundleIconFiles</key>
-			<array>
-				<string>AppIcon60x60</string>
-			</array>
-		</dict>
-	</dict>
+	<!-- The app uses only the encryption in iOS itself (HTTPS through URLSession; the SHA-256 of downloaded files is a
+	     hash, not encryption). With this key App Store Connect does not ask the export-compliance question per upload. -->
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
 </dict>
 </plist>

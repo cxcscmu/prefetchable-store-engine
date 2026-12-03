@@ -1,0 +1,5 @@
+// Copy this file to Local.xcconfig (not committed) and put in your own values.
+// The team ID is in Xcode › Settings › Accounts, or at developer.apple.com › Account › Membership details.
+DEVELOPMENT_TEAM = ABCDE12345
+PRODUCT_BUNDLE_IDENTIFIER = com.yourname.movedstore
+// APP_DISPLAY_NAME = PhoneStore
