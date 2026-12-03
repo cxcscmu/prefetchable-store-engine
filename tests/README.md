@@ -80,20 +80,15 @@ model through dmeng and through a separate Python/MLX runner over the same 60 to
 position: PASSED when every top-1 difference is a near tie (the runner's own top-2 margin under 0.5). They load the full
 model twice, so they are not part of a routine run.
 
-The runners are in `reference/`, run in their exact mode (the released router's choice, a missing expert read on the
-spot) and are what the compare scripts use by default:
-
-| runner | family | needs |
-|---|---|---|
-| `reference/inkling2_loop/mlx_run.py` | Inkling 2 Mini | mlx, mlx-lm with the Inkling 2 model (mlx-lm PR 2086), numpy, tokenizers, jinja2 |
-| `reference/qwen4_exp/mlx_run.py` | Qwen3.8-Flash-Next | `reference/qwen4_exp/requirements.txt` (mlx-vlm 0.7.12 pinned; torch to read the reference); its model code is the community MLX port vendored in `reference/qwen4_exp/qwen4_exp/` (Qwen Community License 1.0) |
-
-This repository has no MLX runner for Qwen3.6-35B-A3B: `qwen3_5_moe/compare_mlx.py` needs one passed with `--mlx-run`,
-taking the same `--check` / `--check-save` interface as the Qwen3.8-Flash-Next runner.
+The Inkling 2 Mini runner is in `reference/inkling2_loop/mlx_run.py` (mlx, mlx-lm with the Inkling 2 model, mlx-lm PR
+2086, numpy, tokenizers, jinja2). It runs in its exact mode (the released router's choice, a missing expert read on the
+spot) and is what `inkling2_loop/compare_mlx.py` uses by default. This repository has no MLX runner for Qwen3.6-35B-A3B
+or Qwen3.8-Flash-Next: their scripts take one passed with `--mlx-run`, with a `--check REF.pt --check-save OUT`
+teacher-forced exact mode.
 
 ```bash
 python tests/inkling2_loop/compare_mlx.py --model MODEL --mlx-python PATH/python
-python tests/qwen4_exp/compare_mlx.py --model MODEL --mlx-python PATH/python
+python tests/qwen4_exp/compare_mlx.py --model MODEL --mlx-run PATH/mlx_run.py --mlx-python PATH/python
 python tests/qwen3_5_moe/compare_mlx.py --model MODEL --mlx-run PATH/mlx_run.py --mlx-python PATH/python
 ```
 

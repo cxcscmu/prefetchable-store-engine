@@ -1,7 +1,0 @@
-# reference/qwen4_exp/mlx_run.py
-mlx>=0.32.4
-mlx-vlm==0.7.12        # pinned: the runner uses its qwen3_5 model pieces directly
-tokenizers>=0.23
-jinja2
-numpy
-torch                  # --check only: reads the reference .pt

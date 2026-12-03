@@ -1,11 +1,11 @@
-"""Optional check on the REAL model: dmeng against an independent Python/MLX runner (reference/qwen4_exp/mlx_run.py,
+"""Optional check on the REAL model: dmeng against an independent Python/MLX runner (an MLX runner of the model with an exact teacher-forced mode, not part of this repository,
 --mode exact: the released routing, misses read on the spot, int8 resident, fp16 activations, the n-gram rows from
 ngram/), teacher-forced over the same N tokens, position by position.
 
   python tests/qwen4_exp/compare_mlx.py [all|prepare|mlx|compare] --model MODEL [--mlx-run PATH/mlx_run.py]
       [--mlx-python PY]
-  (env instead of flags: DM_MODEL, MLX_RUN (default the runner in reference/), MLX_PY (a python with
-  reference/qwen4_exp/requirements.txt); DMENG_BIN another binary; CMP_OUT the output folder, default
+  (env instead of flags: DM_MODEL, MLX_RUN (the runner), MLX_PY (a python with
+  the runner's requirements); DMENG_BIN another binary; CMP_OUT the output folder, default
   build/tests/qwen4_exp/vs_mlx; N positions, default 60; EXTRA more dmeng flags for the teacher-forced run, MLX_EXTRA
   more runner flags, TAG a suffix for its files; WRAP a command prefix for every process that loads the model, e.g. a
   guard that waits for a quiet machine; TIE the near-tie margin, default 0.5)
@@ -30,7 +30,7 @@ FAMILY = "qwen4_exp"
 ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
 ap.add_argument("step", nargs="?", default="all", choices=["all", "prepare", "mlx", "compare"])
 ap.add_argument("--model", default=os.environ.get("DM_MODEL"))
-ap.add_argument("--mlx-run", default=os.environ.get("MLX_RUN", os.path.join(REPO, "reference", FAMILY, "mlx_run.py")))
+ap.add_argument("--mlx-run", default=os.environ.get("MLX_RUN"))
 ap.add_argument("--mlx-python", default=os.environ.get("MLX_PY", sys.executable))
 a = ap.parse_args()
 BIN = os.environ.get("DMENG_BIN", os.path.join(REPO, "build", "dmeng"))

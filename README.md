@@ -280,7 +280,7 @@ step, the routers and the serving are shared. The weight repos share one layout 
 | `train/` | the training code of the trained files: early routers, calibrated 4-bit in-memory weights, draft heads ([train/README.md](train/README.md)); adding a new model ([train/NEW-MODEL.md](train/NEW-MODEL.md)) |
 | `bindings/c/`, `apps/ios/` | the C API and the iPhone chat app ([apps/ios/README.md](apps/ios/README.md)) |
 | `tests/` | small random models of each family checked against independent references; exactness checks for prefill |
-| `reference/` | independent Python/MLX runners of Inkling 2 Mini and Qwen3.8-Flash-Next, the references of `tests/<family>/compare_mlx.py` on the real models |
+| `reference/` | an independent Python/MLX runner of Inkling 2 Mini, the reference of `tests/inkling2_loop/compare_mlx.py` on the real model |
 | `bench/` | measurement scripts: benchmarks, serving and agent sessions |
 | `results/` | the run records behind the tables above; `results/flash_next/` the 180B model's conversion checks, router evaluation and the llama.cpp logs |
 
@@ -307,6 +307,5 @@ about models built to be prefetchable from the first training step.
 
 ## License
 
-Code: MIT (`LICENSE`), except the vendored Qwen3.8-Flash-Next model code of the MLX reference runner
-(`reference/qwen4_exp/qwen4_exp/`: Qwen Community License 1.0). Each model is under its upstream license
-(Qwen3.6-35B-A3B: Apache-2.0; Qwen3.8-Flash-Next: the Qwen Community License 1.0; Inkling 2 Mini: Apache-2.0).
+Code: MIT (`LICENSE`). Each model is under its upstream license (Qwen3.6-35B-A3B: Apache-2.0; Qwen3.8-Flash-Next: the
+Qwen Community License 1.0; Inkling 2 Mini: Apache-2.0).
