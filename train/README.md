@@ -6,6 +6,9 @@ The released weights stay frozen in every script. The scripts are the ones that 
 their losses, hyperparameters, data mixes and export formats unchanged; only paths became flags, and a few switches
 were added so that they also run on a CPU with the repository's tiny test models (listed under [Changes](#changes)).
 
+To make a new model prefetchable, from the release to a measured speed, see [NEW-MODEL.md](NEW-MODEL.md); this file
+covers the training step.
+
 ## Files
 
 | file | what it makes |
@@ -168,6 +171,8 @@ A new router file goes into the manifest's `routers` list (`python/convert/<fami
 path; `dmeng --routers FILE` also takes an engine file directly.
 
 ## A router for a new model
+
+The other steps for a new model (converter, manifest, engine family, checks) are in [NEW-MODEL.md](NEW-MODEL.md).
 
 1. Start from the trainer of the closest family: `router_qwen3_5_moe.py` for a model with a softmax top-k router and
    one MoE block per layer, `router_inkling2_loop.py` for a sigmoid router or layers that run more than once.

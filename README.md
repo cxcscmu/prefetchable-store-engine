@@ -277,7 +277,7 @@ step, the routers and the serving are shared. The weight repos share one layout 
 | `src/serving/` | prefix cache, idle-time prefill, memory watcher |
 | `tools/` | `dmeng` (command line), `dmserve` (model worker), `ms_derive` (engine-ready files from a weight repo), `manifest_dump` (checks a download against its manifest) |
 | `python/` | `fetch.py` (download a model), text in and out, the OpenAI-compatible front end, conversion from released weights |
-| `train/` | the training code of the trained files: early routers, calibrated 4-bit in-memory weights, draft heads ([train/README.md](train/README.md)) |
+| `train/` | the training code of the trained files: early routers, calibrated 4-bit in-memory weights, draft heads ([train/README.md](train/README.md)); adding a new model ([train/NEW-MODEL.md](train/NEW-MODEL.md)) |
 | `bindings/c/`, `apps/ios/` | the C API and the iPhone chat app ([apps/ios/README.md](apps/ios/README.md)) |
 | `tests/` | small random models of each family checked against independent references; exactness checks for prefill |
 | `bench/` | measurement scripts: benchmarks, serving and agent sessions |
