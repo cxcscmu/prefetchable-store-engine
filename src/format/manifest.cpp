@@ -244,6 +244,57 @@ bool Manifest::apply_profile_experts(const std::string& profile, std::string& er
   return true;
 }
 
+// The Qwen families' layer kinds: config.json's layer_types (linear_attention / full_attention), else its
+// full_attention_interval (every interval-th layer full, as transformers derives layer_types from it), against the
+// manifest's model.layer_types (L, and `full` for full attention). Neither given: the manifest's alone.
+static bool qwen_layer_kinds(const Json& tc, const std::string& types, char full, std::string& err) {
+  if (const Json* lt = tc.get("layer_types")) {
+    std::string got;
+    for (size_t i = 0; i < lt->arr.size(); i++) {
+      const std::string& k = lt->arr[i].s();
+      if (k != "linear_attention" && k != "full_attention") {
+        err = "config.json: text_config.layer_types[" + std::to_string(i) + "] is \"" + k + "\" (the family has linear_attention and full_attention)";
+        return false;
+      }
+      got += k == "linear_attention" ? 'L' : full;
+    }
+    if (got != types) {
+      err = "config.json: text_config.layer_types gives " + got + ", the manifest's model.layer_types is " + types;
+      return false;
+    }
+  }
+  if (const Json* fi = tc.get("full_attention_interval")) {
+    const long long n = fi->i();
+    std::string got;
+    for (size_t i = 0; i < types.size() && n > 0; i++) got += (i + 1) % n ? 'L' : full;
+    if (n <= 0 || got != types) {
+      err = "config.json: text_config.full_attention_interval is " + json_text(*fi) + " (layers " + got + "), the manifest's model.layer_types is " + types;
+      return false;
+    }
+  }
+  return true;
+}
+
+// a field given in two places must agree (the family reads one of them)
+static bool agree(const Json& a, const char* an, const Json& b, const char* bn, std::string& err) {
+  if (a.is_null() || b.is_null() || a.f() == b.f()) return true;
+  err = std::string("config.json: ") + an + " is " + json_text(a) + ", but " + bn + " is " + json_text(b);
+  return false;
+}
+
+// RoPE's theta (rope_parameters, else the older text_config.rope_theta, else the family's default) and its partial
+// factor (rope_parameters, else text_config), each checked against the other place when both give it
+static bool qwen_rope(const Json& tc, std::string& theta, double& prf, std::string& err) {
+  const Json& rp = tc["rope_parameters"];
+  if (!agree(rp["rope_theta"], "text_config.rope_parameters.rope_theta", tc["rope_theta"], "text_config.rope_theta", err) ||
+      !agree(rp["partial_rotary_factor"], "text_config.rope_parameters.partial_rotary_factor", tc["partial_rotary_factor"],
+             "text_config.partial_rotary_factor", err))
+    return false;
+  theta = rp.get("rope_theta") ? py_str(rp["rope_theta"]) : tc.get("rope_theta") ? py_str(tc["rope_theta"]) : "10000000";
+  prf = rp.get("partial_rotary_factor") ? rp["partial_rotary_factor"].f() : tc["partial_rotary_factor"].f(0.25);
+  return true;
+}
+
 bool Manifest::engine_cfg(Cfg& out, std::string& err) const {
   out.clear();
   int64_t eoff;
@@ -254,6 +305,10 @@ bool Manifest::engine_cfg(Cfg& out, std::string& err) const {
     static const Json z;
     return p ? *p : z;
   };
+  // every field of config.json against the family's table (config_check.cpp): a fixed one with another value is refused
+  std::vector<std::string> unknown;
+  if (!config_check(family, config, unknown, err)) return false;
+  config_warn_unknown(dir, unknown);
   if (family == "qwen3_5_moe") {
     const Json& tc = config.get("text_config") ? config["text_config"] : config;
     if ((int64_t)need(tc, "hidden_size").i() != hidden || need(tc, "vocab_size").i() != vocab ||
@@ -274,10 +329,11 @@ bool Manifest::engine_cfg(Cfg& out, std::string& err) const {
         err = "qwen3_5_moe expects one record format for every layer (layer_format names " + layer_format.at(0) + " and " + id + ")";
         return false;
       }
-    const Json& rp = tc["rope_parameters"];
+    if (!qwen_layer_kinds(tc, layer_types, 'F', err)) return false;
     int64_t hd = need(tc, "head_dim").i();
-    double prf = rp.get("partial_rotary_factor") ? rp["partial_rotary_factor"].f() : tc["partial_rotary_factor"].f(0.25);
-    std::string theta = rp.get("rope_theta") ? py_str(rp["rope_theta"]) : "10000000";
+    double prf;
+    std::string theta;
+    if (!qwen_rope(tc, theta, prf, err)) return false;
     out = {{"hidden", I(hidden)},
            {"layers", I(physical_layers)},
            {"layer_types", layer_types},
@@ -326,6 +382,7 @@ bool Manifest::engine_cfg(Cfg& out, std::string& err) const {
       if (err.empty()) err = "manifest model / experts disagree with config.json";
       return false;
     }
+    const Json& caps = raw["experts"]["activation_caps"];
     std::string kind, fmt;
     for (char c : layer_types) kind += c == 'G' ? 'G' : 'L';
     for (auto& id : layer_format) {
@@ -334,9 +391,35 @@ bool Manifest::engine_cfg(Cfg& out, std::string& err) const {
         err = "unknown record format " + id;
         return false;
       }
-      fmt += f->kind == "nvfp4" ? 'N' : 'M';
+      const bool nv = f->kind == "nvfp4" && f->bits == 4 && f->group == 16, mx = f->kind == "mxfp8" && f->bits == 8 && f->group == 32;
+      if (!nv && !mx) {
+        err = "inkling2_loop expects NVFP4 (group 16) or MXFP8 (group 32) records, " + id + " is " + f->kind + " " + I(f->bits) + "-bit, group " + I(f->group);
+        return false;
+      }
+      fmt += nv ? 'N' : 'M';
     }
-    const Json& caps = raw["experts"]["activation_caps"];
+    // fields read in two places, or fixed relative to another field (the table in config_check.cpp)
+    if (const Json* ll = tc.get("local_layer_ids")) {
+      std::string got(layer_types.size(), 'G');
+      for (auto& x : ll->arr)
+        if (x.i() >= 0 && x.i() < (long long)got.size()) got[x.i()] = 'L';
+      if (got != kind) {
+        err = "config.json: text_config.local_layer_ids gives layers " + got + " (L sliding, G global), the manifest's model.layer_types " + kind;
+        return false;
+      }
+    }
+    if (tc.get("unpadded_vocab_size") && tc["unpadded_vocab_size"].i() != vocab_unpadded) {
+      err = "config.json: text_config.unpadded_vocab_size is " + json_text(tc["unpadded_vocab_size"]) + ", the manifest's model.vocab_unpadded " + I(vocab_unpadded);
+      return false;
+    }
+    if (!agree(tc["route_scale"], "text_config.route_scale", raw["experts"]["route_scale"], "the manifest's experts.route_scale", err) ||
+        !agree(tc["mlp_gate_softcap"], "text_config.mlp_gate_softcap", caps["gate"], "the manifest's experts.activation_caps.gate", err) ||
+        !agree(tc["mlp_up_softcap"], "text_config.mlp_up_softcap", caps["up"], "the manifest's experts.activation_caps.up", err) ||
+        !agree(tc["swa_num_attention_heads"], "text_config.swa_num_attention_heads", tc["num_attention_heads"], "text_config.num_attention_heads", err) ||
+        !agree(tc["swa_num_key_value_heads"], "text_config.swa_num_key_value_heads", tc["num_key_value_heads"], "text_config.num_key_value_heads", err) ||
+        !agree(tc["swa_head_dim"], "text_config.swa_head_dim", tc["head_dim"], "text_config.head_dim", err) ||
+        !agree(config["mtp_config"]["hidden_size"], "mtp_config.hidden_size", tc["hidden_size"], "text_config.hidden_size", err))
+      return false;
     out = {{"model", family},
            {"bits", "8"},
            {"source", "resident_q8.safetensors_(mlx_run.py_--resident-bits_8_cache)"},
@@ -426,11 +509,18 @@ bool Manifest::engine_cfg(Cfg& out, std::string& err) const {
     }
     const Json& eos = tc["eos_token_id"];
     const int64_t hd = need(tc, "head_dim").i();
-    const double prf = rp.get("partial_rotary_factor") ? rp["partial_rotary_factor"].f() : tc["partial_rotary_factor"].f(0.25);
+    double prf;
+    std::string theta;
+    if (!qwen_rope(tc, theta, prf, err) || !qwen_layer_kinds(tc, layer_types, 'Q', err)) return false;
     std::string ngf = ng["files"].s();
     const size_t q = ngf.find("{P:02d}");
     if (q != std::string::npos) ngf.replace(q, 7, "%02d");
-    const std::string gate = tc["output_gate_type"].str_or("sigmoid");
+    // the Gated DeltaNet's output gate: output_gate_type, absent or null meaning hidden_act (transformers' Qwen4Exp)
+    const std::string gate = tc["output_gate_type"].kind == Json::STR ? tc["output_gate_type"].s() : tc["hidden_act"].str_or("silu");
+    if (gate != "sigmoid" && gate != "silu") {  // FCfg::from: sigmoid, else the 35B's silu gate
+      err = "config.json: text_config.output_gate_type is " + json_text(tc["output_gate_type"]) + ", qwen4_exp computes \"sigmoid\" or \"silu\"";
+      return false;
+    }
     out = {{"model", family},
            {"hidden", I(hidden)},
            {"hc", I(tc["hc_count"].i(4))},
@@ -452,7 +542,7 @@ bool Manifest::engine_cfg(Cfg& out, std::string& err) const {
            {"n_kv", py_str(need(tc, "num_key_value_heads"))},
            {"head_dim", I(hd)},
            {"rot_dim", I((int64_t)(hd * prf))},
-           {"rope_theta", rp.get("rope_theta") ? py_str(rp["rope_theta"]) : "10000000"},
+           {"rope_theta", theta},
            {"ix_heads", I(tc["indexer_n_heads"].i(4))},
            {"ix_kv", I(tc["indexer_kv_heads"].i(1))},
            {"ix_dim", I(tc["indexer_head_dim"].i(128))},

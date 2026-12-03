@@ -103,6 +103,25 @@ struct Manifest {
 // 'd' getf -> double, 's' gets; 'I' an optional integer, absent meaning the family's default).
 const std::vector<std::pair<std::string, char>>& cfg_keys(const std::string& family);
 
+// What a family does with each field of a release's config.json (src/format/config_check.cpp, one table per family):
+// use 'r' read (engine_cfg builds the configuration from it or checks it against the manifest), 'f' fixed (the family
+// implements the value `want`, JSON text: another value is refused at open; absent is accepted), 'a' allowed (does not
+// change what the engine computes). Paths are dotted; "X.*" covers everything under X.
+struct ConfigRule {
+  std::string path;
+  char use;
+  std::string want;
+  std::string why;
+};
+const std::vector<ConfigRule>& config_rules(const std::string& family);
+// config.json against the family's table: false with err naming the field, its value and the family's value when a
+// fixed field differs; `unknown` gets the fields in no table (a warning, not a refusal). A family without a table, or
+// no config.json, passes.
+bool config_check(const std::string& family, const Json& config, std::vector<std::string>& unknown, std::string& err);
+// one warning on stderr per folder and field list in a process
+void config_warn_unknown(const std::string& dir, const std::vector<std::string>& unknown);
+std::string json_text(const Json& v);  // a value as JSON text (for messages)
+
 // validates the manifest's own consistency (format version, record layouts fit their records, routers point at parts)
 bool manifest_validate(const Manifest& m, std::vector<std::string>& problems);
 

@@ -9,6 +9,8 @@
 //   manifest_dump DIR --check --profile NAME [--sha]   a profile-only download: the parts the profile lists (its
 //                                        `parts` objects or `files` paths) are present with their sizes (and sha256);
 //                                        parts outside the profile may be absent
+//   manifest_dump --config-rules FAMILY  what the family does with each config.json field (src/format/config_check.cpp),
+//                                        one JSON object per line: path, use (read | fixed | free), the fixed value, why
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -22,8 +24,23 @@ using namespace ms;
 
 int main(int argc, char** argv) {
   if (argc < 2) {
-    fprintf(stderr, "usage: manifest_dump DIR [--compare RESIDENT.bin] [--check [--sha | --no-files] [--profile NAME]]\n");
+    fprintf(stderr, "usage: manifest_dump DIR [--compare RESIDENT.bin] [--check [--sha | --no-files] [--profile NAME]] | --config-rules FAMILY\n");
     return 2;
+  }
+  if (std::string(argv[1]) == "--config-rules") {
+    if (argc < 3 || config_rules(argv[2]).empty()) {
+      fprintf(stderr, "--config-rules FAMILY: no table for %s\n", argc < 3 ? "(none given)" : argv[2]);
+      return 2;
+    }
+    auto q = [](const std::string& x) {
+      std::string o = "\"";
+      for (char c : x) o += c == '"' || c == '\\' ? std::string("\\") + c : std::string(1, c);
+      return o + "\"";
+    };
+    for (auto& r : config_rules(argv[2]))
+      printf("{\"path\": %s, \"use\": \"%s\", \"want\": %s, \"why\": %s}\n", q(r.path).c_str(),
+             r.use == 'r' ? "read" : r.use == 'f' ? "fixed" : "free", r.use == 'f' ? r.want.c_str() : "null", q(r.why).c_str());
+    return 0;
   }
   std::string dir = argv[1], cmp, profile;
   bool check = false, sha = false, nofiles = false;

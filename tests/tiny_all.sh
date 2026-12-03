@@ -3,7 +3,7 @@
 # tiny model is built by its generator in this repository (tests/<family>/make_tiny.py: a synthetic release in the real
 # release's layout, the repo's converter, a router set as the weight repo publishes it, the manifest), the engine-ready
 # files are derived (ms_derive) and listed with their sha256 in the manifest, and tests/family_check.py runs the SAME
-# checks on each: reference, invariance, prefill, checkpoint, server, drafting, presets, ... A check a family cannot
+# checks on each: reference, invariance, prefill, checkpoint, server, drafting, presets, config, ... A check a family cannot
 # run is reported "not supported for this family", with the engine's refusal checked. Prints the family x check matrix.
 # A variant is a family's tiny model built with other converter settings and checked on the checks its setting can
 # change: qwen3_5_moe_aff8 (EXPERT_BITS=8: 8-bit affine expert records).

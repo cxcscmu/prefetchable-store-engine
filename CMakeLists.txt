@@ -16,7 +16,7 @@ set(DM_CONTRACT "-ffp-contract=fast" CACHE STRING "floating-point contraction fl
 
 # The weight-repo format: manifest and JSON reader, safetensors / DMENGRES1 files, the MLX-exact quantiser and the
 # derivations of the engine's files. One IEEE float32 operation per source operation, as in MLX's kernel.
-add_library(msfmt STATIC src/format/json.cpp src/format/files.cpp src/format/manifest.cpp src/format/quant.cpp src/format/derive.cpp)
+add_library(msfmt STATIC src/format/json.cpp src/format/files.cpp src/format/manifest.cpp src/format/config_check.cpp src/format/quant.cpp src/format/derive.cpp)
 target_compile_options(msfmt PRIVATE -O2 -ffp-contract=off -fno-fast-math -Wall -Wno-deprecated-declarations)
 # The format tools alone (any platform: a Linux x86 machine can make the engine's derived files where the bf16 sources
 # are, so they need not sit on the Mac; the quantiser is IEEE float32 operations only, the same bits everywhere):

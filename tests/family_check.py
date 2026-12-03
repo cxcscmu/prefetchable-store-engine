@@ -41,6 +41,9 @@ checked):
               dm_close leaves nothing in the file cache, the exact ids unchanged)
   files       every engine-ready file the engine uses is listed in the manifest with its sha256 and checked at load: a
               copy with one byte changed is refused; the manifest declares its in-memory rule (resident.q8_rule)
+  config      config.json against the family's table of fields (manifest_dump --config-rules): every fixed field set to
+              another value is refused at open naming the field, its value and the family's; unknown fields open with a
+              warning naming them and the same ids; the tiny config opens without a warning
   caps        per-layer caps of 2K + 4 slots with the routers naming K per step: the :fit reserve refuses almost no name (under
               1%: reads in flight; the fixed one refuses most), and the ids are the same with caps, fit caps and one pool
   lock        the cache's slots locked one by one under a memory-lock limit below the start size: the refused lock stops the
@@ -1007,6 +1010,88 @@ if wanted("files"):
                 f"{len(held)} engine-ready files listed with sha256; q8 rule {q8.get('input_cast')} cast; a corrupted resident refused: {refused}")
     except Exception as e:
         verdict("files", "FAIL", str(e)[-400:])
+
+# ---------------------------------------------------------------------------------------------- config
+# config.json against the family's table (manifest_dump --config-rules: src/format/config_check.cpp): every fixed field
+# whose object the tiny config has, set to another value (present ones changed, absent ones added), must be refused at
+# open with an error naming it; an unknown field (top level and in text_config) must open with a warning naming it and
+# the same ids; the tiny config itself must open with no such warning.
+def cfg_folder(name, cfg):
+    d = os.path.join(T, name)
+    shutil.rmtree(d, ignore_errors=True)
+    os.makedirs(d)
+    for e in os.listdir(M):
+        if e != "config.json":
+            os.symlink(os.path.join(M, e), os.path.join(d, e))
+    json.dump(cfg, open(os.path.join(d, "config.json"), "w"), indent=1)
+    return d
+
+
+def other(v):  # a value unlike v, of v's type where there is one
+    if isinstance(v, bool):
+        return not v
+    if isinstance(v, int):
+        return v + 1
+    if isinstance(v, float):
+        return v * 2 + 1
+    if isinstance(v, str):
+        return v + "_changed"
+    if isinstance(v, list):
+        return v[:-1] if v else [0]
+    return {"rope_type": "changed", "factor": 2.0}  # null (a field the family has none of) -> an object
+
+
+if wanted("config"):
+    try:
+        r = run([os.path.join(B, "manifest_dump"), "--config-rules", FAM])
+        rules = [json.loads(l) for l in r.stdout.splitlines() if l.startswith("{")]
+        if r.returncode or not rules:
+            raise RuntimeError(f"manifest_dump --config-rules {FAM}: no table ({(r.stdout + r.stderr)[-200:]})")
+        cfg0 = json.load(open(os.path.join(M, "config.json")))
+        bad, tested, absent, skipped = [], 0, 0, 0
+        idp = ["--prompt-file", os.path.join(T, "ids40.txt"), "--n", "8", "--cache-gb", f"{ALL_GB:.6f}"]
+        r0 = run([DMENG, "--model", M, *BASE, *idp, "--out-ids", os.path.join(T, "cfg0.ids")])
+        if r0.returncode or "does not know" in r0.stderr:
+            bad.append(f"the tiny config: rc {r0.returncode}, {r0.stderr[-200:]}")
+        for ru in rules:
+            if ru["use"] != "fixed" or ru["path"].endswith(".*"):
+                continue
+            keys = ru["path"].split(".")
+            cfg = json.loads(json.dumps(cfg0))
+            parent = cfg
+            for k in keys[:-1]:
+                parent = parent.get(k) if isinstance(parent, dict) else None
+            if not isinstance(parent, dict):
+                skipped += 1  # the tiny config has no such object (e.g. no MTP head)
+                continue
+            had = keys[-1] in parent
+            parent[keys[-1]] = other(parent[keys[-1]] if had else ru["want"])
+            absent += not had
+            d = cfg_folder("cfg_fixed", cfg)
+            rr = run([DMENG, "--model", d, *BASE, *idp])
+            tested += 1
+            if not (rr.returncode != 0 and ru["path"] in rr.stderr and json.dumps(ru["want"]).strip('"') in rr.stderr):
+                bad.append(f"{ru['path']} = {json.dumps(parent[keys[-1]])} not refused with its name and value (rc {rr.returncode}: {rr.stderr[-160:]})")
+        cfg = json.loads(json.dumps(cfg0))
+        cfg["zz_unknown_check"] = 1
+        if isinstance(cfg.get("text_config"), dict):
+            cfg["text_config"]["zz_unknown_text_check"] = True
+        d = cfg_folder("cfg_unknown", cfg)
+        ru = run([DMENG, "--model", d, *BASE, *idp, "--out-ids", os.path.join(T, "cfg1.ids")])
+        warned = ru.returncode == 0 and "zz_unknown_check" in ru.stderr and "warning" in ru.stderr and \
+            ("text_config" not in cfg or "text_config.zz_unknown_text_check" in ru.stderr)
+        same_ids = ru.returncode == 0 and open(os.path.join(T, "cfg0.ids")).read() == open(os.path.join(T, "cfg1.ids")).read()
+        if not warned:
+            bad.append(f"unknown fields: rc {ru.returncode}, no warning naming them ({ru.stderr[-200:]})")
+        if not same_ids:
+            bad.append("unknown fields: ids differ")
+        nfix = sum(x["use"] == "fixed" for x in rules)
+        verdict("config", "FAIL" if bad else "PASS", ("; ".join(bad) + " | " if bad else "") +
+                f"table of {len(rules)} fields ({nfix} fixed); {tested} fixed fields set to another value, each refused naming it "
+                f"({absent} of them absent from the tiny config and added; {skipped} under objects the tiny config lacks); "
+                f"unknown fields warned about, the ids unchanged; the tiny config opens without a warning")
+    except Exception as e:
+        verdict("config", "FAIL", str(e)[-400:])
 
 # ---------------------------------------------------------------------------------------------- caps
 if wanted("caps"):
