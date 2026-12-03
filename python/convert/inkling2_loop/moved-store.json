@@ -766,7 +766,7 @@
     "run": "ink_r_best",
     "variant": "full_k1_h512",
     "tokens": 120000000,
-    "code": "the router trainer (not in this repository): 8 x 1024 tokens per step, ink_r_main's data and schedule",
+    "code": "the router trainer (train/router_inkling2_loop.py): 8 x 1024 tokens per step, ink_r_main's data and schedule",
     "objective": "KL(pi || softmax(z)), pi = 0.5 uniform over the released top-8 + 0.5 its renormalised weights",
     "report": null,
     "exported_as": {
@@ -802,7 +802,7 @@
     "run": "ink_r_best",
     "variant": "full_k2_h512",
     "tokens": 120000000,
-    "code": "the router trainer (not in this repository): 8 x 1024 tokens per step, ink_r_main's data and schedule",
+    "code": "the router trainer (train/router_inkling2_loop.py): 8 x 1024 tokens per step, ink_r_main's data and schedule",
     "objective": "KL(pi || softmax(z)), pi = 0.5 uniform over the released top-8 + 0.5 its renormalised weights",
     "report": null,
     "exported_as": {
@@ -838,7 +838,7 @@
     "run": "ink_r_best",
     "variant": "full_k4_h512",
     "tokens": 120000000,
-    "code": "the router trainer (not in this repository): 8 x 1024 tokens per step, ink_r_main's data and schedule",
+    "code": "the router trainer (train/router_inkling2_loop.py): 8 x 1024 tokens per step, ink_r_main's data and schedule",
     "objective": "KL(pi || softmax(z)), pi = 0.5 uniform over the released top-8 + 0.5 its renormalised weights",
     "report": null,
     "exported_as": {
@@ -874,7 +874,7 @@
     "run": "ink_r_best",
     "variant": "full_k8_h512",
     "tokens": 120000000,
-    "code": "the router trainer (not in this repository): 8 x 1024 tokens per step, ink_r_main's data and schedule",
+    "code": "the router trainer (train/router_inkling2_loop.py): 8 x 1024 tokens per step, ink_r_main's data and schedule",
     "objective": "KL(pi || softmax(z)), pi = 0.5 uniform over the released top-8 + 0.5 its renormalised weights",
     "report": null,
     "exported_as": {
@@ -910,7 +910,7 @@
     "run": "ink_r_best",
     "variant": "full_k16_h512",
     "tokens": 120000000,
-    "code": "the router trainer (not in this repository): 8 x 1024 tokens per step, ink_r_main's data and schedule",
+    "code": "the router trainer (train/router_inkling2_loop.py): 8 x 1024 tokens per step, ink_r_main's data and schedule",
     "objective": "KL(pi || softmax(z)), pi = 0.5 uniform over the released top-8 + 0.5 its renormalised weights",
     "report": null,
     "exported_as": {
@@ -945,7 +945,7 @@
    "training": {
     "run": "ink_r_main",
     "variant": "lin_k2",
-    "code": "the router trainer (not in this repository): linear form, no hidden layer",
+    "code": "the router trainer (train/router_inkling2_loop.py): linear form, no hidden layer",
     "exported_as": {
      "file": "ink_router_lin_k2_fp16.npz",
      "sha256": "341be9e8d3bd6a5d56f39d5881018af7aa40d7ee5fdfb5de0ebdbfbe54af9d02"
