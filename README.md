@@ -84,7 +84,8 @@ drive ahead of the computation:
 
 - **Early names.** A small router per layer reads the token's state **two layers earlier** (four for
   Qwen3.8-Flash-Next) and names the experts that layer will want. Their records are read while the layers in between
-  compute. The routers are trained once per model by imitating the model's own routers, with the model frozen.
+  compute. The routers are trained once per model by imitating the model's own routers, with the model frozen
+  ([train/](train/README.md) has the training code).
 - **Rows named by the token ids.** Qwen3.8-Flash-Next also has an n-gram memory, 51.2B parameters on the SSD. A token
   uses 16 of its rows, whose addresses follow from the previous token ids alone, so they are read as soon as a token is
   chosen.
@@ -276,6 +277,7 @@ step, the routers and the serving are shared. The weight repos share one layout 
 | `src/serving/` | prefix cache, idle-time prefill, memory watcher |
 | `tools/` | `dmeng` (command line), `dmserve` (model worker), `ms_derive` (engine-ready files from a weight repo), `manifest_dump` (checks a download against its manifest) |
 | `python/` | `fetch.py` (download a model), text in and out, the OpenAI-compatible front end, conversion from released weights |
+| `train/` | the training code of the trained files: early routers, calibrated 4-bit in-memory weights, draft heads ([train/README.md](train/README.md)) |
 | `bindings/c/`, `apps/ios/` | the C API and the iPhone chat app ([apps/ios/README.md](apps/ios/README.md)) |
 | `tests/` | small random models of each family checked against independent references; exactness checks for prefill |
 | `bench/` | measurement scripts: benchmarks, serving and agent sessions |
