@@ -10,7 +10,7 @@ throughout.
 
 | step | what it makes | where |
 |---|---|---|
-| [1. Same family or a new one](#1-same-family-or-a-new-one) | a decision | `src/models/registry.cpp`, `src/format/manifest.cpp` |
+| [1. Same family or a new one](#1-same-family-or-a-new-one) | a decision | `src/models/registry.cpp`, `src/format/manifest.cpp`, `src/format/config_check.cpp` |
 | [2. The store converter](#2-the-store-converter) | `store/layer_XX.bin`, `store/meta.json`, `resident.safetensors` | `python/convert/<family>/` |
 | [3. The manifest](#3-the-manifest) | `moved-store.json` | `python/convert/<family>/moved-store.json`, `src/format/` |
 | [4. The engine family](#4-the-engine-family) | the model's forward pass | `src/models/<family>/` |
@@ -34,9 +34,10 @@ The family is a string. It selects the code that runs the model and the recipes 
 | `dmeng --family F`, `dmserve --family F` | the flag, over the above | `tools/dmeng.cpp`, `tools/dmserve.cpp` |
 
 `make_model` knows `qwen3_5_moe`, `inkling2_loop` and `qwen4_exp` and refuses anything else. The family string is also
-the key of `Manifest::engine_cfg`, `cfg_keys` (`src/format/manifest.cpp`), `derive_resident` (`src/format/derive.cpp`),
-the published defaults (`src/core/published_defaults.inc`), `tests/tiny_manifest.py`, `train/export_routers.py`
-(`FEATURES`, `INDEX`) and the server's chat format folder (`python/serve/<family>/`, else `python/serve/generic/`).
+the key of `Manifest::engine_cfg`, `cfg_keys` (`src/format/manifest.cpp`), `config_rules`
+(`src/format/config_check.cpp`), `derive_resident` (`src/format/derive.cpp`), the published defaults
+(`src/core/published_defaults.inc`), `tests/tiny_manifest.py`, `train/export_routers.py` (`FEATURES`, `INDEX`) and the
+server's chat format folder (`python/serve/<family>/`, else `python/serve/generic/`).
 
 In all three families the family string is the release's `config.json` `model_type`: the converters assert it
 (`python/convert/qwen3_5_moe/convert.py`, `python/convert/inkling2_loop/convert.py`), and `tests/tiny_manifest.py`
@@ -52,17 +53,51 @@ A model is the same family when the family's code computes it without change. In
   family's configuration from `config.json` and the manifest; for `qwen3_5_moe` that is the sizes (hidden, layers,
   experts, top-k, expert and shared-expert intermediate sizes), the Gated DeltaNet and attention head counts and
   dimensions, the partial rotary factor, the rope theta, `norm_topk_prob` and the RMSNorm epsilon. Different sizes of
-  the same architecture are therefore the same family.
+  the same architecture are therefore the same family. Every other field must be one the family fixes at the value
+  the release has, or one that changes nothing it computes (below).
 - The same expert format in the release. The Qwen converters quantise bf16 experts and assert the dtype; the Inkling
   converter copies NVFP4 and MXFP8 bytes as released.
 - The same router function, activation and layer kinds. These are fixed in the family's `load` (the `MoeView`
   settings) and in the layer-type letters of `model.layer_types`.
 
-`engine_cfg` refuses some mismatches (for `qwen4_exp`: a rope type other than `default`, more than one PLE layer, a
-record format other than affine 4-bit group 64). It does not see a `config.json` field the family never reads. For
-`qwen3_5_moe` that includes the rope scaling type: a re-release that changes such a field runs and computes the wrong
-thing without an error. So for any "same family" release, compare its `config.json` with the supported release's,
-field by field, and run the tiny-model reference check of section 6 on a tiny model built with the new config.
+### The config field check
+
+Every field of `config.json` is classified per family, in one table per family in `src/format/config_check.cpp`
+(`config_rules`). `build/manifest_dump --config-rules F` prints it, one JSON object per field: `path`, `use`, the fixed
+value, why. A field is one of:
+
+- `read`: `engine_cfg` builds the family's configuration from it, or checks it against the manifest;
+- `fixed`: it changes what the model computes, but the family's code implements one value (for `qwen3_5_moe`: no rope
+  scaling, an untied head, `hidden_act` `silu`, no attention bias, the attention output gate, no sliding window, the MoE
+  block in every layer, the fp32 recurrent state, and the two `model_type`s);
+- `free`: it changes nothing the engine computes (token ids, dtype hints, generation and training settings, the vision
+  tower and the MTP head the converters leave out).
+
+`Manifest::engine_cfg` runs `config_check` before anything else. A fixed field with another value is refused at open,
+with an error naming the field, its value and the value the family computes; a release with another value needs the
+family's code changed. An absent fixed field takes the family's value (the reference implementation's default). A
+field in no table is unknown: the open goes on, with one warning on stderr naming it (`config_warn_unknown`). A newer
+release may add a field that matters, so compare every unknown field with the family's code before trusting the
+output.
+
+`engine_cfg` also checks read fields against each other and against the manifest:
+
+- the Qwen families: `layer_types`, else `full_attention_interval`, against the manifest's `model.layer_types`; the rope
+  theta and the partial rotary factor must agree where both `rope_parameters` and `text_config` give them (the older
+  `text_config.rope_theta` is read when `rope_parameters` has none);
+- `qwen3_5_moe`: one record format for every layer, affine of 4 or 8 bits with groups of 64;
+- `qwen4_exp`: a rope type other than `default`, more than one PLE layer, or a record format other than affine 4-bit
+  group 64 is refused; `output_gate_type` must be `sigmoid` or `silu`, and when it is absent the gate is `hidden_act`,
+  as in transformers;
+- `inkling2_loop`: `local_layer_ids` against the layer types, `unpadded_vocab_size` against `model.vocab_unpadded`,
+  `route_scale` and `mlp_gate_softcap` / `mlp_up_softcap` against the manifest's `experts.route_scale` and
+  `experts.activation_caps`, the sliding-attention sizes (`swa_num_attention_heads`, `swa_num_key_value_heads`,
+  `swa_head_dim`) against the global ones, the draft head's `mtp_config.hidden_size` against the hidden size, and every
+  record format NVFP4 group 16 or MXFP8 group 32.
+
+The `config` check of `tests/family_check.py` (section 6) sets each fixed field to another value and expects the
+refusal. So for a "same family" release: open it, read any warning and compare the unknown fields with the family's
+code, and run the tiny-model reference check of section 6 on a tiny model built with the new config.
 
 ### A fine-tune or re-release of a supported architecture
 
@@ -81,7 +116,7 @@ No engine code changes. Everything below section 3 is for a new architecture.
 
 | family | converter | what it does to the experts |
 |---|---|---|
-| `qwen3_5_moe` | `convert.py`, `check.py` | quantises the bf16 experts to 4-bit affine records |
+| `qwen3_5_moe` | `convert.py`, `check.py` | quantises the bf16 experts to 4-bit affine records (8-bit with `EXPERT_BITS=8`) |
 | `qwen4_exp` | `convert.py`, `check.py`, `manifest.py` | the same, plus the n-gram table as 8-bit rows (`ngram/part_PP.bin`) |
 | `inkling2_loop` | `convert.py`, `store.py`, `check.py` | copies the released NVFP4 / MXFP8 bytes into records, nothing re-quantised |
 
@@ -111,7 +146,8 @@ The expert kernels are chosen by `Fmt` (`include/dmeng/kernels.h`) through `Expe
 
 | `Fmt` | manifest `kind` | codes | scales | used by | kernels |
 |---|---|---|---|---|---|
-| `AFF4` | `affine`, `bits` 4, `group` 64 | two per byte, element 2j in the low nibble | f16 scale and f16 bias per group of 64: `w = code * scale + bias` (MLX affine) | `qwen3_5_moe`, `qwen4_exp` | `mv_aff4`; packed `gemm_aff4_i16` in batched passes; GPU share in prefill |
+| `AFF4` | `affine`, `bits` 4, `group` 64 | two per byte, element 2j in the low nibble | f16 scale and f16 bias per group of 64: `w = code * scale + bias` (MLX affine) | `qwen3_5_moe`, `qwen4_exp` | `mv_aff4`; packed `gemm_aff4_i16` in batched passes; GPU share in prefill; the half-precision `fast` prompt path |
+| `AFF8` | `affine`, `bits` 8, `group` 64 (format id `aff8_g64`) | one per byte, element j in byte j | as `AFF4` | `qwen3_5_moe` with `EXPERT_BITS=8` in the converter | `mv_aff8`; packed `gemm_aff8_i16` in batched passes; GPU share in prefill; the half-precision `fast` prompt path |
 | `NVFP4` | `nvfp4`, `bits` 4, `group` 16 | E2M1, two per byte, low nibble first | E4M3 per 16 inputs, and a 16-byte f32 trailer (amax and denominator of each matrix) giving the global scale | `inkling2_loop` layers 0-19 | `mv_nvfp4`; packed i8mm kernel from 6 users (`moe_chunk.cpp` `PACK_MIN`); GPU share in prefill |
 | `MXFP8` | `mxfp8`, `bits` 8, `group` 32 | E4M3, one per byte | E8M0 per 32 inputs | `inkling2_loop` layers 20-23 | `mv_mxfp8` on the fp16 activation plane; no packed or GPU kernel |
 
@@ -120,18 +156,21 @@ The expert kernels are chosen by `Fmt` (`include/dmeng/kernels.h`) through `Expe
 manifest). One model can mix formats: one slot pool per format, a format per physical layer (`ModelInfo::layer_fmt`,
 manifest `experts.layer_format`).
 
-`Fmt::AFF8` exists as a weight kind with kernels (`mv_aff8`, `gemm_aff8_i16`), and `Core::moe_chunk` handles it, but
-`ExpertFormat::mats` sets bias pointers only for `AFF4`, and no family declares an 8-bit affine expert record. As the
-code stands, 8-bit affine experts would need that change and a check.
+`ExpertFormat::mats` sets the bias views for both affine formats. `qwen3_5_moe` takes either width: `engine_cfg`
+passes the cfg key `rec_bits` 8 for an 8-bit format (absent means 4, so a 4-bit folder's cfg lines are as before),
+`QCfg::from` reads it and `Qwen35::load` sets `Fmt::AFF8`. `qwen4_exp` still refuses any record format other than
+affine 4-bit group 64.
 
 ### Quantise or copy
 
 If the release ships its experts in a format of the table, copy the bytes (as `python/convert/inkling2_loop/`): the
 records are the release's, and `check.py` can require byte equality with it. If it ships bf16, quantise to `AFF4` with
-the Qwen converters' `q4` (`python/convert/qwen3_5_moe/convert.py`): MLX affine, scale `(max - min) / 15` and bias
-`min` rounded to f16 first, codes rounded half to even. The tokens then follow the 4-bit experts, not the release's
-bf16 ones; the cost is measured separately (for Qwen3.8-Flash-Next: `results/flash_next/quantization_loss.json`, made by
-`train/router_qwen4_exp.py` with `QUANT=1`).
+the Qwen converters' `q4` (`python/convert/qwen3_5_moe/convert.py`): MLX affine, scale `(max - min) / 15` and bias `min`
+rounded to f16 first, codes rounded half to even. With `EXPERT_BITS=8` the 35B's converter quantises to `AFF8` instead
+(`q8`): the same rule with scale `(max - min) / 255`, one code per byte, and `check.py` gates it the same way. 8-bit
+records are larger, so a token reads more bytes (section 8). The tokens then follow the stored experts, not the
+release's bf16 ones; the cost is measured separately (for Qwen3.8-Flash-Next:
+`results/flash_next/quantization_loss.json`, made by `train/router_qwen4_exp.py` with `QUANT=1`).
 
 ### The gate: `check.py`
 
@@ -205,10 +244,13 @@ threshold only with its measured agreement and speed, as `modes.fast.calibration
 ### The engine's view: `engine_cfg`
 
 The engine does not read `config.json` directly in a family's code. `Manifest::engine_cfg` (`src/format/manifest.cpp`)
-has one branch per family that checks `config.json` against the manifest, reads the values the family needs, and
-returns them as key-value lines; the family reads them with its config parser (`QCfg::from` in
-`src/models/qwen3_5_moe/qwen3_5_moe.h`). `cfg_keys(family)` lists the same keys with their types for
-`manifest_dump DIR --compare FILE`. A new family adds one branch to each.
+first checks every field of `config.json` against the family's table (`config_check`, section 1), then has one branch
+per family that checks `config.json` against the manifest, reads the values the family needs, and returns them as
+key-value lines; the family reads them with its config parser (`QCfg::from` in `src/models/qwen3_5_moe/qwen3_5_moe.h`).
+`cfg_keys(family)` lists the same keys with their types for `manifest_dump DIR --compare FILE`: `i`, `f`, `d`, `s`, and
+`I` for an optional integer whose absence means the family's default (`rec_bits` of `qwen3_5_moe`). A new family adds
+one branch to each, and its table of `config.json` fields to `config_rules` in `src/format/config_check.cpp`. A family
+without a table is not checked.
 
 ### Writing it
 
@@ -448,24 +490,28 @@ repo publishes it, and writes the manifest with `tests/tiny_manifest.py`. The ti
 experts. `tests/tiny_all.sh` then derives the engine files with `ms_derive`, lists them with their sha256 in the
 manifest, and runs `tests/family_check.py` on every family. `family_check.py` never names a family: it reads what a
 family supports from the engine's `capabilities` JSON and from the manifest, and a check a family cannot run must be
-refused by the engine ("not supported for this family").
+refused by the engine ("not supported for this family"). A variant is a family's tiny model built with other converter
+settings and run on the checks the setting can change: `qwen3_5_moe_aff8` is the tiny 35B with 8-bit affine expert
+records (`EXPERT_BITS=8`, format `aff8_g64`), in the default list beside the three families.
 
 | check | what passing proves |
 |---|---|
-| reference | `tests/<family>/tiny_check.py`: the engine against transformers' model (the Qwen families) or the reference MLX model (Inkling), given exactly the engine's weights; the fp32 reference path within 1e-4 of the largest logit where the family has one; the speed path's argmax agreement |
+| reference | `tests/<family>/tiny_check.py`: the engine against transformers' model (the Qwen families) or the reference MLX model (Inkling), given exactly the engine's weights; the fp32 reference path within 1e-4 of the largest logit where the family has one; the speed path's argmax agreement. The 35B has no fp32 path: its I16 logits must be within 5% of the largest logit with 95% of the argmax equal, a bound a misread weight cannot meet |
 | invariance | `exact` logits (300 positions) and greedy ids bit-identical with every expert held or few slots, 1 / 4 / 5 threads, router names, run-ahead, oracle replays, reads held in flight, spare memory on |
 | prefill | `dmserve --check`: a batched prefill leaves the logits, fixed state and KV of single steps (CPU, sub-chunks, GPU share, few slots); dmeng's ids batched equal token by token |
 | checkpoint | `dmserve --check-ckpt` and `dmeng --state-check`: a restored state continues as a cold computation |
 | server | the server worker's greedy and sampled ids equal dmeng's |
 | drafting | verify passes with rollbacks equal single steps; drafts never change the ids; a family without `has_verify` is refused everywhere |
 | head | the screened head gives the full head's logits and ids for every sampler shape |
+| config | `config.json` against the family's table (`manifest_dump --config-rules F`): every fixed field set to another value is refused at open with an error naming the field, its value and the family's; unknown fields open with a warning naming them and the same ids; the tiny config opens without a warning |
 | presets, spare, files, caps, lock, cache, counters | settings resolve the same in dmeng, dmserve and the C API; engine files are checked against the manifest; the cache rules and counters hold |
 
 The full list is in [tests/README.md](../tests/README.md). For a new family write `make_tiny.py` and `tiny_check.py`,
-add the family to `tests/tiny_all.sh` (its python in `PY`, the default `FAMILIES`) and to `tests/tiny_manifest.py`,
-and run `TORCH_PY=... tests/tiny_all.sh`. Give the tiny model the real model's head counts and kernel-relevant widths
-(multiples of 256, as the 35B's generator does), so the batched and packed paths run. `tests/fingerprint.py` records
-the logits and ids of eleven fixed runs; with `BASELINE=` a refactor can be checked to move no bit.
+add the family to `tests/tiny_all.sh` (its python in `PY`, the default list `ALL`; a variant in `VFAM`, `VENV` and
+`VONLY`) and to `tests/tiny_manifest.py`, and run `TORCH_PY=... tests/tiny_all.sh`. Give the tiny model the real model's
+head counts and kernel-relevant widths (multiples of 256, as the 35B's generator does), so the batched and packed paths
+run. `tests/fingerprint.py` records the logits and ids of eleven fixed runs; with `BASELINE=` a refactor can be checked
+to move no bit.
 
 ### The real model
 
@@ -475,10 +521,11 @@ the logits and ids of eleven fixed runs; with `BASELINE=` a refactor can be chec
   has a verify pass.
 - `build/dm_gate` for ids through the C API, to compare with `dmeng --out-ids`.
 - An independent reference on the real model: `tests/<family>/compare_mlx.py` teacher-forces 60 tokens through dmeng
-  and through a separate MLX runner (`reference/inkling2_loop/mlx_run.py`; the 35B's and Qwen3.8-Flash-Next's scripts
-  take a runner passed with `--mlx-run`, none is in this repository) and passes when every top-1 difference is a
-  near tie (the reference's own top-2 margin under 0.5). For a new family write the same comparison against a
-  transformers or MLX implementation of the release, run on the stored weights ([tests/README.md](../tests/README.md)).
+  and through a separate MLX runner and passes when every top-1 difference is a near tie (the runner's own top-2
+  margin under 0.5). Only Inkling 2 Mini's runner is in this repository (`reference/inkling2_loop/mlx_run.py`, its
+  script's default); the 35B's and Qwen3.8-Flash-Next's scripts take one passed with `--mlx-run`. For a new family
+  write the same comparison against a transformers or MLX implementation of the release, run on the stored weights
+  ([tests/README.md](../tests/README.md)).
 - The stored weights against the release: the loss of the model as stored, measured in the trainer with the weights
   replaced stage by stage (`QUANT=1` in `train/router_qwen4_exp.py`, [train/README.md](README.md)).
 
@@ -542,10 +589,10 @@ template.
 
 - A fine-tune of a supported family: conversion, manifest, router training, checks. No engine code.
 - A new architecture: a converter and gate (the 35B's are 381 and 122 lines), a family of roughly 2,200 to 2,800 lines
-  in the existing ones, branches in `engine_cfg`, `cfg_keys` and `derive_resident`, a tiny-model generator and an
-  independent reference, router training, and the real-model reference comparison. The family's attention variants
-  are most of the work: every one needs a decode form, a batched form with the same bits and, for drafting, a verify
-  form with rollback.
+  in the existing ones, branches in `engine_cfg`, `cfg_keys` and `derive_resident`, a table of its `config.json` fields
+  in `config_rules`, a tiny-model generator and an independent reference, router training, and the real-model reference
+  comparison. The family's attention variants are most of the work: every one needs a decode form, a batched form with
+  the same bits and, for drafting, a verify form with rollback.
 - Router training compute ([train/README.md](README.md)): the 35B's full run used four 48 GB GPUs for about 21 hours
   for 20 variants (the four published ones alone need fewer GPUs); Flash-Next's used one 48 GB GPU with about 400 GB of
   host memory for 20.5M tokens.
@@ -597,9 +644,9 @@ The files a new family touches, in the order of the steps above (`F` is the fami
 |---|---|---|
 | 1 | `python/convert/F/convert.py` | release to `store/layer_XX.bin`, `store/meta.json`, `resident.safetensors`, small files |
 | 2 | `python/convert/F/check.py` | the gate: independent re-quantisation or byte equality, layout controls, padding |
-| 3 | `src/core/kernels.h`, `weights.h`, `kernels.cpp`, `kernels_batch.cpp`, `moe_chunk.cpp` | only for a record format the engine lacks |
+| 3 | `include/dmeng/kernels.h`, `weights.h`, `src/core/kernels.cpp`, `kernels_batch.cpp`, `moe_chunk.cpp`, `store.cpp` | only for a record format the engine lacks; `ExpertFormat::mats` (`store.cpp`) must set the bias views for an affine format |
 | 4 | `python/convert/F/moved-store.json` (or a `manifest.py` that writes it) | geometry, formats, parts, routers, derived files, `resident.q8_rule`, profiles |
-| 5 | `src/format/manifest.cpp` | a branch in `Manifest::engine_cfg` and a key list in `cfg_keys` |
+| 5 | `src/format/manifest.cpp`, `src/format/config_check.cpp` | a branch in `Manifest::engine_cfg` and a key list in `cfg_keys`; the family's table of `config.json` fields in `config_rules` (read / fixed / free, printed by `manifest_dump --config-rules F`) |
 | 6 | `src/format/derive.cpp` | `resident_F` (8-bit, and 4-bit for phones) and its dispatch in `derive_resident` |
 | 7 | `python/convert/published_defaults.py` | run it: regenerates `src/core/published_defaults.inc` |
 | 8 | `src/models/F/F.h`, `F.cpp` | the `Model` subclass: load, bind, state, step, head, options, run-ahead, `make_F()` |
