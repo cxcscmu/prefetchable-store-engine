@@ -71,11 +71,11 @@ constexpr double SPARE_GB_DEFAULT = 6.0;
 
 // One record layout (FORMAT.md section 2.3): the offsets of its fields and the kernels that read them.
 struct ExpertFormat {
-  Fmt fmt = Fmt::AFF4;      // AFF4 | NVFP4 | MXFP8
+  Fmt fmt = Fmt::AFF4;      // AFF4 | AFF8 | NVFP4 | MXFP8
   size_t rec = 0;           // record bytes
   int H = 0, I = 0;         // hidden size, expert intermediate size
   bool fused = false;       // one gate_up matrix [2I, H], row 2j = gate j, row 2j + 1 = up j
-  size_t gu_c = 0, gu_s = 0, gu_b = 0;  // gate (or the fused gate_up): codes, scales, biases
+  size_t gu_c = 0, gu_s = 0, gu_b = 0;  // gate (or the fused gate_up): codes, scales, biases (biases: the affine formats)
   size_t up_c = 0, up_s = 0, up_b = 0;  // up (not fused)
   size_t dn_c = 0, dn_s = 0, dn_b = 0;  // down
   long trailer = -1;        // NVFP4: f32 [gate_up amax, down amax, gate_up denominator, down denominator]

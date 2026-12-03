@@ -27,12 +27,15 @@ the tiny folder resolves its defaults as the real one does), derives the engine-
 with their sha256 in the manifest, and runs `tests/family_check.py` on each: the same checks for every family, read from
 the engine itself (its JSON's `"capabilities"`) and the manifest, never from the family's name. It ends with a family x
 check matrix; a check a family cannot run is "not supported for this family", and the engine's refusal is checked.
+A variant is a family's tiny model built with other converter settings and run on the checks the setting can change:
+`qwen3_5_moe_aff8` is the tiny 35B with 8-bit affine expert records (`EXPERT_BITS=8` in `python/convert/qwen3_5_moe/convert.py`,
+format `aff8_g64`), on reference, invariance, prefill, checkpoint, server, drafting, caps, background and counters.
 `TORCH_PY` is a python with torch, transformers, safetensors, numpy and tokenizers (the 35B's and Qwen3.8-Flash-Next's
 generators and references), `MLX_PY` one with mlx and mlx-lm with the Inkling 2 model (mlx-lm PR 2086).
 
 | check | what it compares |
 |---|---|
-| reference | exact decode against an independent reference: `tests/<family>/tiny_check.py` (transformers' model for the 35B and Qwen3.8-Flash-Next, the PR's MLX model for Inkling 2 Mini, each given exactly the engine's weights): the fp32 reference path within 1e-4 of max \|logit\| where the family has one, the speed path's agreement |
+| reference | exact decode against an independent reference: `tests/<family>/tiny_check.py` (transformers' model for the 35B and Qwen3.8-Flash-Next, the PR's MLX model for Inkling 2 Mini, each given exactly the engine's weights): the fp32 reference path within 1e-4 of max \|logit\| where the family has one, the speed path's agreement (the 35B, which has no fp32 path: its I16 logits within 5% of max \|logit\| and 95% of the argmax equal, a bound a misread weight cannot meet) |
 | invariance | `exact` mode: logits (300 positions) and greedy ids bit-identical with every expert held / few slots, 1 / 4 / 5 threads, router names, run-ahead, oracle replays; names + run-ahead with the names' reads held in flight (`DMENG_TEST_SPEC_READ_US`: a miss whose free slots are all still being read waits for one); the same with spare memory on (`--spare-mem 1`, probation budgets small and whole, an arm promoting every reuse), each run checked to have served reuses from the file cache |
 | prefill | batched prefill == single steps (dmserve --check: logits, fixed state, KV, greedy continuation; CPU, sub-chunks, GPU share, few slots) and dmeng's ids batched == token by token |
 | checkpoint | dmserve --check-ckpt (long / identical / diverging requests, each equal to a cold computation) and dmeng --state-check |
@@ -60,7 +63,7 @@ setting explicit), to prove a change moves no bit (two builds, or before and aft
 
 | check | what it compares | needs |
 |---|---|---|
-| `qwen3_5_moe/tiny_check.py` | dmeng on the tiny random Qwen3.6-35B-A3B against transformers' Qwen3_5MoeForCausalLM (float32, the engine's 8-bit codes, the store's experts): the fp32 reference path within 1e-4 of max \|logit\| where it exists; the speed path's agreement | `TINY` (make_tiny.py's OUT), numpy, torch, transformers |
+| `qwen3_5_moe/tiny_check.py` | dmeng on the tiny random Qwen3.6-35B-A3B against transformers' Qwen3_5MoeForCausalLM (float32, the engine's 8-bit codes, the store's 4- or 8-bit experts): the fp32 reference path within 1e-4 of max \|logit\| where it exists; the speed path's agreement, I16 within 5% of max \|logit\| with 95% of the argmax equal | `TINY` (make_tiny.py's OUT), numpy, torch, transformers |
 | `qwen4_exp/tiny_check.py` | dmeng on the tiny random Qwen3.8-Flash-Next against transformers' Qwen4ExpForCausalLM (float32, the engine's 8-bit codes, the store's experts and n-gram rows): the reference path within 1e-4 of max \|logit\|; `exact` mode bit-identical across budgets, threads, routers (lag 4, from the npz), run-ahead and oracle replays; `fast` mode; batched prefill == single steps (CPU and GPU share); the prefix cache's checkpoints and a restored state (its verify pass and drafting: family_check.py's drafting check) | `TINY` (make_tiny.py's OUT), numpy, torch, transformers |
 | `qwen4_exp/server_check.py` | the OpenAI-compatible server on the tiny Qwen3.8-Flash-Next: /v1/models, a completion with tools, the same streamed, a follow-up from the prefix cache | `TINY`, tokenizers, jinja2 |
 | `qwen4_exp/chat_check.py FOLDER` | Qwen3.8-Flash-Next's chat format (python/serve/qwen4_exp) against transformers' apply_chat_template on the release's text files: token ids of conversations with tools, tool results and every reasoning effort; parsing a generated turn | the release's tokenizer and template files, transformers |

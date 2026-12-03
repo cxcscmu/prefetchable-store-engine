@@ -3,8 +3,8 @@
 // 30 Gated DeltaNet layers (conv state, fp32 recurrent state, silu-gated RMSNorm) and 10 gated full-attention layers
 // (partial RoPE 64 of 256, split-K above 512 positions, fp16 KV cache); the MoE block (softmax router, top 8,
 // renormalised, shared expert with a sigmoid gate) runs in the core. Precision: residual stream, norms, router,
-// recurrent state and every intermediate in fp32; weights as stored (8-bit resident, 4-bit experts, bf16 router and
-// small gates); matvec activations I16 by default.
+// recurrent state and every intermediate in fp32; weights as stored (8-bit resident, 4-bit experts (8-bit with the
+// converter's EXPERT_BITS=8), bf16 router and small gates); matvec activations I16 by default.
 #include <arm_neon.h>
 
 #include <algorithm>
@@ -24,6 +24,10 @@ bool Qwen35::load(const LoadOpts& op, std::string& err) {
   if (!R.load(op.resident, op.res_mem, err)) return false;  // (resolve_model names the file)
   for (auto& kv : op.cfg) R.cfg[kv.first] = kv.second;  // the manifest's configuration, where there is one
   c.from(R);
+  if (c.rec_bits != 4 && c.rec_bits != 8) {
+    err = "qwen3_5_moe: expert records of " + std::to_string(c.rec_bits) + "-bit codes (affine 4 or 8 bits only)";
+    return false;
+  }
   lw.resize(c.NL);
   for (int L = 0; L < c.NL; L++) {
     Lw& w = lw[L];
@@ -79,7 +83,7 @@ bool Qwen35::load(const LoadOpts& op, std::string& err) {
   mi.top_k = c.K;
   mi.shared_inter = c.SI;
   ExpertFormat f;
-  f.fmt = Fmt::AFF4;
+  f.fmt = c.rec_bits == 8 ? Fmt::AFF8 : Fmt::AFF4;
   f.rec = c.rec;
   f.H = c.H;
   f.I = c.I;

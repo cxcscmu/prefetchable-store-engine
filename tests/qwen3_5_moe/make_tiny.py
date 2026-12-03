@@ -11,7 +11,8 @@ metadata) and the manifest (tests/tiny_manifest.py). The engine derives its 8-bi
 first use (or ms_derive), as for the weight repo.
 Geometry: the release's attention (16 query heads x 256, 2 KV heads, partial RoPE 64; Gated DeltaNet 16 key heads x 128,
 32 value heads x 128, conv 4) at hidden 256 (a multiple of 256, so the packed i8mm path runs), 8 layers (LLLF twice),
-64 experts top 8 (intermediate 128, shared 128), vocabulary 1024. SEED (env, default 0) fixes the weights.
+64 experts top 8 (intermediate 128, shared 128), vocabulary 1024. SEED (env, default 0) fixes the weights; EXPERT_BITS
+(env, default 4) is passed to the converter: 8 writes 8-bit affine expert records (format aff8_g64).
 """
 import json, os, subprocess, sys
 

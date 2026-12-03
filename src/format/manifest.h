@@ -100,7 +100,7 @@ struct Manifest {
 };
 
 // The cfg keys each family's Cfg::from reads, and how it reads them ('i' geti / strtol, 'f' getf / strtod -> float,
-// 'd' getf -> double, 's' gets).
+// 'd' getf -> double, 's' gets; 'I' an optional integer, absent meaning the family's default).
 const std::vector<std::pair<std::string, char>>& cfg_keys(const std::string& family);
 
 // validates the manifest's own consistency (format version, record layouts fit their records, routers point at parts)

@@ -262,11 +262,18 @@ bool Manifest::engine_cfg(Cfg& out, std::string& err) const {
       if (err.empty()) err = "manifest model / experts disagree with config.json";
       return false;
     }
+    // one record format for every layer: affine, 4- or 8-bit codes, groups of 64 (ExpertFormat: Fmt::AFF4 / AFF8)
     const RecordFormat* f = format(layer_format.at(0));
-    if (!f || f->kind != "affine") {
-      err = "qwen3_5_moe expects one affine record format";
+    if (!f || f->kind != "affine" || (f->bits != 4 && f->bits != 8) || f->group != 64) {
+      err = "qwen3_5_moe expects one affine record format of 4 or 8 bits, groups of 64" +
+            (f ? " (" + f->id + ": " + f->kind + " " + I(f->bits) + "-bit, group " + I(f->group) + ")" : std::string());
       return false;
     }
+    for (auto& id : layer_format)
+      if (id != layer_format.at(0)) {
+        err = "qwen3_5_moe expects one record format for every layer (layer_format names " + layer_format.at(0) + " and " + id + ")";
+        return false;
+      }
     const Json& rp = tc["rope_parameters"];
     int64_t hd = need(tc, "head_dim").i();
     double prf = rp.get("partial_rotary_factor") ? rp["partial_rotary_factor"].f() : tc["partial_rotary_factor"].f(0.25);
@@ -307,6 +314,7 @@ bool Manifest::engine_cfg(Cfg& out, std::string& err) const {
       out.push_back({std::string("soff_") + kinds[i], I(L->scales)});
       out.push_back({std::string("boff_") + kinds[i], I(L->biases)});
     }
+    if (f->bits == 8) out.push_back({"rec_bits", "8"});  // absent: 4 (so a 4-bit folder's cfg lines are as before)
     return err.empty();
   }
   if (family == "inkling2_loop") {
@@ -497,7 +505,7 @@ const std::vector<std::pair<std::string, char>>& cfg_keys(const std::string& fam
       {"rope_theta", 'd'}, {"layer_types", 's'}, {"rec_bytes", 'i'}, {"off_gate_proj", 'i'}, {"soff_gate_proj", 'i'},
       {"boff_gate_proj", 'i'}, {"off_up_proj", 'i'}, {"soff_up_proj", 'i'}, {"boff_up_proj", 'i'},
       {"off_down_proj", 'i'}, {"soff_down_proj", 'i'}, {"boff_down_proj", 'i'}, {"emb_off", 'i'}, {"emb_file", 's'},
-      {"store_layer_file", 's'}};
+      {"store_layer_file", 's'}, {"rec_bits", 'I'}};
   static const std::vector<std::pair<std::string, char>> ink = {
       {"hidden", 'i'}, {"layers", 'i'}, {"experts", 'i'}, {"topk", 'i'}, {"inter", 'i'}, {"heads", 'i'},
       {"kv_heads", 'i'}, {"head_dim", 'i'}, {"d_rel", 'i'}, {"rel_extent", 'i'}, {"window", 'i'}, {"gate_rank", 'i'},

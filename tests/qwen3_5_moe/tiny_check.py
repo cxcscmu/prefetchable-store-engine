@@ -1,6 +1,6 @@
 """dmeng on the tiny random Qwen3.6-35B-A3B (tests/qwen3_5_moe/make_tiny.py) against an independent reference:
 transformers' own PyTorch model of the release (Qwen3_5MoeForCausalLM, float32, CPU), given exactly the weights the engine
-computes with: the store's 4-bit expert records dequantised (code x scale + bias) and every in-memory matrix the engine
+computes with: the store's 4-bit (or 8-bit, EXPERT_BITS=8) expert records dequantised (code x scale + bias) and every in-memory matrix the engine
 holds at 8 bits as its codes dequantised (read from the engine's own derived resident file); every other weight as
 released (bf16 widened). Teacher-forced over random tokens, 40 and 300.
 
@@ -9,7 +9,9 @@ released (bf16 widened). Teacher-forced over random tokens, 40 and 300.
 
   A. the exact reference path, dmeng --prec f32 (fp32 activations, fp32 K / V, scalar kernels) vs the reference:
      max |logit diff| <= 1e-4 x max |logit|, every argmax equal
-  B. the speed path (I16 activations, the default; F16 and I8 too) vs the reference: argmax agreement and |diff| (info)
+  B. the speed path (I16 activations, the default; F16 and I8 too) vs the reference: argmax agreement and |diff| (info);
+     I16 also as a bound that a misread weight cannot meet (max |logit diff| <= 5% of max |logit|, argmax agreement >= 95%:
+     the measured I16 differences are 0.5-0.8% and every argmax with 4-bit and 8-bit experts)
 """
 import json, os, subprocess, sys, tempfile
 
@@ -46,11 +48,11 @@ def dmeng(ids, *flags, name="run"):
     return np.fromfile(lp, dtype=np.float32).reshape(len(ids), V), json.loads(r.stdout.strip().splitlines()[-1])
 
 
-def compare(name, got, want, tol, rel=False):
+def compare(name, got, want, tol, rel=False, agree_min=1.0):
     d = np.abs(got - want)
     lim = tol * (float(np.abs(want).max()) if rel else 1.0) if tol is not None else None
     agree = int((got.argmax(1) == want.argmax(1)).sum())
-    ok = lim is None or (float(d.max()) <= lim and agree == len(got))
+    ok = lim is None or (float(d.max()) <= lim and agree >= agree_min * len(got))
     res[name] = {"max_abs_diff": float(d.max()), "argmax_agree": agree, "positions": len(got), "limit": lim, "pass": ok}
     tag = "PASS" if ok and lim is not None else ("INFO" if lim is None else "FAIL")
     say(f"{tag}  {name:70s} max|diff| {d.max():.2e} (limit {'-' if lim is None else f'{lim:.1e}'})  argmax {agree}/{len(got)}  max|logit| {np.abs(want).max():.2f}")
@@ -137,15 +139,16 @@ def reference(q8):
                 n += 1
         assert n == len(sd), (n, len(sd))
         meta = json.load(open(os.path.join(MOD, "store", "meta.json")))
-        REC = meta["record_bytes"]
+        REC, EB = meta["record_bytes"], meta.get("bits", 4)
         for L in range(NL):  # the store's expert records
             recs = np.fromfile(os.path.join(MOD, "store", f"layer_{L:02d}.bin"), dtype=np.uint8).reshape(NE, REC)
             mats = {}
             for kind in ("gate_proj", "up_proj", "down_proj"):
                 r, c = meta["shapes"][kind]
                 o, so, bo = meta["offsets"][kind], meta["scale_offsets"][kind], meta["bias_offsets"][kind]
-                mats[kind] = np.stack([deq(recs[e, o: o + r * c // 2].reshape(r, c // 2), recs[e, so: so + r * c // 32].view(np.float16).reshape(r, c // 64),
-                                           recs[e, bo: bo + r * c // 32].view(np.float16).reshape(r, c // 64), 4) for e in range(NE)])
+                cb = r * c * EB // 8  # code bytes: two per byte (4-bit), one (8-bit)
+                mats[kind] = np.stack([deq(recs[e, o: o + cb].reshape(r, cb // r), recs[e, so: so + r * c // 32].view(np.float16).reshape(r, c // 64),
+                                           recs[e, bo: bo + r * c // 32].view(np.float16).reshape(r, c // 64), EB) for e in range(NE)])
             sd[f"model.layers.{L}.mlp.experts.gate_up_proj"].copy_(torch.from_numpy(np.concatenate([mats["gate_proj"], mats["up_proj"]], axis=1)))
             sd[f"model.layers.{L}.mlp.experts.down_proj"].copy_(torch.from_numpy(mats["down_proj"]))
         n8 = 0
@@ -166,7 +169,8 @@ def ref_logits(m, ids):
 
 say("== A. the exact reference path vs transformers' model with the engine's weights")
 m8, n8 = reference(True)
-say(f"      reference: transformers Qwen3_5MoeForCausalLM, float32; {n8} matrices at the engine's 8-bit codes, experts from the store")
+say(f"      reference: transformers Qwen3_5MoeForCausalLM, float32; {n8} matrices at the engine's 8-bit codes, "
+    f"{json.load(open(os.path.join(MOD, 'store', 'meta.json'))).get('bits', 4)}-bit experts from the store")
 r40, r300 = ref_logits(m8, ids40), ref_logits(m8, ids300)
 del m8
 f40, info = dmeng(ids40, "--prec", "f32", name="f40")
@@ -179,10 +183,10 @@ else:
     compare("A f32 reference path, 40 tokens", f40, r40, 1e-4, rel=True)
     f300, _ = dmeng(ids300, "--prec", "f32", name="f300")
     compare("A f32 reference path, 300 tokens", f300, r300, 1e-4, rel=True)
-say("== B. the speed path vs the reference (info)")
-compare("B i16 (default), 40 tokens", base40, r40, None)
+say("== B. the speed path vs the reference (I16 within a bound, the rest information)")
+compare("B i16 (default), 40 tokens", base40, r40, 0.05, rel=True, agree_min=0.95)
 i300, _ = dmeng(ids300, name="i300")
-compare("B i16, 300 tokens", i300, r300, None)
+compare("B i16, 300 tokens", i300, r300, 0.05, rel=True, agree_min=0.95)
 for p in ("f16", "i8"):
     g, _ = dmeng(ids40, "--prec", p, name="b" + p)
     compare(f"B {p}, 40 tokens", g, r40, None)

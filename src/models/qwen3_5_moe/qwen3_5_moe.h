@@ -30,6 +30,7 @@ struct QCfg {
   double theta;
   std::string types;  // 'L' Gated DeltaNet, 'F' full attention
   size_t rec;
+  int rec_bits;                     // the expert records' affine codes: 4 (two per byte) or 8 (one per byte); groups of 64
   size_t off[3], soff[3], boff[3];  // gate, up, down inside a record
   long emb_off;
   std::string emb_file, layer_file;
@@ -56,6 +57,7 @@ struct QCfg {
     theta = R.getf("rope_theta");
     types = R.gets("layer_types");
     rec = R.geti("rec_bytes");
+    rec_bits = R.has_cfg("rec_bits") ? (int)R.geti("rec_bits") : 4;  // absent: 4-bit records (every file before 8-bit ones)
     const char* kinds[3] = {"gate_proj", "up_proj", "down_proj"};
     for (int i = 0; i < 3; i++) {
       off[i] = R.geti(std::string("off_") + kinds[i]);

@@ -1,4 +1,5 @@
-"""One-time conversion of Qwen/Qwen3.6-35B-A3B (model_type qwen3_5_moe: fused experts) into the store layout, int4 experts.
+"""One-time conversion of Qwen/Qwen3.6-35B-A3B (model_type qwen3_5_moe: fused experts) into the store layout, int4 experts
+(int8 with EXPERT_BITS=8).
 
   REPO=Qwen/Qwen3.6-35B-A3B OUT=/scratch/... STATE_DIR=<data>/q36/pack_state \
       FINAL_DIR=<data>/q36/store-int4 python convert.py
@@ -12,6 +13,9 @@ finished files are copied to FINAL_DIR (shared disk) instead. Writes, in OUT (no
                        at bits 4i, rows*cols/2 bytes), then fp16 scales [rows, cols/64], then fp16 biases [rows, cols/64];
                        groups of 64 run along each matrix's input dim (cols); w ~= code * scale + bias
                        (mlx.core.gather_qmm(bits=4, group_size=64)). Offsets in store/meta.json.
+                       EXPERT_BITS=8: the same record with one code per byte (element i at byte i, rows*cols bytes),
+                       scale = (max - min) / 255 (mlx.core.gather_qmm(bits=8, group_size=64)); the manifest's format is
+                       then affine 8-bit (aff8_g64) and the engine reads it with its 8-bit kernels.
                        The release stores experts fused (transformers Qwen3_5MoeExperts: gate_up_proj [E, 2I, H],
                        `gate, up = linear(x, gate_up_proj[e]).chunk(2, dim=-1)` so rows 0:I are gate and I:2I up;
                        down_proj [E, H, I] applied as linear(h, down_proj[e]), i.e. [out=H, in=I]), and for some layers
@@ -25,7 +29,8 @@ finished files are copied to FINAL_DIR (shared disk) instead. Writes, in OUT (no
 Env: REPO (a hub id, or a local directory holding a release, e.g. make_tiny.py's: files are copied from it), REVISION
 (hub revision, pinned by default; ignored for a local directory), OUT (large files; node-local disk), STATE_DIR (small
 state, resident parts and check references; shared disk so a requeued job resumes), FINAL_DIR (optional: where finished
-files are copied), SKIP_KEYS, CHECK_EXPERT (default 7), THREADS, STOP_AFTER (tests only: exit after N shards).
+files are copied), SKIP_KEYS, CHECK_EXPERT (default 7), THREADS, STOP_AFTER (tests only: exit after N shards),
+EXPERT_BITS (4, the default, or 8: the expert records' codes; a resumed conversion must keep the value it started with).
 Gate: once layer 0 is written, check.py dequantises one of its experts against the bf16 copies saved during conversion and
 requires bit-identical records against an independent re-quantisation; nothing is copied to FINAL_DIR before it passes,
 and a failure stops the conversion (exit 3).
@@ -55,6 +60,8 @@ if FINAL:
 SKIP = re.compile(os.environ.get("SKIP_KEYS", r"^(mtp\.|model\.visual\.)"))
 CHECK_E = int(os.environ.get("CHECK_EXPERT", "7"))
 PAGE, G = 16384, 64
+BITS = int(os.environ.get("EXPERT_BITS", "4"))
+assert BITS in (4, 8), f"EXPERT_BITS {BITS}: 4 or 8"
 torch.set_num_threads(int(os.environ.get("THREADS", len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else 8)))
 t0 = time.time()
 
@@ -106,7 +113,7 @@ SHAPES = {"gate_proj": (I, H), "up_proj": (I, H), "down_proj": (H, I)}  # [rows 
 OFF, SOFF, BOFF, pos = {}, {}, {}, 0
 for kind, (r, c) in SHAPES.items():
     OFF[kind] = pos
-    pos += r * c // 2
+    pos += r * c * BITS // 8
     SOFF[kind] = pos
     pos += r * (c // G) * 2
     BOFF[kind] = pos
@@ -117,7 +124,7 @@ meta = {"repo": REPO, "revision": REVISION, "model_type": full_cfg.get("model_ty
         "layers": NL, "experts": NE, "top_k": TOPK, "norm_topk_prob": True,  # Qwen3_5MoeTopKRouter: softmax, top-k, renormalise
         "shared_expert_intermediate": cfg.get("shared_expert_intermediate_size"), "layer_types": cfg.get("layer_types"),
         "record_bytes": REC, "record_bytes_used": REC_USED, "page": PAGE, "matrix_bytes": MAT, "offsets": OFF,
-        "scale_offsets": SOFF, "bias_offsets": BOFF, "dtype": "int4", "group": G, "scale_dtype": "float16",
+        "scale_offsets": SOFF, "bias_offsets": BOFF, "dtype": f"int{BITS}", "bits": BITS, "group": G, "scale_dtype": "float16",
         "record_order": ["gate_proj", "up_proj", "down_proj"], "shapes": {k: list(v) for k, v in SHAPES.items()},
         "source_layout": {"gate_proj": "experts.gate_up_proj[e, 0:I, :]", "up_proj": "experts.gate_up_proj[e, I:2I, :]",
                           "down_proj": "experts.down_proj[e] ([H, I])"},
@@ -188,6 +195,23 @@ def q4(w):
     return packed.numpy().astype("<u4"), scale16.numpy(), bias16.numpy()
 
 
+def q8(w):
+    """w [n, rows, cols] float32 -> codes uint8 [n, rows, cols] (natural order), scales fp16 [n, rows, cols/G], biases fp16.
+    The same affine rule as q4 with 255 levels: scale = (max - min) / 255, bias = min (both rounded to fp16 first),
+    code = round_half_even((w - bias) / scale) clamped to 0..255."""
+    n, r, c = w.shape
+    wg = w.reshape(n, r, c // G, G)
+    lo, hi = wg.amin(dim=-1), wg.amax(dim=-1)
+    scale16, bias16 = ((hi - lo) / 255.0).to(torch.float16), lo.to(torch.float16)
+    s, b = scale16.float(), bias16.float()
+    s_safe = torch.where(s > 0, s, torch.ones_like(s))
+    q = ((wg - b[..., None]) / s_safe[..., None]).round().clamp_(0, 255).to(torch.uint8).reshape(n, r, c)
+    return q.numpy(), scale16.numpy(), bias16.numpy()
+
+
+QUANT = q4 if BITS == 4 else q8
+
+
 def write_experts(L, name, t):
     """t: experts.gate_up_proj [NE, 2I, H] or experts.down_proj [NE, H, I] (bf16), written record by record."""
     want = (NE, 2 * I, H) if name == "gate_up_proj" else (NE, H, I)
@@ -200,7 +224,7 @@ def write_experts(L, name, t):
     for e0 in range(0, NE, CH):
         w = t[e0:e0 + CH].to(torch.float32)
         for kind, sl in parts:
-            codes, sc, bi = q4(w[:, sl].contiguous())
+            codes, sc, bi = QUANT(w[:, sl].contiguous())
             for j in range(w.shape[0]):
                 base = (e0 + j) * REC
                 os.pwrite(fds[L], codes[j].tobytes(), base + OFF[kind])
@@ -275,7 +299,7 @@ def copy_complete():
 
 part_path = os.path.join(STATE_DIR, "_resident_part_{}")  # {} = shard file name
 todo = [s for s in shards if s not in state["done"]]
-log(f"{REPO}@{REVISION} | {len(shards)} shards, {len(todo)} to convert | record {REC} B ({REC_USED} used, {REC // PAGE} pages) | "
+log(f"{REPO}@{REVISION} | {len(shards)} shards, {len(todo)} to convert | {BITS}-bit experts | record {REC} B ({REC_USED} used, {REC // PAGE} pages) | "
     f"layer {NE * REC} B | store {NL * NE * REC} B ({NL * NE * REC / 2**30:.2f} GiB) | OUT {OUT} | STATE_DIR {STATE_DIR} | FINAL_DIR {FINAL}")
 pool = ThreadPoolExecutor(max_workers=2)
 futs = {}

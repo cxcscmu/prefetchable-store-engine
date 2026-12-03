@@ -35,6 +35,7 @@ static float nv_gmul(const uint8_t* rec, long trailer, int which) {
 
 void ExpertFormat::mats(const uint8_t* r, Weight& gu, Weight& up, Weight& dn) const {
   const Weight::Kind k = (Weight::Kind)(int)fmt;
+  const bool affine = fmt == Fmt::AFF4 || fmt == Fmt::AFF8;  // fp16 scale and fp16 bias per group of 64
   gu = Weight();
   up = Weight();
   dn = Weight();
@@ -43,20 +44,20 @@ void ExpertFormat::mats(const uint8_t* r, Weight& gu, Weight& up, Weight& dn) co
   gu.cols = H;
   gu.c = r + gu_c;
   gu.s = r + gu_s;
-  gu.b = fmt == Fmt::AFF4 ? r + gu_b : nullptr;
+  gu.b = affine ? r + gu_b : nullptr;
   if (!fused) {
     up.kind = k;
     up.rows = I;
     up.cols = H;
     up.c = r + up_c;
     up.s = r + up_s;
-    up.b = fmt == Fmt::AFF4 ? r + up_b : nullptr;
+    up.b = affine ? r + up_b : nullptr;
   }
   dn.rows = H;
   dn.cols = I;
   dn.c = r + dn_c;
   dn.s = r + dn_s;
-  dn.b = fmt == Fmt::AFF4 ? r + dn_b : nullptr;
+  dn.b = affine ? r + dn_b : nullptr;
   if (fmt == Fmt::NVFP4) {
     gu.gmul = nv_gmul(r, trailer, 0);
     dn.gmul = nv_gmul(r, trailer, 1);

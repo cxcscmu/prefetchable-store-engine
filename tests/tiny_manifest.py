@@ -67,14 +67,20 @@ if fam in ("qwen3_5_moe", "qwen4_exp"):
     m["model"].update({"hidden": tc["hidden_size"], "vocab": tc["vocab_size"], "physical_layers": NL, "steps": NL, "step_layer": None,
                        "step_pass": None, "layer_types": types})
     off, soff, boff, shp = meta["offsets"], meta["scale_offsets"], meta["bias_offsets"], meta["shapes"]
-    f = m["experts"]["formats"]["aff4_g64"]
+    bits = meta.get("bits", 4)  # the converter's EXPERT_BITS (qwen3_5_moe): 8 = one code per byte, format aff8_g64
+    fid = f"aff{bits}_g64"
+    f = dict(m["experts"]["formats"]["aff4_g64"])
+    if bits != 4:
+        f.update({"bits": bits, "code_packing": "one per byte, element i in byte i"})
     f.update({"record_bytes": meta["record_bytes"], "record_bytes_used": meta.get("record_bytes_used", meta["record_bytes"]),
               "matrices": [{"name": n, "shape": shp[k], "codes": off[k], "scales": soff[k], "biases": boff[k]}
                            for n, k in (("gate", "gate_proj"), ("up", "up_proj"), ("down", "down_proj"))]})
-    m["experts"].update({"experts_per_layer": tc["num_experts"], "top_k": tc["num_experts_per_tok"], "page": meta.get("page", 16384)})
+    m["experts"]["formats"] = {fid: f}
+    m["experts"].update({"experts_per_layer": tc["num_experts"], "top_k": tc["num_experts_per_tok"], "page": meta.get("page", 16384),
+                         "layer_format": fid})
     for p in parts:
         if p["role"] == "experts":
-            p["precision"] = "aff4_g64"
+            p["precision"] = fid
 elif fam == "inkling2_loop":
     lc = tc["loop_config"]
     cs, ce, npass = lc["core_start"], lc["core_end"], lc["num_passes"]

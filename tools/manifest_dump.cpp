@@ -91,8 +91,10 @@ int main(int argc, char** argv) {
     for (auto& kc : cfg_keys(m.family)) {
       const std::string *a = ours(kc.first), *b = f.get(kc.first);
       bool eq = false;
-      if (a && b) {
-        if (kc.second == 'i') eq = strtol(a->c_str(), nullptr, 10) == strtol(b->c_str(), nullptr, 10);
+      if (!a && !b && kc.second == 'I') {
+        eq = true;  // an optional key absent on both sides: the family's default
+      } else if (a && b) {
+        if (kc.second == 'i' || kc.second == 'I') eq = strtol(a->c_str(), nullptr, 10) == strtol(b->c_str(), nullptr, 10);
         else if (kc.second == 'f') eq = (float)strtod(a->c_str(), nullptr) == (float)strtod(b->c_str(), nullptr);
         else if (kc.second == 'd') eq = strtod(a->c_str(), nullptr) == strtod(b->c_str(), nullptr);
         else eq = *a == *b;
