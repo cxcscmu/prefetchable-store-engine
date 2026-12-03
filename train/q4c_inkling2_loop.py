@@ -406,7 +406,7 @@ for k in KINDS + ["all"]:
     log("ERR", kind=k, **ERR[k])
 
 # the metadata strings are kept as in the run that made the published file (so the file's bytes match)
-meta = {"format": "aff4_g64 resident (engine/unify/FORMAT.md): per matrix <base>.codes uint8 [rows, cols/2] (two per byte, element 2j "
+meta = {"format": "aff4_g64 resident (docs/FORMAT.md, section 2.3): per matrix <base>.codes uint8 [rows, cols/2] (two per byte, element 2j "
                   "in the low nibble of byte j), <base>.scales / <base>.biases float16 [rows, cols/64], <base>.shape int64 [rows, cols]; "
                   "container stems in matrices[].engine_name (<L>.q / .k / .v / .r / .o / .g, head) -> <stem>.q4 = codes, .s = scales, .b = biases; "
                   "groups of 64 along the input (cols); w = code * scale + bias (scales may be negative)",

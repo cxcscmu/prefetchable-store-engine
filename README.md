@@ -266,7 +266,7 @@ model cards.
 
 A model family is a short description of its layers, state and expert block in `src/models/<family>/`; the store, the
 step, the routers and the serving are shared. The weight repos share one layout and one manifest
-([docs/MANIFEST-PRESETS.md](docs/MANIFEST-PRESETS.md)).
+([docs/FORMAT.md](docs/FORMAT.md); the run settings in [docs/MANIFEST-PRESETS.md](docs/MANIFEST-PRESETS.md)).
 
 ## What is in the repo
 

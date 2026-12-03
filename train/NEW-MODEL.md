@@ -161,8 +161,9 @@ Two choices:
 `moved-store.json` describes a weight repository: its files, the model's geometry, the expert records, the routers,
 the engine-ready files and the run settings. [docs/MANIFEST-PRESETS.md](../docs/MANIFEST-PRESETS.md) is the reference
 for the run settings (`modes`, `profiles`, `defaults`, `prefill`); this section covers what a new model must fill in.
-Comments in `src/format/` and `tools/` cite sections of a `FORMAT.md`; that file is not in this repository, and the
-code (`src/format/manifest.h`, `manifest.cpp`) is the reference for the keys below.
+[docs/FORMAT.md](../docs/FORMAT.md) describes every key, the record layouts and the derived files (the sections the
+comments in `src/format/` and `tools/` cite); where it and the code (`src/format/manifest.h`, `manifest.cpp`) disagree,
+the code is right.
 
 ### Required keys
 
@@ -486,8 +487,8 @@ the logits and ids of eleven fixed runs; with `BASELINE=` a refactor can be chec
 `bench/run.py` runs a campaign: cells (`cache`, `routers`, `policy`, `approx`, or any flags) crossed with cache sizes,
 prompts and repetitions, the loops nested so each cell's runs are spread through the campaign, every run through a
 guard script (yours; none ships) under `/usr/bin/time -l`, one model process at a time. [bench/README.md](../bench/README.md)
-has the flags and columns. The README's tables follow this protocol (`results/headline/table.py`, which builds them
-from the run records in `results/headline/runs_final/`):
+has the flags and columns. The README's tables follow this protocol (`results/headline/table.py` prints the full tables
+from the run records in `results/headline/runs_final/`; the README's are a shorter selection of them):
 
 - base M4 MacBook Pro, 16 GB, internal SSD, plugged in; one `dmeng` process per run; greedy (`--temp 0`),
   `--ctx 16384`, `--mem mlock`, 8 compute threads, 4 reader threads; 400 generated tokens (160 for
