@@ -67,6 +67,15 @@ manifest beside the value). The table lists what differs.
 | sparse attention's fused output projection and split-K | n/a (full attention: yes) | yes | no | Qwen3.8-Flash-Next's QSA head would sum in another order: its exact bits (decode = prefill = verify) would move |
 | phone profiles | yes | yes | mac only | no phone-size store of Qwen3.8-Flash-Next |
 
+Qwen4-35B-A3B (`qwen4_moe`, the `qwen4_exp` family's code at the 35B's sizes: 256 experts, top 8, the same record size)
+is published as a template (`python/convert/qwen4_moe/moved-store.json`, written by `python/convert/qwen4_exp/manifest.py
+--template` before the conversion) carrying the 35B's run settings unmeasured on it (each block marked `carried`): its
+modes (`fast` 0.15, `phone-small` 0.10), names rules per profile and mode, run-ahead, the prompt path's values and GPU
+shares, readers, `phone-small` context positions, priority reads and the default router ids `linear_k2` then
+`mlp_k2_h512` (to be trained: `pending`); not carried, because they are the 35B's own files' measurements:
+`phone-small`'s expert slab (the built-in `available` rule until measured) and the drafting pass costs (the neutral
+prior). Its n-gram rows are read as Qwen3.8-Flash-Next's (`extras.ngram`).
+
 The same for all three (each declared in its manifest's `prefill` or `defaults`): router names for spans of one
 sub-chunk (`short_names: router`), the GPU's share from sub-chunks of 64 (`gpu_min`), the prompt's scratch bound of
 768 MB with equal spans and the scratch lent by the cache (`scratch_mb`, `lend`), the prompt kept apart from the decode's

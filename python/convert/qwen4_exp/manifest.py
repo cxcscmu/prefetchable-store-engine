@@ -1,4 +1,4 @@
-"""moved-store.json for a Qwen3.8-Flash-Next folder in the store layout (python/convert/qwen4_exp/convert.py's output), in the schema of
+"""moved-store.json for a Qwen3.8-Flash-Next folder (a Qwen4-35B-A3B folder: manifest_qwen4_moe.py, run from here) in the store layout (python/convert/qwen4_exp/convert.py's output), in the schema of
 the other two weight repos (docs/MANIFEST-PRESETS.md), with one profile: mac.
 
   python python/convert/qwen4_exp/manifest.py DIR [--out FILE] [--sha256 FILE] [--size PATH=BYTES ...] [--name NAME]
@@ -13,8 +13,13 @@ from (resident.safetensors, routers_k4.npz), so a Mac never holds the 9.9 GB bf1
 Nothing is read but the small JSON files and the parts' bytes for their hashes (the trainer's npz is not opened: the
 router's hidden width is read from it when the engine derives its file).
 """
-import argparse, hashlib, json, os, sys
+import argparse, hashlib, json, os, runpy, sys
 
+# Qwen4-35B-A3B (qwen4_moe): its own manifest writer (three profiles, the 35B's run settings)
+_c = os.path.join(sys.argv[1], "config.json") if len(sys.argv) > 1 else ""
+if _c and os.path.exists(_c) and json.load(open(_c)).get("model_type") == "qwen4_moe":
+    runpy.run_path(os.path.join(os.path.dirname(os.path.abspath(__file__)), "manifest_qwen4_moe.py"), run_name="__main__")
+    sys.exit(0)
 ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
 ap.add_argument("dir")
 ap.add_argument("--out", default=None, help="default: DIR/moved-store.json")
