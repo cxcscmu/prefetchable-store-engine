@@ -100,6 +100,7 @@ struct Manifest {
   // The configuration today's engines read from the cfg lines of their resident file, built from the manifest,
   // config.json and the resident safetensors header (the embedding offset), in the order the converters write it.
   bool engine_cfg(Cfg& out, std::string& err) const;
+  bool lite_cfg(Cfg& out, std::string& err) const;  // experts.lite's cfg lines (engine_cfg of the families that read them)
 };
 
 // The cfg keys each family's Cfg::from reads, and how it reads them ('i' geti / strtol, 'f' getf / strtod -> float,

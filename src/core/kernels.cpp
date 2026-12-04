@@ -710,4 +710,25 @@ void mv_f32(const float* W, int K, int r0, int r1, const float* x, float* y) {
   }
 }
 
+void fp8_rows_bf16(const uint8_t* codes, int n, float scale, float* out) {
+  static const struct L {  // E4M3 (e4m3fn: sign, 4 exponent bits of bias 7, 3 mantissa bits, 0x7f / 0xff NaN) to fp32
+    float v[256];
+    L() {
+      for (int b = 0; b < 256; b++) {
+        const int e = (b >> 3) & 15, m = b & 7;
+        float x = e == 0 ? std::ldexp((float)m / 8.f, -6) : std::ldexp(1.f + (float)m / 8.f, e - 7);
+        if ((b & 0x7f) == 0x7f) x = NAN;
+        v[b] = b & 0x80 ? -x : x;
+      }
+    }
+  } lut;
+  for (int i = 0; i < n; i++) {
+    float x = lut.v[codes[i]] * scale;
+    uint32_t u;
+    std::memcpy(&u, &x, 4);
+    if ((u & 0x7fffffffu) <= 0x7f800000u) u = (u + 0x7fff + ((u >> 16) & 1)) & 0xffff0000u;  // (NaN kept as it is)
+    std::memcpy(&out[i], &u, 4);
+  }
+}
+
 }  // namespace dm

@@ -37,6 +37,19 @@ bool FCfg::from(const ResFile& R, std::string& err) {
   SI = R.geti("shared_inter");
   norm_topk = R.has_cfg("norm_topk") ? R.geti("norm_topk") : 1;
   rec_bits = R.has_cfg("rec_bits") ? (int)R.geti("rec_bits") : 4;  // absent: 4-bit records (every file before 8-bit ones)
+  rec_kind = R.has_cfg("rec_kind") ? R.gets("rec_kind") : "affine";  // absent: affine (every file before FP8 records)
+  lite_rec = R.has_cfg("lite_rec_bytes") ? R.geti("lite_rec_bytes") : 0;  // light copies (fast mode's mix rule): optional
+  if (lite_rec) {
+    lite_file = R.gets("lite_layer_file");
+    const char* kn[3] = {"gate_proj", "up_proj", "down_proj"};
+    for (int i = 0; i < 3; i++) {
+      lite_off[i] = R.geti(std::string("lite_off_") + kn[i]);
+      lite_soff[i] = R.geti(std::string("lite_soff_") + kn[i]);
+      lite_boff[i] = R.geti(std::string("lite_boff_") + kn[i]);
+    }
+  }
+  ng_fp8 = R.has_cfg("ng_kind") && R.gets("ng_kind") == "fp8_e4m3";  // absent: int8 rows (every earlier store)
+  if (ng_fp8) ng_scale = (float)R.getf("ng_scale");
   if (R.has_cfg("model")) family = R.gets("model");
   NKH = R.geti("lin_nk");
   NVH = R.geti("lin_nv");
@@ -82,12 +95,16 @@ bool FCfg::from(const ResFile& R, std::string& err) {
     boff[i] = R.geti(std::string("boff_") + kinds[i]);
   }
   if ((int)types.size() != NL) return (err = "qwen4_exp: layer_types does not match layers"), false;
-  if (rec_bits != 4 && rec_bits != 8) return (err = "qwen4_exp: expert records of " + std::to_string(rec_bits) + "-bit codes (affine 4 or 8 bits only)"), false;
+  const bool fp8 = rec_kind == "fp8_b128" || rec_kind == "fp8_b128_f32";
+  if (fp8 && (H % 128 || I % 128)) return (err = "qwen4_exp: FP8 records with 128 x 128 blocks need the hidden and expert sizes multiples of 128"), false;
+  if (!fp8 && (rec_kind != "affine" || (rec_bits != 4 && rec_bits != 8)))
+    return (err = "qwen4_exp: expert records " + rec_kind + " of " + std::to_string(rec_bits) + "-bit codes (affine 4 or 8 bits, or fp8_b128 / fp8_b128_f32, only)"), false;
   if (family != "qwen4_exp" && family != "qwen4_moe") return (err = "qwen4_exp: cfg model " + family + " is not this family's"), false;
   if (IXKV != 1 || NQ % NKV || NVH % NKH || ROT % 2 || ROT > HD || ROT > IXD || HD % 8 || HD > 512 || IXD % 4 || DK % 4 || NKH > 64)
     return (err = "qwen4_exp: unsupported head configuration"), false;
   if (ng_size != 3) return (err = "qwen4_exp: n-gram size 3 only (the release's)"), false;
-  if (ple < 0 || ple >= NL || ng_dim * heads() != ple_dim || ng_bpr != 2 + ng_dim) return (err = "qwen4_exp: inconsistent PLE / n-gram configuration"), false;
+  if (ple < 0 || ple >= NL || ng_dim * heads() != ple_dim || ng_bpr != (ng_fp8 ? ng_dim : 2 + ng_dim))
+    return (err = "qwen4_exp: inconsistent PLE / n-gram configuration"), false;
   if (H % 64 || LOW % 64 || ple_dim % 64 || I % 64 || SI % 64) return (err = "qwen4_exp: sizes must be multiples of 64"), false;
   if (H > 8192 || IXD > 1024 || HC > 64 || heads() > 64) return (err = "qwen4_exp: sizes above the scratch bounds (hidden 8192, indexer head 1024, 64 streams / n-gram heads)"), false;
   return true;
@@ -256,7 +273,8 @@ bool Flash::load(const LoadOpts& op, std::string& err) {
   mi.top_k = c.K;
   mi.shared_inter = c.SI;
   ExpertFormat f;
-  f.fmt = c.rec_bits == 8 ? Fmt::AFF8 : Fmt::AFF4;
+  f.fmt = c.rec_kind.rfind("fp8_b128", 0) == 0 ? Fmt::FP8B : c.rec_bits == 8 ? Fmt::AFF8 : Fmt::AFF4;
+  f.scale_f32 = c.rec_kind == "fp8_b128_f32";
   f.rec = c.rec;
   f.H = c.H;
   f.I = c.I;
@@ -266,6 +284,19 @@ bool Flash::load(const LoadOpts& op, std::string& err) {
   f.dn_c = c.off[2], f.dn_s = c.soff[2], f.dn_b = c.boff[2];
   f.touched = c.rec;
   mi.formats = {f};
+  if (c.lite_rec) {  // light copies (fast mode's mix rule): affine 4-bit records in their own files
+    ExpertFormat lf;
+    lf.fmt = Fmt::AFF4;
+    lf.rec = c.lite_rec;
+    lf.H = c.H;
+    lf.I = c.I;
+    lf.gu_c = c.lite_off[0], lf.gu_s = c.lite_soff[0], lf.gu_b = c.lite_boff[0];
+    lf.up_c = c.lite_off[1], lf.up_s = c.lite_soff[1], lf.up_b = c.lite_boff[1];
+    lf.dn_c = c.lite_off[2], lf.dn_s = c.lite_soff[2], lf.dn_b = c.lite_boff[2];
+    lf.touched = c.lite_rec;
+    mi.lite = lf;
+    mi.lite_layer_file = c.lite_file;
+  }
   mi.layer_fmt.assign(c.NL, 0);
   mi.pool_share = {1.0};
   mi.layer_file = c.layer_file;
@@ -507,6 +538,11 @@ void Flash::rope(float* v, int pos) const {
 }
 
 void Flash::ng_row(const uint8_t* rec, float* out) const {
+  if (c.ng_fp8) {  // the FP8 release's row as released: e4m3 x the table's bf16 scale, rounded to bf16 as transformers'
+    // FP8Embedding computes it in the release's dtype (rows.to(bf16) * weight_scale)
+    fp8_rows_bf16(rec, c.ng_dim, c.ng_scale, out);
+    return;
+  }
   uint16_t sb;
   std::memcpy(&sb, rec, 2);
   _Float16 sh;

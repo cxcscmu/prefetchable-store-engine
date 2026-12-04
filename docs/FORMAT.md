@@ -71,7 +71,7 @@ What the engine reads (`Manifest::load`, `Manifest::engine_cfg`, `derive_residen
 | `resident.q8_rule` | how the engine makes its 8-bit in-memory weights (section 6.3): `quantiser` `mlx_affine`, `bits` 8, `group` 64, `input_cast` `f16` or `bf16`. Anything else is refused |
 | `routers[]` | the early routers (section 4): `id`, `path`, `form` (`mlp` or `linear`), `lag`, `hidden` (0 or absent for linear), `index` (`layer` or `application`), `targets` (must equal `model.steps`), `default` (exactly one true when the list is not empty) |
 | `cross_token_routers[]` | Inkling 2 Mini: the cross-token routers (section 4.2): `id` and `path` (`source_app`, `targets` and the rest are descriptive; the file carries what the engine needs) |
-| `extras.ngram` | Qwen3.8-Flash-Next: the n-gram table (section 5): `files`, `parts`, `rows`, `rows_per_part`, `dim`, `bytes_per_row` |
+| `extras.ngram` | Qwen3.8-Flash-Next and Qwen4-35B-A3B: the n-gram table (section 5): `files`, `parts`, `rows`, `rows_per_part`, `dim`, `bytes_per_row`; `precision` `fp8_e4m3_rows` with `scale` for rows copied from an FP8 release |
 | `derived[]` | engine-ready files (section 6): `id`, `from` (the source parts), `engine_format` (`dmres1`, `dmr1` or `safetensors`), `sha256`, `bytes`, `path` when the folder ships the file |
 | `profiles.<name>.experts` | optional, per profile: `layer_format` (one id per physical layer) and `layer_files` (`{"20": "store_nv4/layer_20.bin", ...}`) replace the folder's for that profile |
 | `modes`, `profiles`, `defaults`, `prefill`, `drafting` | the run settings: [MANIFEST-PRESETS.md](MANIFEST-PRESETS.md) |
@@ -101,7 +101,7 @@ a part; every layer file is a part whose `bytes` equal `experts_per_layer x reco
 | `bf16`, `f16`, `f32` | a safetensors or npz file of that dtype |
 | `bf16+f32`, `f16+f32` | a safetensors file holding tensors of both dtypes (Inkling 2 Mini's resident file; router containers: f16 matrices, f32 vectors) |
 | `aff4_g64`, `aff8_g64`, `fp8_b128`, `nvfp4_g16`, `mxfp8_g32` | an expert layer file in that record format (section 2.3) |
-| `int8_row_ngram` | an n-gram part (section 5) |
+| `int8_row_ngram`, `fp8_e4m3_rows` | an n-gram part (section 5) |
 | `dmres1`, `dmr1` | an engine-ready DMENGRES1 file (section 6.2) |
 | `text` | JSON, Jinja, Markdown, plain text |
 
@@ -135,11 +135,12 @@ row `2j` is gate row `j` and row `2j + 1` is up row `j`.
 **`affine`, 8-bit (id `aff8_g64`)**: as `aff4_g64` with one code per byte (element `j` in byte `j`), `scale = (max - min) / 255`
 (the 35B's converter with `EXPERT_BITS=8`).
 
-**`fp8_block` (id `fp8_b128`)**: an FP8 release's expert bytes as released (Qwen/Qwen3.6-35B-A3B-FP8), blocks of 128 x 128.
+**`fp8_block` (id `fp8_b128`)**: an FP8 release's expert bytes as released (Qwen/Qwen3.6-35B-A3B-FP8,
+Qwen/Qwen4-35B-A3B-FP8), blocks of 128 x 128.
 
 - codes: FP8 E4M3 (`e4m3fn`), `uint8 [rows, cols]`, row-major (the release's `weight`, F8_E4M3);
 - scales: `[rows / 128, cols / 128]`, row-major, one per 128 x 128 block (the release's `weight_scale_inv`): `bfloat16`
-  (Qwen3.6-35B-A3B-FP8) or `float32` (`scale_dtype`); each matrix's field has room for fp32 scales whatever the dtype;
+  (Qwen3.6-35B-A3B-FP8) or `float32` (Qwen4-35B-A3B-FP8; `scale_dtype`); each matrix's field has room for fp32 scales whatever the dtype;
 - no biases; every field starts on a 64-byte boundary; rows and cols are multiples of 128;
 - `w = e4m3 x scale[row / 128, col / 128]` in float32, as transformers' fine-grained FP8 dequantises it (`weight` x
   `weight_scale_inv`, then cast to the scales' dtype; the engine keeps the fp32 product). The kernels (`mv_fp8b`,
@@ -241,6 +242,12 @@ followed by `int8` codes `[dim]`; the value is `code x scale`. Row ids come from
 its two predecessors over the concatenated parts; the hash constants are tensors of `resident.safetensors`
 (`...ple.ple_embedding.*`), which the engine copies into its resident file and compares with its own. `ngram/meta.json`
 is the converter's description. The model reads 16 rows per token, at the one layer `ple_layer_ids` names.
+Qwen4-35B-A3B: the same table at `dim` 128 (`bytes_per_row` 130, 10,000,224 rows per part). From its FP8 release
+(Qwen/Qwen4-35B-A3B-FP8, which stores the table as F8_E4M3 with one bf16 `weight_scale` for the whole table) the rows are
+copied as released: `precision` `fp8_e4m3_rows`, `bytes_per_row` = `dim` (E4M3 codes only), `scale` the table's scale (a
+JSON number, exactly the bf16 value; `ngram/meta.json` also gives its bits). The value is `bf16(e4m3 x scale)`: the
+product rounded to bf16, ties to even, as transformers' `FP8Embedding` computes it in the release's dtype
+(`rows.to(bf16) * weight_scale`; `fp8b_check --ngram` and the tiny model's check G compare every row, bit for bit).
 
 **Draft head (Inkling 2 Mini, optional).** `mtp.safetensors`, the release's draft head, bf16, as released. The engine
 reads it from the folder by that name.

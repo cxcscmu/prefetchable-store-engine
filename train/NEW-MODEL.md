@@ -178,7 +178,10 @@ rounded to f16 first, codes rounded half to even. With `EXPERT_BITS=8` the 35B's
 (`q8`): the same rule with scale `(max - min) / 255`, one code per byte, and `check.py` gates it the same way. An FP8
 release (config.json `quantization_config.quant_method` `fp8`, per-expert `weight` E4M3 and `weight_scale_inv` tensors)
 is copied: the converter writes `fp8_b128` records from the release's bytes and dequantises the release's other FP8
-matrices to bf16 for `resident.safetensors`; `check.py` requires the record bytes to equal the release's. 8-bit
+matrices to bf16 for `resident.safetensors`; `check.py` requires the record bytes to equal the release's
+(Qwen4-35B-A3B-FP8 also stores its n-gram table in FP8 with one scale: its rows are copied as released too, `extras.ngram`
+`precision` `fp8_e4m3_rows`, docs/FORMAT.md section 5; the dense weights stay the release's bf16, of which the engine
+makes its own 8-bit copy as for every store). 8-bit
 records are larger, so a token reads more bytes (section 8). The tokens then follow the stored experts, not the
 release's bf16 ones; the cost is measured separately (for Qwen3.8-Flash-Next:
 `results/flash_next/quantization_loss.json`, made by `train/router_qwen4_exp.py` with `QUANT=1`).

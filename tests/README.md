@@ -34,7 +34,12 @@ format `aff8_g64`), on reference, invariance, prefill, checkpoint, server, draft
 bf16 block scales, quantised per 128 x 128 block with scale = amax / 448) and converted to `fp8_b128` records, on the same
 checks and config; its reference check adds the engine's dequantised expert weights against numpy's dequantisation of the
 release's tensors, bit for bit, and the light copies' mix rule (`approx:mix`, check D). `tiny_all.sh` also runs `fp8b_check` (the FP8 block kernels against their definition).
-`qwen4_moe_aff8` is the 8-bit variant of the tiny Qwen4-35B-A3B. `qwen4_moe` (Qwen4-35B-A3B) runs on the `qwen4_exp`
+`qwen4_moe_aff8` is the 8-bit variant of the tiny Qwen4-35B-A3B. `qwen4_moe_fp8` is the tiny Qwen4-35B-A3B converted from
+its release in the official FP8 form (`EXPERT_FORMAT=fp8` in `tests/qwen4_moe/make_tiny.py`: per-expert E4M3 tensors with
+fp32 block scales, the MTP layer's experts likewise, the n-gram table in E4M3 with one bf16 scale), `fp8_b128` records and
+FP8 n-gram rows as released, with the light copies; on the same checks and config, its reference check adding the
+engine's dequantised expert weights and n-gram rows against the release's tensors bit for bit (check G) and the mix
+rule (check H). `qwen4_moe` (Qwen4-35B-A3B) runs on the `qwen4_exp`
 family's code with its own tiny model, manifest and chat format.
 `TORCH_PY` is a python with torch, transformers, safetensors, numpy and tokenizers (the 35B's, Qwen3.8-Flash-Next's and
 Qwen4-35B-A3B's generators and references), `MLX_PY` one with mlx and mlx-lm with the Inkling 2 model (mlx-lm PR 2086).

@@ -7,8 +7,11 @@ f32 vectors, the entry's facts as metadata), and the manifest (tests/tiny_manife
 moved-store.json).
 
   python tests/qwen4_moe/make_tiny.py OUT      (python: torch, safetensors, tokenizers, numpy, huggingface_hub)
-  EXPERT_BITS=8: 8-bit affine records; EXPERT_FORMAT=fp8: the experts from a synthetic FP8 release copied as released
-  (converter and gate only: the engine's fp8_b128 record format is not built yet)
+  EXPERT_BITS=8: 8-bit affine records
+  EXPERT_FORMAT=fp8: the model converted from its synthetic FP8 release (OUT/release_fp8, as Qwen/Qwen4-35B-A3B-FP8 ships
+  it: experts per expert in E4M3 with fp32 block scales, FP8_SCALE=bf16 for bf16 ones; the n-gram table in E4M3 with one
+  bf16 scale): fp8_b128 expert records and FP8 n-gram rows, both as released, plus the 4-bit light copies of fast mode's
+  mix rule (python/convert/qwen3_5_moe/lite.py, store_lite/; LITE=0 leaves them out)
 
 Sizes: Qwen4-35B-A3B's head layout at hidden 256 (the batched kernels' 256-input blocks run): 16 query heads x 256 and
 2 KV heads, partial RoPE 64; Gated DeltaNet 16 key heads x 128, 32 value heads x 128, conv 4; the indexer's 4 heads x 128;
@@ -41,17 +44,14 @@ def run(cmd, **kw):
 if os.path.exists(OUT):
     shutil.rmtree(OUT)
 os.makedirs(OUT)
-FP8 = os.environ.get("EXPERT_FORMAT") == "fp8"  # the converter's FP8 path: a synthetic FP8 release beside the bf16 one
+FP8 = os.environ.get("EXPERT_FORMAT") == "fp8"  # the model from its synthetic FP8 release (written beside the bf16 one)
 if FP8:
     env["TINY_FP8_OUT"] = os.path.join(OUT, "release_fp8")
 info = run([sys.executable, os.path.join(REPO, "tests", "qwen4_exp", "tiny_release.py"), REL], env=env)
 ng = json.loads(info.strip().splitlines()[-1])
 out = run([sys.executable, os.path.join(REPO, "python/convert/qwen4_exp/convert.py")],
-          env={**env, "REPO": REL, "OUT": MOD, "STATE_DIR": ST, "NG_SHARD_ROWS": str(ng["NG_SHARD_ROWS"]), "NG_DIM": str(ng["NG_DIM"]),
-               "NG_PART_ROWS": "1000", "THREADS": "2", **({"EXPERT_REPO": env["TINY_FP8_OUT"]} if FP8 else {})})
-if FP8:  # TODO(fp8_b128): the engine has no fp8_b128 records yet (branch planes): the converter and its gate only
-    print(out[out.find("== expert record"):out.find("CHECK") + 10] if "== expert record" in out else out[-2000:])
-    sys.exit(0)
+          env={**env, "REPO": env["TINY_FP8_OUT"] if FP8 else REL, "OUT": MOD, "STATE_DIR": ST, "NG_SHARD_ROWS": str(ng["NG_SHARD_ROWS"]), "NG_DIM": str(ng["NG_DIM"]),
+               "NG_PART_ROWS": "1000", "THREADS": "2"})
 for f in ("_marker", "model.safetensors.index.json"):
     if os.path.exists(os.path.join(MOD, f)):
         os.remove(os.path.join(MOD, f))
@@ -105,6 +105,8 @@ for rid, RH in (("linear_k2", 0), ("mlp_k2_h512", 64)):
             blob[f"{L}.mlp.2.bias"] = (0.1 * rng.standard_normal(NE)).astype(np.float32)
     save_st(blob, os.path.join(MOD, "routers", f"{rid}.safetensors"),
             {"family": "qwen4_moe", "lag": str(LAG), "targets": str(NL), "hidden": str(RH), "run": "tiny", "variant": rid, "source": "synthetic"})
+if FP8 and os.environ.get("LITE", "1") == "1":  # the light copies (mix rule), from the FP8 records
+    run([sys.executable, os.path.join(REPO, "python/convert/qwen3_5_moe/lite.py"), "--model", MOD])
 run([sys.executable, os.path.join(REPO, "tests/tiny_manifest.py"), MOD])
 print(f"{MOD}: tiny Qwen4-35B-A3B ({H} hidden, {NL} layers, {NE} experts top {cfg['num_experts_per_tok']}, n-gram {ng}, "
-      f"{json.load(open(os.path.join(MOD, 'store', 'meta.json')))['bits']}-bit experts)")
+      f"{json.load(open(os.path.join(MOD, 'store', 'meta.json'))).get('format')} experts)")

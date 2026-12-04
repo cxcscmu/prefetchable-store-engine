@@ -16,26 +16,32 @@ once), with a 4-bit record (MLX affine 4-bit, group 64). Downloads the release o
                        experts.down_proj [512, H, I], usually in different shards; a layer is complete when 3*512 matrices
                        have been written. EXPERT_BITS=8: the same record with one code per byte (element i at byte i,
                        rows*cols bytes), scale = (max - min) / 255 (mlx.core.gather_qmm(bits=8, group_size=64)); the
-                       manifest's format is then affine 8-bit (aff8_g64); for tests and comparisons: the real model's
-                       8-bit store is EXPERT_FORMAT=fp8.
-                       EXPERT_FORMAT=fp8: the experts of the official FP8 release (EXPERT_REPO, default REPO + "-FP8":
-                       experts.E.{gate,up,down}_proj.weight float8 e4m3 [rows, cols] and .weight_scale_inv float32, one per
-                       128 x 128 block, w = code * scale) copied as released, nothing re-quantised: per matrix the codes
-                       (rows*cols bytes, row-major) then the block scales ([ceil(rows/128), ceil(cols/128)] float32,
-                       row-major). TODO(fp8_b128): this record layout is provisional until the engine's fp8_b128 record
-                       format (branch planes, docs/FORMAT.md there) is fixed; the engine refuses it until then.
-                       Everything else (the resident tensors, the n-gram rows, mtp.safetensors) still comes from REPO, the
-                       bf16 release.
+                       manifest's format is then affine 8-bit (aff8_g64).
+                       The FP8 release (config.json quantization_config.quant_method "fp8": Qwen/Qwen4-35B-A3B-FP8, per
+                       expert experts.E.{gate,up,down}_proj.weight F8_E4M3 [rows, cols] and .weight_scale_inv [rows/128,
+                       cols/128], fp32 in Qwen4-35B-A3B-FP8, bf16 in Qwen3.6-35B-A3B-FP8: the dtype is read from the
+                       files and must be one for the whole store): the record holds those bytes as released, per matrix
+                       the E4M3 codes (rows*cols bytes, row-major) then the block scales (row-major, 4 bytes reserved per
+                       block whatever the dtype), each field 64-byte aligned: python/convert/qwen3_5_moe/convert.py's
+                       fp8_b128 record (the manifest's kind fp8_block, bits 8, group 128, scale_dtype); w = e4m3 x scale.
+                       Nothing is re-quantised; EXPERT_BITS is ignored.
   ngram/part_PP.bin    the PLE n-gram table (split_ngram_parts tensors ngram_embedding.shard_K.weight [R, D], one flat table
                        in K order) as int8 rows: fp16 scale = max|row|/127, then D int8 codes (2 + D B/row), rows contiguous
-                       in global row order, the rows of 8 shards per part. Qwen3.8-Flash-Next: 128 shards [2500012, 160],
+                       in global row order, the rows of 8 shards per part. The FP8 release stores the table as F8_E4M3 with
+                       one bf16 scale for the whole table (ngram_embedding.weight_scale [1]): its rows are copied as
+                       released, D bytes per row, the scale in ngram/meta.json (precision fp8_e4m3_rows); the engine reads
+                       x = bf16(e4m3 x scale), transformers' FP8Embedding in the release's dtype. Qwen3.8-Flash-Next: 128 shards [2500012, 160],
                        162 B/row, 20,000,096 rows per part; Qwen4-35B-A3B: 128 shards [1250028, 128], 130 B/row,
                        10,000,224 rows per part (16 parts either way). R and D follow from config.json (the n-gram heads'
                        prime vocabulary sizes, padded, over split_ngram_parts; ple_embed_dim over the heads); every tensor's
                        shape is asserted. ngram/meta.json describes it.
-  resident.safetensors everything else in bf16 as released, minus SKIP_KEYS (mtp.*, model.visual.*).
+  resident.safetensors everything else in bf16 as released, minus SKIP_KEYS (mtp.*, model.visual.*); from the FP8 release,
+                       any other FP8 matrix dequantised to bf16 (w = e4m3 x scale, fp32, rounded), its scale dropped (none
+                       in Qwen4-35B-A3B-FP8: every other tensor is bf16 there, as in the bf16 release).
   mtp.safetensors      KEEP_MTP=1 (the default for Qwen4-35B-A3B): the release's MTP layer, every mtp.* tensor as released
-                       (bf16; its experts fused as the main layers'), for the engine's draft head.
+                       (bf16; its experts fused as the main layers'), for the engine's draft head; from the FP8 release the
+                       MTP layer's FP8 experts dequantised to bf16 and fused the same way (the draft head quantises them
+                       to 4 bits in memory either way).
   The release's small files are copied as they are, in their folders. Qwen4-35B-A3B ships its reference tokenizer
   (tiktoken.model, tokenization_qwen4.py, encoding_qwen4.py) at the top and the Jinja-compatible files in
   tokenizer-compat/; tokenizer.json, vocab.json, merges.txt and chat_template.jinja of tokenizer-compat/ are also copied to
@@ -43,7 +49,7 @@ once), with a 4-bit record (MLX affine 4-bit, group 64). Downloads the release o
 
 Env: REPO (a hub id, or a local directory holding a release: files are copied from it, e.g. make_tiny.py's), OUT (large files; node-local disk), STATE_DIR (small state, resident parts and check references; shared disk so
 a requeued job resumes), HF_REPO (upload each finished layer / n-gram part), SKIP_KEYS, CHECK_EXPERT (default 7),
-EXPERT_FORMAT (aff4, the default; aff8 = EXPERT_BITS=8; fp8, with EXPERT_REPO), KEEP_MTP (1: write mtp.safetensors; default 1 for qwen4_moe, 0 for qwen4_exp), EXPERT_BITS (4, the default, or 8; a resumed conversion must keep the value it started with), NG_PART_ROWS (rows per
+KEEP_MTP (1: write mtp.safetensors; default 1 for qwen4_moe, 0 for qwen4_exp), EXPERT_BITS (4, the default, or 8; a resumed conversion must keep the value it started with), NG_PART_ROWS (rows per
 n-gram part; default the rows of 8 shards), NG_SHARD_ROWS / NG_DIM (tests only: override what config.json gives).
 Gate: once layer 0 and n-gram part 0 are written, check.py dequantises them against bf16 copies saved during conversion;
 nothing but layer 0 is uploaded before it passes, and a failure stops the job.
@@ -71,10 +77,7 @@ SKIP = re.compile(os.environ.get("SKIP_KEYS", r"^(mtp\.|model\.visual\.)"))
 CHECK_E = int(os.environ.get("CHECK_EXPERT", "7"))
 PAGE, G = 16384, 64
 BITS = int(os.environ.get("EXPERT_BITS", "4"))
-EFMT = os.environ.get("EXPERT_FORMAT", f"aff{BITS}")
-assert EFMT in ("aff4", "aff8", "fp8"), f"EXPERT_FORMAT {EFMT}: aff4, aff8 or fp8"
-BITS = 8 if EFMT in ("aff8", "fp8") else 4
-EXPERT_REPO = os.environ.get("EXPERT_REPO", REPO.rstrip("/") + "-FP8") if EFMT == "fp8" else None
+assert BITS in (4, 8), f"EXPERT_BITS {BITS}: 4 or 8"
 FB = 128  # the FP8 release's weight_block_size
 torch.set_num_threads(int(os.environ.get("THREADS", len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else 8)))
 t0 = time.time()
@@ -95,20 +98,18 @@ def retry(fn, what, tries=5):
             time.sleep(30 * (i + 1))
 
 
-def fetch(f, repo=None):
+def fetch(f):
     """One file of the release into WORK: from the hub, or copied from a local release directory (the copy is removed
-    after conversion like a download; the source is never touched). repo: another release (the FP8 experts')."""
-    repo = repo or REPO
-    work = WORK if repo == REPO else os.path.join(WORK, "_expert_repo")
-    if os.path.isdir(repo):
-        src = os.path.join(repo, f)
+    after conversion like a download; the source is never touched)."""
+    if os.path.isdir(REPO):
+        src = os.path.join(REPO, f)
         if not os.path.exists(src):
             raise FileNotFoundError(src)
-        dst = os.path.join(work, f)
+        dst = os.path.join(WORK, f)
         os.makedirs(os.path.dirname(dst), exist_ok=True)
         shutil.copy(src, dst)
         return dst
-    return hf_hub_download(repo, f, local_dir=work)
+    return hf_hub_download(REPO, f, local_dir=WORK)
 
 
 SMALL = ("config.json", "generation_config.json", "tokenizer.json", "tokenizer_config.json", "vocab.json", "merges.txt",
@@ -131,17 +132,27 @@ assert full_cfg.get("model_type") in ("qwen4_exp", "qwen4_moe"), f"model_type {f
 KEEP_MTP = os.environ.get("KEEP_MTP", "1" if full_cfg["model_type"] == "qwen4_moe" else "0") == "1"
 cfg = full_cfg.get("text_config", full_cfg)
 H, I, NL, NE = cfg["hidden_size"], cfg["moe_intermediate_size"], cfg["num_hidden_layers"], cfg["num_experts"]
+QC = full_cfg.get("quantization_config") or {}
+FP8 = QC.get("quant_method") == "fp8"
+if FP8:
+    assert QC.get("fmt", "e4m3") == "e4m3" and QC.get("weight_block_size", [FB, FB]) == [FB, FB], QC
+    assert H % FB == 0 and I % FB == 0, (H, I)
+    BITS = 8
 TOPK = cfg.get("num_experts_per_tok", 10)
 MAT = I * H
 SHAPES = {"gate_proj": (I, H), "up_proj": (I, H), "down_proj": (H, I)}
 OFF, SOFF, BOFF, pos = {}, {}, {}, 0
 for kind, (r, c) in SHAPES.items():
+    if FP8:  # codes, then the block scales (4 bytes reserved per block), each 64-byte aligned; no biases
+        OFF[kind] = pos
+        pos += r * c
+        SOFF[kind] = pos
+        pos += (r // FB) * (c // FB) * 4
+        pos = -(-pos // 64) * 64
+        continue
     OFF[kind] = pos
     pos += r * c * BITS // 8
     SOFF[kind] = pos
-    if EFMT == "fp8":  # TODO(fp8_b128): the provisional layout (docstring)
-        pos += -(-r // FB) * -(-c // FB) * 4
-        continue
     pos += r * (c // G) * 2
     BOFF[kind] = pos
     pos += r * (c // G) * 2
@@ -149,23 +160,22 @@ REC_USED = pos
 REC = -(-pos // PAGE) * PAGE
 meta = {"repo": REPO, "model_type": full_cfg.get("model_type"), "hidden": H, "intermediate": I, "layers": NL, "experts": NE,
         "top_k": TOPK, "norm_topk_prob": True, "record_bytes": REC, "page": PAGE, "matrix_bytes": MAT, "offsets": OFF,
-        "scale_offsets": SOFF, "bias_offsets": BOFF, "dtype": f"int{BITS}", "bits": BITS, "group": G, "scale_dtype": "float16", "format": EFMT,
+        "scale_offsets": SOFF, "bias_offsets": BOFF, "dtype": f"int{BITS}", "bits": BITS, "group": G, "scale_dtype": "float16", "format": f"aff{BITS}",
         "record_order": ["gate_proj", "up_proj", "down_proj"], "shapes": {k: list(v) for k, v in SHAPES.items()},
         "layer_file": "store/layer_{L:02d}.bin", "resident_params": None, "expert_params": NL * NE * 3 * MAT}
 
-if EFMT == "fp8":  # TODO(fp8_b128): the provisional record layout
-    meta.update({"dtype": "fp8_e4m3", "format": "fp8_b128", "block": [FB, FB], "scale_dtype": "float32", "bias_offsets": None,
-                 "group": None, "expert_repo": EXPERT_REPO, "layout_status": "provisional: TODO(fp8_b128), the engine's record format (branch planes)"})
+if FP8:  # the FP8 release's bytes (python/convert/qwen3_5_moe/convert.py's fp8_b128 record)
+    meta.update({"format": "fp8_b128", "dtype": "float8_e4m3fn", "bits": 8, "group": FB, "block": [FB, FB], "scale_dtype": None, "record_bytes_used": REC_USED,
+                 "bias_offsets": None, "dequant": "w = e4m3 x scale[row // 128, col // 128] (fp32)",
+                 "source_layout": {k: f"model.language_model.layers.L.mlp.experts.E.{k}.weight (F8_E4M3) and .weight_scale_inv" for k in SHAPES}})
 index = json.load(open(os.path.join(OUT, "model.safetensors.index.json")))["weight_map"]
 shards = sorted(set(index.values()))
 EXP = re.compile(r"model\.language_model\.layers\.(\d+)\.mlp\.experts\.(gate_up_proj|down_proj)")
 NG = re.compile(r"model\.language_model\.layers\.\d+\.ple\.ple_embedding\.ngram_embedding\.shard_(\d+)\.weight")
 EXP8 = re.compile(r"model\.language_model\.layers\.(\d+)\.mlp\.experts\.(\d+)\.(gate_proj|up_proj|down_proj)\.(weight|weight_scale_inv)")
-fp8_shards = []
-if EFMT == "fp8":
-    fp8_index = json.load(open(retry(lambda: fetch("model.safetensors.index.json", EXPERT_REPO), "fp8 index", tries=3)))["weight_map"]
-    fp8_shards = sorted({v for k, v in fp8_index.items() if EXP8.fullmatch(k)})
-    assert sum(1 for k in fp8_index if EXP8.fullmatch(k)) == NL * NE * 6, "the FP8 release does not hold every expert's weight and scale"
+NG_SCALE = re.compile(r"model\.language_model\.layers\.\d+\.ple\.ple_embedding\.ngram_embedding\.weight_scale")
+if FP8:
+    assert sum(1 for k in index if EXP8.fullmatch(k)) == NL * NE * 6, "the FP8 release does not hold every expert's weight and scale"
 NG_K = sorted(int(NG.fullmatch(k).group(1)) for k in index if NG.fullmatch(k))
 assert NG_K == list(range(len(NG_K))), "n-gram shards are not 0..K-1"
 
@@ -191,7 +201,8 @@ assert _ng_total % len(NG_K) == 0, f"n-gram table of {_ng_total} rows does not s
 NG_SHARDS = len(NG_K)
 NG_SHARD_ROWS = int(os.environ.get("NG_SHARD_ROWS", _ng_total // NG_SHARDS))
 NG_DIM = int(os.environ.get("NG_DIM", cfg.get("ple_embed_dim", H) // _ng_heads))
-NG_ROWS, NG_BPR, NG_PART_ROWS = NG_SHARDS * NG_SHARD_ROWS, 2 + NG_DIM, int(os.environ.get("NG_PART_ROWS", 8 * NG_SHARD_ROWS))
+NG_FP8 = FP8 and any(NG_SCALE.fullmatch(k) for k in index)  # the table in F8_E4M3 with one scale (copied as released)
+NG_ROWS, NG_BPR, NG_PART_ROWS = NG_SHARDS * NG_SHARD_ROWS, (NG_DIM if NG_FP8 else 2 + NG_DIM), int(os.environ.get("NG_PART_ROWS", 8 * NG_SHARD_ROWS))
 NG_LAYER = [int(x) - 1 for x in cfg.get("ple_layer_ids", [2])][0]
 NG_PARTS = -(-NG_ROWS // NG_PART_ROWS)
 part_rows = [min(NG_PART_ROWS, NG_ROWS - p * NG_PART_ROWS) for p in range(NG_PARTS)]
@@ -201,14 +212,25 @@ ng_meta = {"repo": REPO, "rows": NG_ROWS, "dim": NG_DIM, "bytes_per_row": NG_BPR
            "source": f"model.language_model.layers.{NG_LAYER}.ple.ple_embedding.ngram_embedding.shard_K.weight, K = 0.."
                      f"{NG_SHARDS - 1}, [{NG_SHARD_ROWS}, {NG_DIM}] each, concatenated in K order (row r in shard r // {NG_SHARD_ROWS})",
            "shard_rows": NG_SHARD_ROWS}
+if NG_FP8:
+    ng_meta.update({"dtype": "float8_e4m3fn", "scale_dtype": "bfloat16", "precision": "fp8_e4m3_rows", "scale": None, "scale_bf16_bits": None,
+                    "layout": "per row: E4M3 codes [dim] as released; x = bf16(e4m3 x scale), the table's one bf16 scale (ngram_embedding.weight_scale)"})
 json.dump(meta, open(os.path.join(STORE, "meta.json"), "w"), indent=1)
 json.dump(ng_meta, open(os.path.join(NGDIR, "meta.json"), "w"), indent=1)
 
 state_path = os.path.join(STATE_DIR, "_convert_state.json")
 state = json.load(open(state_path)) if os.path.exists(state_path) else {}
 for k, v in {"done": [], "mats": {}, "uploaded": [], "shard_layers": {}, "shard_parts": {}, "ng_rows": {}, "ng_uploaded": [],
-             "res_parts": [], "mtp_parts": [], "sha": {}, "check_ok": False, "marker": None, "meta_uploaded": False}.items():
+             "res_parts": [], "mtp_parts": [], "scale_dtype": None, "ng_scale_bits": None, "sha": {}, "check_ok": False, "marker": None, "meta_uploaded": False}.items():
     state.setdefault(k, v)
+PER_LAYER = 6 * NE if FP8 else 3 * NE  # tensors written per layer (FP8: codes and scales of 3 matrices per expert)
+if FP8 and state["scale_dtype"]:  # (a resumed conversion: what the earlier shards established)
+    meta["scale_dtype"] = state["scale_dtype"]
+    json.dump(meta, open(os.path.join(STORE, "meta.json"), "w"), indent=1)
+if NG_FP8 and state["ng_scale_bits"] is not None:
+    ng_meta["scale_bf16_bits"] = state["ng_scale_bits"]
+    ng_meta["scale"] = float(np.array([state["ng_scale_bits"] << 16], dtype=np.uint32).view(np.float32)[0])
+    json.dump(ng_meta, open(os.path.join(NGDIR, "meta.json"), "w"), indent=1)
 
 
 def save_state():
@@ -290,14 +312,11 @@ QUANT = q4 if BITS == 4 else q8
 
 
 def write_experts(L, name, t):
-    """t: experts.gate_up_proj [NE, 2I, H] or experts.down_proj [NE, H, I] (bf16), written record by record (fp8: only the
-    check's bf16 reference is kept; the records come from the FP8 release)."""
+    """t: experts.gate_up_proj [NE, 2I, H] or experts.down_proj [NE, H, I] (bf16), written record by record."""
     want = (NE, 2 * I, H) if name == "gate_up_proj" else (NE, H, I)
     assert tuple(t.shape) == want, (L, name, tuple(t.shape), want)
     if L == 0:
         save_file({name: t[CHECK_E].clone()}, os.path.join(REF_DIR, f"l0_e{CHECK_E}_{name}.safetensors"))
-    if EFMT == "fp8":
-        return
     parts = [("gate_proj", slice(0, I)), ("up_proj", slice(I, 2 * I))] if name == "gate_up_proj" else [("down_proj", slice(None))]
     CH = 16
     for e0 in range(0, NE, CH):
@@ -312,34 +331,90 @@ def write_experts(L, name, t):
     state["mats"][str(L)] = state["mats"].get(str(L), 0) + len(parts) * NE
 
 
-def write_fp8(L, E, kind, what, t):
-    """one tensor of the FP8 release: experts.E.<kind>.weight (float8 e4m3 [rows, cols]) or .weight_scale_inv (float32
-    [ceil(rows/128), ceil(cols/128)]), its bytes as released into record E of layer L."""
+def write_fp8(L, e, kind, what, t):
+    """One released FP8 tensor into expert e's record, byte for byte: the E4M3 codes (what = weight) or the block scales
+    (weight_scale_inv; bf16 or fp32, as the files have them, one dtype for the store). Layer 0's CHECK_E tensors are kept
+    for check.py (python/convert/qwen3_5_moe/convert.py's write_fp8)."""
     r, c = SHAPES[kind]
     if what == "weight":
-        assert t.dtype == torch.float8_e4m3fn and tuple(t.shape) == (r, c), (L, E, kind, t.dtype, tuple(t.shape))
-        b, off = t.contiguous().view(torch.uint8).numpy().tobytes(), OFF[kind]
+        assert tuple(t.shape) == (r, c) and t.dtype == torch.float8_e4m3fn, (L, e, kind, tuple(t.shape), t.dtype)
+        raw, off = t.contiguous().view(torch.uint8).numpy().tobytes(), OFF[kind]
     else:
-        assert t.dtype == torch.float32 and tuple(t.shape) == (-(-r // FB), -(-c // FB)), (L, E, kind, t.dtype, tuple(t.shape))
-        b, off = t.contiguous().numpy().astype("<f4").tobytes(), SOFF[kind]
-    os.pwrite(fds[L], b, E * REC + off)
-    if L == 0 and E == CHECK_E:
-        save_file({"t": t.contiguous().view(torch.uint8) if what == "weight" else t.contiguous()},
-                  os.path.join(REF_DIR, f"fp8_l0_e{CHECK_E}_{kind}_{what}.safetensors"))
-    state["mats"][str(L)] = state["mats"].get(str(L), 0) + 0.5  # a matrix = its codes and its scales
+        assert tuple(t.shape) == (r // FB, c // FB) and t.dtype in (torch.bfloat16, torch.float32), (L, e, kind, tuple(t.shape), t.dtype)
+        sd = "bfloat16" if t.dtype == torch.bfloat16 else "float32"
+        if state["scale_dtype"] is None:  # the first scale tensor fixes the store's scale dtype
+            state["scale_dtype"] = meta["scale_dtype"] = sd
+            json.dump(meta, open(os.path.join(STORE, "meta.json"), "w"), indent=1)
+        assert sd == state["scale_dtype"], f"{L}.{e}.{kind}: {sd} block scales in a store of {state['scale_dtype']} ones"
+        raw = t.contiguous().view(torch.int16 if sd == "bfloat16" else torch.int32).numpy().tobytes()
+        off = SOFF[kind]
+    if L == 0 and e == CHECK_E:
+        save_file({what: t.contiguous()}, os.path.join(REF_DIR, f"l0_e{CHECK_E}_{kind}.{what}.safetensors"))
+    os.pwrite(fds[L], raw, e * REC + off)
+    state["mats"][str(L)] = state["mats"].get(str(L), 0) + 1
+
+
+def fp8_dequant(t, s):
+    """A released FP8 matrix and its block scales -> bf16: w = e4m3 x scale (fp32), the scale repeated over its 128 x 128
+    block (the last blocks may be cut), then rounded to bf16."""
+    r, c = t.shape
+    sf = s.float().repeat_interleave(FB, 0).repeat_interleave(FB, 1)[:r, :c]
+    return (t.float() * sf).to(torch.bfloat16)
+
+
+def fuse_fp8_experts(d, prefix):
+    """The MTP layer's experts as the FP8 release ships them (prefix.E.{gate,up,down}_proj.weight + .weight_scale_inv) ->
+    the bf16 release's fused prefix.gate_up_proj [NE, 2I, H] and prefix.down_proj [NE, H, I], dequantised (w = e4m3 x
+    scale, fp32, rounded to bf16). Returns the keys consumed."""
+    keys = [k for k in d if k.startswith(prefix + ".") and k[len(prefix) + 1:].split(".")[0].isdigit()]
+    if not keys:
+        return []
+    deq = {}
+    for e in range(NE):
+        for kind in SHAPES:
+            w = f"{prefix}.{e}.{kind}.weight"
+            assert w in d and w + "_scale_inv" in d, f"MTP expert tensor {w} or its scale missing"
+            deq[(e, kind)] = fp8_dequant(d[w], d[w + "_scale_inv"])
+    assert len(keys) == NE * 6, (prefix, len(keys))
+    d[prefix + ".gate_up_proj"] = torch.stack([torch.cat([deq[(e, "gate_proj")], deq[(e, "up_proj")]]) for e in range(NE)])
+    d[prefix + ".down_proj"] = torch.stack([deq[(e, "down_proj")] for e in range(NE)])
+    for k in keys:
+        del d[k]
+    return keys
+
+
+def dequant_fp8_pairs(d, what):
+    """Any other FP8 matrix of the release (.weight F8_E4M3 beside .weight_scale_inv): dequantised to bf16, its scale
+    dropped. Every FP8 tensor must have its scale in the same dict."""
+    for k in [k for k in d if k.endswith(".weight_scale_inv")]:
+        w = k[: -len("_scale_inv")]
+        assert w in d and d[w].dtype == torch.float8_e4m3fn, f"{k}: no FP8 matrix {w} in {what}"
+        d[w] = fp8_dequant(d[w], d.pop(k))
+    assert not any(v.dtype == torch.float8_e4m3fn for v in d.values()), f"an FP8 tensor without its scales in {what}"
+
+
+def ngram_rows_fp8(t, r0, n):
+    """the FP8 release's rows r0..r0+n of one shard, its E4M3 bytes as released (NG_DIM bytes per row)"""
+    return t[r0:r0 + n].contiguous().view(torch.uint8).numpy()
 
 
 def write_ngram(K, t):
     """t: ngram_embedding.shard_K.weight [NG_SHARD_ROWS, NG_DIM] bf16 -> int8 rows with one fp16 scale, at global row
-    K * NG_SHARD_ROWS."""
+    K * NG_SHARD_ROWS; from the FP8 release (F8_E4M3) the rows' bytes as released."""
     assert tuple(t.shape) == (NG_SHARD_ROWS, NG_DIM), (K, tuple(t.shape))
+    assert t.dtype == (torch.float8_e4m3fn if NG_FP8 else torch.bfloat16), (K, t.dtype)
     g0 = K * NG_SHARD_ROWS
     sel = NG_REF[(NG_REF >= g0) & (NG_REF < g0 + NG_SHARD_ROWS)]
-    if len(sel):
-        save_file({"idx": torch.from_numpy(sel), "rows": t[torch.from_numpy(sel - g0)].clone()}, os.path.join(REF_DIR, f"ng_{K:03d}.safetensors"))
+    if len(sel):  # (FP8: the rows' bytes, uint8)
+        ref = t[torch.from_numpy(sel - g0)].clone()
+        save_file({"idx": torch.from_numpy(sel), "rows": ref.view(torch.uint8) if NG_FP8 else ref}, os.path.join(REF_DIR, f"ng_{K:03d}.safetensors"))
     touched = set()
     CH = 500000
     for r0 in range(0, NG_SHARD_ROWS, CH):
+        if NG_FP8:
+            rec = ngram_rows_fp8(t, r0, min(CH, NG_SHARD_ROWS - r0))
+            touched |= write_ngram_rows(g0 + r0, rec)
+            continue
         w = t[r0:r0 + CH].to(torch.float32)
         s16 = (w.abs().amax(dim=1) / 127.0).to(torch.float16)
         s = s16.float()
@@ -348,15 +423,31 @@ def write_ngram(K, t):
         rec = np.empty((w.shape[0], NG_BPR), dtype=np.uint8)
         rec[:, :2] = s16.numpy().view(np.uint8).reshape(-1, 2)
         rec[:, 2:] = q.numpy().view(np.uint8)
-        g, i = g0 + r0, 0
-        while i < len(rec):  # split at part boundaries
-            p = g // NG_PART_ROWS
-            n = min(len(rec) - i, (p + 1) * NG_PART_ROWS - g)
-            os.pwrite(ng_fds[p], rec[i:i + n].tobytes(), (g - p * NG_PART_ROWS) * NG_BPR)
-            state["ng_rows"][str(p)] = state["ng_rows"].get(str(p), 0) + n
-            touched.add(p)
-            g, i = g + n, i + n
+        touched |= write_ngram_rows(g0 + r0, rec)
     return touched
+
+
+def write_ngram_rows(g, rec):
+    """rows rec [n, NG_BPR] uint8 at global row g, split at part boundaries"""
+    touched, i = set(), 0
+    while i < len(rec):
+        p = g // NG_PART_ROWS
+        n = min(len(rec) - i, (p + 1) * NG_PART_ROWS - g)
+        os.pwrite(ng_fds[p], rec[i:i + n].tobytes(), (g - p * NG_PART_ROWS) * NG_BPR)
+        state["ng_rows"][str(p)] = state["ng_rows"].get(str(p), 0) + n
+        touched.add(p)
+        g, i = g + n, i + n
+    return touched
+
+
+def set_ngram_scale(t):
+    """the FP8 table's one scale (ngram_embedding.weight_scale, bf16 [1]) into ngram/meta.json"""
+    assert t.dtype == torch.bfloat16 and t.numel() == 1, (t.dtype, tuple(t.shape))
+    bits = int(t.reshape(1).view(torch.int16).item()) & 0xFFFF
+    assert state["ng_scale_bits"] in (None, bits), (state["ng_scale_bits"], bits)
+    state["ng_scale_bits"] = bits
+    ng_meta["scale"], ng_meta["scale_bf16_bits"] = float(t.float().item()), bits
+    json.dump(ng_meta, open(os.path.join(NGDIR, "meta.json"), "w"), indent=1)
 
 
 def sha256(path):
@@ -373,7 +464,7 @@ def upload(path, in_repo, msg):
 
 
 def layer_done(L):
-    return state["mats"].get(str(L), 0) >= 3 * NE
+    return state["mats"].get(str(L), 0) >= PER_LAYER
 
 
 def part_done(p):
@@ -382,7 +473,7 @@ def part_done(p):
 
 def maybe_check():
     """Gate G1: once layer 0 and n-gram part 0 are on disk, dequantise them against the bf16 references."""
-    if state["check_ok"] or not (layer_done(0) and part_done(0)):
+    if state["check_ok"] or not (layer_done(0) and part_done(0)) or (NG_FP8 and state["ng_scale_bits"] is None):
         return
     os.fsync(fds[0])
     os.fsync(ng_fds[0])
@@ -430,9 +521,9 @@ def upload_complete():
 
 part_path = os.path.join(STATE_DIR, "_resident_part_{}")  # {} = shard file name
 mtp_path = os.path.join(STATE_DIR, "_mtp_part_{}")
-# the FP8 release's shards that hold experts (EXPERT_FORMAT=fp8), keyed "fp8:<file>" in the state
-todo = [s for s in shards + ["fp8:" + x for x in fp8_shards] if s not in state["done"]]
-log(f"{len(shards)} shards (+ {len(fp8_shards)} of {EXPERT_REPO}), {len(todo)} to convert | {EFMT} experts | record {REC} B ({REC_USED} used) | layer {NE * REC / 2**30:.2f} GiB | "
+todo = [s for s in shards if s not in state["done"]]
+log(f"{len(shards)} shards, {len(todo)} to convert | {'fp8_b128 (as released)' if FP8 else f'{BITS}-bit'} experts | "
+    f"{'fp8 n-gram rows (as released)' if NG_FP8 else 'int8 n-gram rows'} | record {REC} B ({REC_USED} used) | layer {NE * REC / 2**30:.2f} GiB | "
     f"ngram {NG_ROWS} rows x {NG_BPR} B in {NG_PARTS} parts | OUT {OUT} | STATE_DIR {STATE_DIR}")
 pool = ThreadPoolExecutor(max_workers=2)
 futs = {}
@@ -441,7 +532,7 @@ futs = {}
 def prefetch(i):
     for s in todo[i:i + 2]:
         if s not in futs:
-            futs[s] = pool.submit(retry, lambda s=s: fetch(s[4:], EXPERT_REPO) if s.startswith("fp8:") else fetch(s), s)
+            futs[s] = pool.submit(retry, lambda s=s: fetch(s), s)
 
 
 upload_complete()
@@ -454,13 +545,18 @@ for i, shard in enumerate(todo):
     log("converting", shard, f"{os.path.getsize(path) / 2**30:.1f} GB (waited {time.time() - t_wait:.0f}s for the download)")
     res_part, mtp_part, touched_L, touched_P = {}, {}, set(), set()
     with safe_open(path, framework="pt") as f:
-        for k in f.keys():
-            if shard.startswith("fp8:"):  # the FP8 release: its routed experts only
+        keys = list(f.keys())
+        assert all(index.get(k) == shard for k in keys), f"{shard} holds keys the index puts elsewhere"
+        for k in keys:
+            if FP8:
                 m = EXP8.fullmatch(k)
-                if m:
+                if m:  # a routed expert's codes or scales, as released
                     write_fp8(int(m.group(1)), int(m.group(2)), m.group(3), m.group(4), f.get_tensor(k))
                     touched_L.add(int(m.group(1)))
-                continue
+                    continue
+                if NG_SCALE.fullmatch(k):
+                    set_ngram_scale(f.get_tensor(k))
+                    continue
             if KEEP_MTP and k.startswith("mtp."):
                 mtp_part[k] = f.get_tensor(k)
                 continue
@@ -478,6 +574,8 @@ for i, shard in enumerate(todo):
                 continue
             assert ".experts." not in k and "ngram_embedding" not in k, f"unexpected tensor {k}"
             res_part[k] = f.get_tensor(k)
+    if FP8:  # the release's other FP8 matrices (none in Qwen4-35B-A3B-FP8): dequantised to bf16, their scales dropped
+        dequant_fp8_pairs(res_part, shard)
     if res_part:
         save_file(res_part, part_path.format(shard))
         if shard not in state["res_parts"]:
@@ -504,6 +602,7 @@ for fd in fds + ng_fds:
 bad_L = [L for L in range(NL) if not layer_done(L)]
 bad_P = [p for p in range(NG_PARTS) if not part_done(p)]
 assert not bad_L and not bad_P, f"incomplete layers {bad_L} parts {bad_P}"
+assert not NG_FP8 or state["ng_scale_bits"] is not None, "the FP8 n-gram table's scale (ngram_embedding.weight_scale) never came"
 assert state["check_ok"], "check never ran"
 if HF_REPO_UP:
     assert len(state["uploaded"]) == NL and len(state["ng_uploaded"]) == NG_PARTS, "not every layer/part uploaded"
@@ -513,6 +612,7 @@ for sh in state["res_parts"]:
     resident.update(load_file(part_path.format(sh)))
 bad = [k for k in resident if SKIP.match(k) or ".experts." in k or "ngram_embedding.shard_" in k]
 assert not bad, bad[:5]
+assert all(t.dtype == torch.bfloat16 or "ple_embedding" in k for k, t in resident.items()), "non-bf16 resident tensor"
 res_path = os.path.join(OUT, "resident.safetensors")
 save_file(resident, res_path, metadata={"format": "pt"})
 meta["resident_params"] = int(sum(t.numel() for t in resident.values()))
@@ -524,6 +624,10 @@ if KEEP_MTP:
     for sh in state["mtp_parts"]:
         mtp.update(load_file(mtp_path.format(sh)))
     assert mtp, "KEEP_MTP: the release has no mtp.* tensors"
+    if FP8:  # the FP8 release's MTP experts per expert (E4M3 + block scales) -> fused bf16 as the bf16 release ships them
+        n = len(fuse_fp8_experts(mtp, "mtp.layers.0.mlp.experts"))
+        dequant_fp8_pairs(mtp, "mtp")
+        log(f"mtp: {n} FP8 expert tensors dequantised and fused")
     save_file(dict(sorted(mtp.items())), os.path.join(OUT, "mtp.safetensors"), metadata={"format": "pt"})
     log(f"mtp: {len(mtp)} tensors, {sum(t.numel() for t in mtp.values()) / 1e9:.3f}B params")
     del mtp

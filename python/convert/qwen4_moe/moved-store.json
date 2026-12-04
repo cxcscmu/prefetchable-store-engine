@@ -1360,7 +1360,16 @@
     }
    ],
    "bytes": null,
-   "bytes_rule": "sum of the listed parts' bytes; moved-store.json is fetched first and is not listed"
+   "bytes_rule": "sum of the listed parts' bytes; moved-store.json is fetched first and is not listed",
+   "optional": [
+    {
+     "path": "mtp.safetensors",
+     "bytes": null,
+     "sha256": null
+    }
+   ],
+   "bytes_with_optional": null,
+   "optional_note": "the MTP layer for the draft head (--draft head|both; profiles.mac.drafts.head, off until measured): mtp.safetensors, from which the engine derives mtp_q8 on first use (ms_derive mtp DIR)"
   },
   "phone": {
    "when": "iOS with at least 5.0 GB available at open",

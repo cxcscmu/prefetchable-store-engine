@@ -163,6 +163,17 @@ static const std::vector<ConfigRule> QWEN4 = {
     {"text_config.mtp_use_dedicated_embeddings", 'a', "", "the MTP head, left out by the converter"},
     {"text_config.mtp.*", 'a', "", "the MTP head, left out by the converter"},
     {"language_model_only", 'a', "", "whether the release has the vision tower; the converter leaves it out either way"},
+    // the FP8 release (Qwen4-35B-A3B-FP8): the converter copies the experts' E4M3 bytes and block scales into fp8_block
+    // records and the n-gram table's E4M3 rows with its one scale (the manifest's record format and extras.ngram say how
+    // they are read); every other tensor of that release is bf16, as in the bf16 release
+    {"quantization_config.quant_method", 'a', "", "the manifest's record format and n-gram precision say how the bytes are read"},
+    {"quantization_config.fmt", 'f', "\"e4m3\"", "the fp8_block records' and the n-gram rows' codes are E4M3"},
+    {"quantization_config.weight_block_size", 'f', "[128, 128]", "one scale per 128 x 128 block (fp8_block, group 128)"},
+    {"quantization_config.weight_per_tensor", 'f', "false", "block scales for the experts (fp8_block)"},
+    {"quantization_config.act_per_tensor", 'a', "", "the engine quantises activations its own way (--prec)"},
+    {"quantization_config.activation_scheme", 'a', "", "the engine quantises activations its own way (--prec)"},
+    {"quantization_config.modules_to_convert", 'a', "", "the n-gram table in FP8 with one scale (extras.ngram precision fp8_e4m3_rows)"},
+    {"quantization_config.modules_to_not_convert", 'a', "", "the modules kept bf16, read as the bf16 release's"},
     {"eos_token_id", 'a', "", "a token id (generation)"},
     {"image_token_id", 'a', "", "the vision tower, left out (text only)"},
     {"video_token_id", 'a', "", "the vision tower, left out (text only)"},

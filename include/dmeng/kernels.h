@@ -62,5 +62,9 @@ void mv_mxfp8(const uint8_t* codes, const uint8_t* scales_e8m0, int K, int r0, i
 // fp16-plane dot of its four 32-groups ((g0 + g1) + (g2 + g3)), times the block's scale (fused), summed over the blocks, x 256
 void mv_fp8b(const uint8_t* codes, const void* scales, bool scale_f32, int K, int r0, int r1, const XQ& x, float* y);
 void mv_f32(const float* W, int K, int r0, int r1, const float* x, float* y);
+// FP8 rows with one scale for the whole table (Qwen4's n-gram table as released: F8_E4M3 rows, a bf16 weight_scale):
+// out[i] = bf16(e4m3(codes[i]) x scale), the product rounded to bf16 (ties to even) as transformers' FP8Embedding computes
+// it in the release's dtype (rows.to(bf16) * weight_scale; exact in fp32 before the rounding), widened back to fp32
+void fp8_rows_bf16(const uint8_t* codes, int n, float scale, float* out);
 
 }  // namespace dm

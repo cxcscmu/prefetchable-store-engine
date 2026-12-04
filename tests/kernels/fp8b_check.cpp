@@ -11,6 +11,9 @@
 //   fp8b_check --dump LAYER_FILE RECORD_BYTES EXPERT CODES_OFF SCALES_OFF ROWS COLS OUT.f32 [f32]
 //     one matrix of a record, dequantised through mv_fp8b with one-hot inputs, written [ROWS, COLS] fp32 (the tiny
 //     model's check compares it with numpy's dequantisation of the release's tensors, bit for bit)
+//   fp8b_check --ngram PART_FILE DIM SCALE OUT.f32
+//     every row of an FP8 n-gram part file (one scale for the table: Qwen4's FP8 release) as the engine reads it
+//     (fp8_rows_bf16), [rows, DIM] fp32 (the tiny check compares it with transformers' FP8Embedding, bit for bit)
 // Exit 0 only when every check passes.
 #include <cmath>
 #include <cstdint>
@@ -86,8 +89,33 @@ static int dump(int argc, char** argv) {
   return 0;
 }
 
+// fp8b_check --ngram PART_FILE DIM SCALE OUT.f32: every row of an FP8 n-gram part file as the engine reads it
+// (fp8_rows_bf16: bf16(e4m3 x scale)), row-major fp32
+static int ngram(int argc, char** argv) {
+  if (argc != 6) {
+    fprintf(stderr, "fp8b_check --ngram PART_FILE DIM SCALE OUT.f32\n");
+    return 2;
+  }
+  const int D = atoi(argv[3]);
+  const float scale = strtof(argv[4], nullptr);
+  FILE* f = fopen(argv[2], "rb");
+  if (!f || D <= 0) return fprintf(stderr, "cannot open %s\n", argv[2]), 1;
+  std::vector<uint8_t> c;
+  uint8_t buf[1 << 16];
+  for (size_t n; (n = fread(buf, 1, sizeof buf, f)) > 0;) c.insert(c.end(), buf, buf + n);
+  fclose(f);
+  if (c.size() % D) return fprintf(stderr, "%s: %zu bytes is not whole rows of %d\n", argv[2], c.size(), D), 1;
+  std::vector<float> w(c.size());
+  for (size_t r = 0; r < c.size() / D; r++) fp8_rows_bf16(c.data() + r * D, D, scale, w.data() + r * D);
+  FILE* o = fopen(argv[5], "wb");
+  if (!o || fwrite(w.data(), 4, w.size(), o) != w.size()) return fprintf(stderr, "cannot write %s\n", argv[5]), 1;
+  fclose(o);
+  return 0;
+}
+
 int main(int argc, char** argv) {
   if (argc > 1 && !strcmp(argv[1], "--dump")) return dump(argc, argv);
+  if (argc > 1 && !strcmp(argv[1], "--ngram")) return ngram(argc, argv);
   std::mt19937 rng(7);
   int fails = 0;
   for (int f32 = 0; f32 < 2; f32++)

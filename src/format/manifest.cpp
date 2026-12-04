@@ -298,6 +298,35 @@ static bool qwen_rope(const Json& tc, std::string& theta, double& prf, std::stri
   return true;
 }
 
+// light copies (fast mode's mix rule, experts.lite): affine 4-bit group 64 records in their own files, as cfg lines
+// lite_rec_bytes, lite_layer_file and the matrices' offsets (none without experts.lite: the cfg lines are as before)
+bool Manifest::lite_cfg(Cfg& out, std::string& err) const {
+  if (lite_format.empty()) return true;
+  const RecordFormat* lf = format(lite_format);
+  if (!lf || lf->kind != "affine" || lf->bits != 4 || lf->group != 64 || lite_layer_file.empty()) {
+    err = "experts.lite: an affine 4-bit group-64 format and a layer_file expected (" + lite_format + ")";
+    return false;
+  }
+  std::string lp = lite_layer_file;
+  const size_t q = lp.find("{L:02d}");
+  if (q != std::string::npos) lp.replace(q, 7, "%02d");
+  out.push_back({"lite_rec_bytes", I(lf->record_bytes)});
+  out.push_back({"lite_layer_file", lp});
+  const char* kinds[3] = {"gate_proj", "up_proj", "down_proj"};
+  const char* mats[3] = {"gate", "up", "down"};
+  for (int i = 0; i < 3; i++) {
+    const MatrixLayout* L = lf->matrix(mats[i]);
+    if (!L) {
+      err = std::string("experts.lite: record format has no matrix ") + mats[i];
+      return false;
+    }
+    out.push_back({std::string("lite_off_") + kinds[i], I(L->codes)});
+    out.push_back({std::string("lite_soff_") + kinds[i], I(L->scales)});
+    out.push_back({std::string("lite_boff_") + kinds[i], I(L->biases)});
+  }
+  return true;
+}
+
 bool Manifest::engine_cfg(Cfg& out, std::string& err) const {
   out.clear();
   int64_t eoff;
@@ -376,28 +405,7 @@ bool Manifest::engine_cfg(Cfg& out, std::string& err) const {
       out.push_back({std::string("soff_") + kinds[i], I(L->scales)});
       out.push_back({std::string("boff_") + kinds[i], I(L->biases)});
     }
-    if (!lite_format.empty()) {  // light copies (fast mode's mix rule): affine 4-bit group 64 records in their own files
-      const RecordFormat* lf = format(lite_format);
-      if (!lf || lf->kind != "affine" || lf->bits != 4 || lf->group != 64 || lite_layer_file.empty()) {
-        err = "experts.lite: an affine 4-bit group-64 format and a layer_file expected (" + lite_format + ")";
-        return false;
-      }
-      std::string lp = lite_layer_file;
-      const size_t q = lp.find("{L:02d}");
-      if (q != std::string::npos) lp.replace(q, 7, "%02d");
-      out.push_back({"lite_rec_bytes", I(lf->record_bytes)});
-      out.push_back({"lite_layer_file", lp});
-      for (int i = 0; i < 3; i++) {
-        const MatrixLayout* L = lf->matrix(mats[i]);
-        if (!L) {
-          err = std::string("experts.lite: record format has no matrix ") + mats[i];
-          return false;
-        }
-        out.push_back({std::string("lite_off_") + kinds[i], I(L->codes)});
-        out.push_back({std::string("lite_soff_") + kinds[i], I(L->scales)});
-        out.push_back({std::string("lite_boff_") + kinds[i], I(L->biases)});
-      }
-    }
+    if (!lite_cfg(out, err)) return false;  // light copies (fast mode's mix rule)
     if (fp8) out.push_back({"rec_kind", f->scale_dtype == "float32" ? "fp8_b128_f32" : "fp8_b128"});  // absent: affine (so an affine folder's cfg lines are as before)
     else if (f->bits == 8) out.push_back({"rec_bits", "8"});  // absent: 4 (so a 4-bit folder's cfg lines are as before)
     return err.empty();
@@ -515,10 +523,13 @@ bool Manifest::engine_cfg(Cfg& out, std::string& err) const {
       if (err.empty()) err = "manifest model / experts disagree with config.json";
       return false;
     }
-    // one record format for every layer: affine, 4- or 8-bit codes, groups of 64 (ExpertFormat: Fmt::AFF4 / AFF8)
+    // one record format for every layer: affine, 4- or 8-bit codes, groups of 64 (ExpertFormat: Fmt::AFF4 / AFF8), or the
+    // FP8 release's E4M3 codes with a scale per 128 x 128 block (fp8_block, Fmt::FP8B)
     const RecordFormat* f = format(layer_format.at(0));
-    if (!f || f->kind != "affine" || (f->bits != 4 && f->bits != 8) || f->group != 64) {
-      err = family + " expects one affine record format of 4 or 8 bits, groups of 64" +
+    const bool fp8 = f && f->kind == "fp8_block" && f->bits == 8 && f->group == 128 &&
+                     (f->scale_dtype.empty() || f->scale_dtype == "bfloat16" || f->scale_dtype == "float32");
+    if (!f || (!fp8 && (f->kind != "affine" || (f->bits != 4 && f->bits != 8) || f->group != 64))) {
+      err = family + " expects one affine record format of 4 or 8 bits, groups of 64, or fp8_block 8-bit, blocks of 128" +
             (f ? " (" + f->id + ": " + f->kind + " " + I(f->bits) + "-bit, group " + I(f->group) + ")" : std::string());
       return false;
     }
@@ -618,7 +629,19 @@ bool Manifest::engine_cfg(Cfg& out, std::string& err) const {
       out.push_back({std::string("soff_") + kinds[i], I(L->scales)});
       out.push_back({std::string("boff_") + kinds[i], I(L->biases)});
     }
-    if (f->bits == 8) out.push_back({"rec_bits", "8"});  // absent: 4 (so a 4-bit folder's cfg lines are as before)
+    if (!lite_cfg(out, err)) return false;  // light copies (fast mode's mix rule)
+    if (fp8) out.push_back({"rec_kind", f->scale_dtype == "float32" ? "fp8_b128_f32" : "fp8_b128"});  // absent: affine
+    else if (f->bits == 8) out.push_back({"rec_bits", "8"});  // absent: 4 (so a 4-bit folder's cfg lines are as before)
+    // the n-gram rows of the FP8 release, as released: E4M3 codes with one scale for the whole table (extras.ngram
+    // precision fp8_e4m3_rows, scale); absent: int8 rows with their own fp16 scale (every earlier store)
+    if (ng["precision"].str_or("") == "fp8_e4m3_rows") {
+      if (ng["bytes_per_row"].i() != ng["dim"].i() || ng["scale"].kind != Json::NUM) {
+        err = family + ": extras.ngram fp8_e4m3_rows needs bytes_per_row = dim and a scale";
+        return false;
+      }
+      out.push_back({"ng_kind", "fp8_e4m3"});
+      out.push_back({"ng_scale", ng["scale"].text});
+    }
     return err.empty();
   }
   err = "engine_cfg: no engine reads family " + family + " yet";
@@ -656,7 +679,10 @@ const std::vector<std::pair<std::string, char>>& cfg_keys(const std::string& fam
       {"rope_theta", 'd'}, {"layer_types", 's'}, {"gate", 's'}, {"ng_files", 's'}, {"rec_bytes", 'i'}, {"off_gate_proj", 'i'},
       {"soff_gate_proj", 'i'}, {"boff_gate_proj", 'i'}, {"off_up_proj", 'i'}, {"soff_up_proj", 'i'}, {"boff_up_proj", 'i'},
       {"off_down_proj", 'i'}, {"soff_down_proj", 'i'}, {"boff_down_proj", 'i'}, {"emb_off", 'i'}, {"emb_file", 's'},
-      {"store_layer_file", 's'}, {"rec_bits", 'I'}};
+      {"store_layer_file", 's'}, {"rec_bits", 'I'}, {"rec_kind", 'S'}, {"lite_rec_bytes", 'I'}, {"lite_layer_file", 'S'},
+      {"lite_off_gate_proj", 'I'}, {"lite_soff_gate_proj", 'I'}, {"lite_boff_gate_proj", 'I'}, {"lite_off_up_proj", 'I'},
+      {"lite_soff_up_proj", 'I'}, {"lite_boff_up_proj", 'I'}, {"lite_off_down_proj", 'I'}, {"lite_soff_down_proj", 'I'},
+      {"lite_boff_down_proj", 'I'}, {"ng_kind", 'S'}, {"ng_scale", 'S'}};
   static const std::vector<std::pair<std::string, char>> none;
   if (family == "qwen3_5_moe") return q36;
   if (family == "inkling2_loop") return ink;
@@ -730,7 +756,11 @@ bool Manifest::check_derived(const Derived& d, const std::string& path, std::str
     return false;
   }
   if (d.sha256.empty()) return true;
+#ifdef __APPLE__
   const long long mt = (long long)st.st_mtimespec.tv_sec * 1000000000LL + st.st_mtimespec.tv_nsec;
+#else  // (Linux and the other POSIX systems: the format-only build)
+  const long long mt = (long long)st.st_mtim.tv_sec * 1000000000LL + st.st_mtim.tv_nsec;
+#endif
   const std::string base = path.substr(path.rfind('/') + 1);
   // where the record of a check is kept: the cache folder's checked/, else (a folder the process may not write into,
   // e.g. one copied onto a phone by cable) $HOME/Library/Caches/dmeng/checked/

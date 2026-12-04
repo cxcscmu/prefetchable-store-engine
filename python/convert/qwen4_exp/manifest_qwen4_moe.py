@@ -35,6 +35,8 @@ ap.add_argument("--repo", default="Qwen/Qwen4-35B-A3B")
 ap.add_argument("--revision", default=None)
 ap.add_argument("--template", action="store_true", help="no converted files: layout computed, sha256 null, complete false")
 ap.add_argument("--expert-bits", type=int, default=4, help="--template: the converter's EXPERT_BITS")
+ap.add_argument("--fp8", action="store_true", help="--template: the store converted from the FP8 release (Qwen/Qwen4-35B-A3B-FP8): "
+                "fp8_b128 records and FP8 n-gram rows as released")
 a = ap.parse_args()
 D = os.path.abspath(a.dir)
 cfg_full = json.load(open(os.path.join(D, "config.json")))
@@ -44,11 +46,20 @@ H, NL, NE, K = tc["hidden_size"], tc["num_hidden_layers"], tc["num_experts"], tc
 I, PAGE, G = tc["moe_intermediate_size"], 16384, 64
 
 
-def layout(bits):
-    """store/meta.json and ngram/meta.json's values as convert.py computes them (for --template)."""
+def layout(bits, fp8=False):
+    """store/meta.json and ngram/meta.json's values as convert.py computes them (for --template); fp8: from the FP8 release
+    (the fp8_b128 record: codes, then 4 bytes reserved per 128 x 128 block scale, each field 64-byte aligned; n-gram rows
+    of dim bytes as released)."""
     shapes = {"gate_proj": (I, H), "up_proj": (I, H), "down_proj": (H, I)}
     off, soff, boff, pos = {}, {}, {}, 0
     for k, (r, c) in shapes.items():
+        if fp8:
+            off[k] = pos
+            pos += r * c
+            soff[k] = pos
+            pos += (r // 128) * (c // 128) * 4
+            pos = -(-pos // 64) * 64
+            continue
         off[k] = pos
         pos += r * c * bits // 8
         soff[k] = pos
@@ -58,6 +69,9 @@ def layout(bits):
     meta = {"hidden": H, "intermediate": I, "layers": NL, "experts": NE, "top_k": K, "record_bytes": -(-pos // PAGE) * PAGE,
             "record_bytes_used": pos, "page": PAGE, "offsets": off, "scale_offsets": soff, "bias_offsets": boff, "dtype": f"int{bits}",
             "bits": bits, "group": G, "record_order": ["gate_proj", "up_proj", "down_proj"], "shapes": {k: list(v) for k, v in shapes.items()}}
+    if fp8:
+        meta.update({"format": "fp8_b128", "dtype": "float8_e4m3fn", "bits": 8, "group": 128, "block": [128, 128], "bias_offsets": None,
+                     "scale_dtype": "float32"})
     heads = (tc.get("ngram_size", 3) - 1) * tc.get("heads_per_ngram", 8)
     p, total = tc.get("ngram_vocab_size_base", 20000000) - 1, 0
     for _ in range(heads):
@@ -71,24 +85,34 @@ def layout(bits):
     dim = tc.get("ple_embed_dim", H) // heads
     rpp = 8 * shard_rows
     parts = -(-rows // rpp)
-    ngm = {"rows": rows, "dim": dim, "bytes_per_row": 2 + dim, "rows_per_part": rpp, "parts": parts,
+    ngm = {"rows": rows, "dim": dim, "bytes_per_row": dim if fp8 else 2 + dim, "rows_per_part": rpp, "parts": parts,
            "part_rows": [min(rpp, rows - q * rpp) for q in range(parts)], "files": [f"ngram/part_{q:02d}.bin" for q in range(parts)]}
+    if fp8:
+        ngm.update({"precision": "fp8_e4m3_rows", "scale": None, "scale_dtype": "bfloat16"})
     return meta, ngm
 
 
 if a.template:
-    meta, ngm = layout(a.expert_bits)
+    meta, ngm = layout(8 if a.fp8 else a.expert_bits, a.fp8)
 else:
     meta = json.load(open(os.path.join(D, "store", "meta.json")))
     ngm = json.load(open(os.path.join(D, "ngram", "meta.json")))
-    m0, n0 = layout(meta.get("bits", 4))
-    for k in (("shapes",) if meta.get("format") == "fp8_b128" else ("record_bytes", "offsets", "scale_offsets", "bias_offsets", "shapes")):
+    m0, _ = layout(meta.get("bits", 4), meta.get("format") == "fp8_b128")
+    _, n0 = layout(4, ngm.get("precision") == "fp8_e4m3_rows")
+    for k in ("record_bytes", "offsets", "scale_offsets", "bias_offsets", "shapes"):
         assert meta[k] == m0[k], f"store/meta.json {k} differs from the layout of this config"
     for k in ("rows", "dim", "bytes_per_row"):
         assert ngm[k] == n0[k], f"ngram/meta.json {k} differs from the table of this config"
 BITS = meta.get("bits", 4)
-FP8 = meta.get("format") == "fp8_b128"  # TODO(fp8_b128): the official FP8 release's experts; the engine's format is not built yet
+FP8 = meta.get("format") == "fp8_b128"  # the FP8 release's experts as released (convert.py on Qwen/Qwen4-35B-A3B-FP8)
+NG_FP8 = ngm.get("precision") == "fp8_e4m3_rows"  # its n-gram rows as released, one bf16 scale for the table
+if NG_FP8 and not a.template:
+    assert isinstance(ngm.get("scale"), float) and ngm["scale"] > 0, "ngram/meta.json: the FP8 table's scale is missing"
 FID = "fp8_b128" if FP8 else f"aff{BITS}_g64"
+NG_PREC = "fp8_e4m3_rows" if NG_FP8 else "int8_row_ngram"
+if FP8 and a.repo == "Qwen/Qwen4-35B-A3B":
+    a.repo = "Qwen/Qwen4-35B-A3B-FP8"
+LITE = None if a.template else (json.load(open(os.path.join(D, "store_lite", "meta.json"))) if os.path.exists(os.path.join(D, "store_lite", "meta.json")) else None)
 assert meta["hidden"] == H and meta["layers"] == NL and meta["experts"] == NE and meta["top_k"] == K, "store/meta.json is not this config's"
 assert (FP8 or (meta["dtype"] == f"int{BITS}" and meta["group"] == 64)) and meta["record_order"] == ["gate_proj", "up_proj", "down_proj"]
 REC = meta["record_bytes"]
@@ -155,7 +179,11 @@ parts.append(part("resident.safetensors", precision="bf16"))
 for L in range(NL):
     parts.append(part(f"store/layer_{L:02d}.bin", role="experts", precision=FID))
 for f in ngm["files"]:
-    parts.append(part(f, role="extra", precision="int8_row_ngram"))
+    parts.append(part(f, role="extra", precision=NG_PREC))
+if LITE:  # light copies for fast mode's mix rule (python/convert/qwen3_5_moe/lite.py): optional parts
+    for f in [LITE["layer_file"].format(L=L) for L in range(NL)] + ["store_lite/meta.json"]:
+        parts.append(part(f, role="experts" if f.endswith(".bin") else "meta", precision=LITE["format"] if f.endswith(".bin") else "text",
+                          optional=True))
 mtp_part = part("mtp.safetensors", role="draft_head", precision="bf16", optional=not a.template)
 if mtp_part:
     parts.append(mtp_part)
@@ -242,7 +270,8 @@ modes = strip(q36["modes"])
 modes["exact"]["definition"] = f"Generated tokens never depend on the cache, the routers or timing: the model's own router picks {K} experts per layer and the engine waits for every one."
 modes["fast"]["carried"] = CARRIED
 defaults = {k: v for k, v in strip(q36["defaults"]).items() if k != "experts"}
-defaults.update({"routers": DEFAULT_ROUTERS, "experts": f"{FID}: our {BITS}-bit affine, groups of 64 (store/)", "carried": CARRIED})
+defaults.update({"routers": DEFAULT_ROUTERS, "experts": f"{FID}: " + ("the FP8 release's experts as released (E4M3, a scale per 128 x 128 block)" if FP8
+                                                                     else f"our {BITS}-bit affine, groups of 64") + " (store/)", "carried": CARRIED})
 prefill = strip(q36["prefill"])
 prefill["notes"] = CARRIED + "; the batched prompt pass is the qwen4_exp family's (src/models/qwen4_exp/prefill.cpp)"
 drafting = {"cost_prior": None,
@@ -264,7 +293,7 @@ profiles["phone-small"]["precision_detail"] = "4-bit affine, groups of 64 (calib
 def plist(resident_id):
     """the files a device of the profile reads: the small files, the store, the n-gram parts, the engine-ready files"""
     keep = [p for p in parts if p["role"] in ("config", "tokenizer", "chat_template", "license", "meta", "experts", "extra")
-            and p["path"] not in ("vocab.json", "merges.txt") and not p["path"].startswith("tokenizer-compat/")]
+            and p["path"] not in ("vocab.json", "merges.txt") and not p["path"].startswith(("tokenizer-compat/", "store_lite/"))]
     rid = next((d for d in derived if d["id"] == resident_id), None)
     if rid and rid.get("path"):
         keep.append(next(p for p in parts if p["path"] == rid["path"]))
@@ -285,15 +314,29 @@ for pn, e in profiles.items():
     e["parts"] = [{"path": p["path"], "bytes": p["bytes"], "sha256": p["sha256"]} for p in pl]
     e["bytes"] = None if any(p["bytes"] is None for p in pl) else sum(p["bytes"] for p in pl)
     e["bytes_rule"] = "sum of the listed parts' bytes; moved-store.json is fetched first and is not listed"
+    opt, notes = [], []
+    if pn == "mac" and mtp_part:  # the draft head's file: optional until drafting is on by default (the phones leave it off)
+        md = next((d for d in derived if d["id"] == "mtp_q8"), None)
+        op = next((p for p in parts if md and p["path"] == md.get("path")), None) or mtp_part
+        opt.append(op)
+        notes.append("the MTP layer for the draft head (--draft head|both; profiles.mac.drafts.head, off until measured): "
+                     + ("its engine file, shipped" if op is not mtp_part else "mtp.safetensors, from which the engine derives mtp_q8 on first use (ms_derive mtp DIR)"))
+    if LITE:  # the light copies: read only by fast mode's mix rule (approx:mix), never by exact mode
+        opt += [p for p in parts if p["path"].startswith("store_lite/")]
+        notes.append("store_lite/: 4-bit light copies of the experts for fast mode's mix rule (approx:mix); exact mode never reads them")
+    if opt:
+        e["optional"] = [{"path": p["path"], "bytes": p["bytes"], "sha256": p["sha256"]} for p in opt]
+        e["bytes_with_optional"] = None if e["bytes"] is None or any(p["bytes"] is None for p in opt) else e["bytes"] + sum(p["bytes"] for p in opt)
+        e["optional_note"] = "; ".join(notes)
 
 types = "".join("L" if t == "linear_attention" else "Q" for t in tc["layer_types"])
 off, soff, boff, shp = meta["offsets"], meta["scale_offsets"], meta["bias_offsets"], meta["shapes"]
 ple = [int(x) - 1 for x in tc.get("ple_layer_ids", [])]
 assert len(ple) == 1, "one PLE layer expected"
-fmt = {"kind": "fp8", "bits": 8, "block": [128, 128], "record_bytes": REC, "record_bytes_used": meta.get("record_bytes_used", REC),
-       "matrices": [{"name": n, "shape": shp[k], "codes": off[k], "scales": soff[k]} for n, k in (("gate", "gate_proj"), ("up", "up_proj"), ("down", "down_proj"))],
-       "code_packing": "float8 e4m3 as released, one per byte, row-major", "scale_dtype": "f32 per 128 x 128 block, row-major (weight_scale_inv)",
-       "dequant": "w = code * scale of its block", "status": "TODO(fp8_b128): provisional layout until the engine's fp8_b128 format (branch planes)"} if FP8 else \
+fmt = {"kind": "fp8_block", "bits": 8, "group": 128, "code_dtype": "float8_e4m3fn", "scale_dtype": meta.get("scale_dtype") or "float32",
+       "code_packing": "one per byte, row-major, as released", "scale_layout": "[rows / 128, cols / 128], row-major, as released (weight_scale_inv)",
+       "dequant": "w = e4m3 x scale[row // 128, col // 128] (fp32)", "align": 64, "record_bytes": REC, "record_bytes_used": meta.get("record_bytes_used", REC),
+       "matrices": [{"name": n, "shape": shp[k], "codes": off[k], "scales": soff[k]} for n, k in (("gate", "gate_proj"), ("up", "up_proj"), ("down", "down_proj"))]} if FP8 else \
       {"kind": "affine", "bits": BITS, "group": 64, "record_bytes": REC, "record_bytes_used": meta.get("record_bytes_used", REC),
        "matrices": [{"name": n, "shape": shp[k], "codes": off[k], "scales": soff[k], "biases": boff[k]}
                     for n, k in (("gate", "gate_proj"), ("up", "up_proj"), ("down", "down_proj"))],
@@ -312,6 +355,8 @@ m = {
               "embedding": {"file": "resident.safetensors", "tensor": "model.language_model.embed_tokens.weight", "dtype": "bf16"}},
     "experts": {"layer_file": "store/layer_{L:02d}.bin", "experts_per_layer": NE, "top_k": K, "router": "softmax_topk_renorm", "route_scale": 1.0,
                 "shared_expert": True, "activation": "swiglu", "page": PAGE, "layer_format": FID, "formats": {FID: fmt}},
+    **({"as_released": "the experts (store/) and the n-gram rows (ngram/) are the FP8 release's bytes as released; the dense weights "
+                       "(resident.safetensors) are the release's bf16 tensors, which the engine runs as our 8-bit copy (resident.q8_rule)"} if FP8 else {}),
     "resident": {"file": "resident.safetensors", "precision": "bf16",
                  "q8_rule": {"matrices": "every 2-D linear with >= 64 outputs and inputs % 64 == 0, except the released router",
                              "quantiser": "mlx_affine", "bits": 8, "group": 64, "input_cast": "f16", "scale_dtype": "f16",
@@ -319,8 +364,10 @@ m = {
                              "embedding": "not copied: one bf16 row per token is read from resident.safetensors (or embeddings.safetensors)"}},
     "routers": routers,
     "extras": {"ngram": {"required": True, "files": "ngram/part_{P:02d}.bin", "parts": ngm["parts"], "rows": ngm["rows"], "rows_per_part": ngm["rows_per_part"],
-                         "dim": ngm["dim"], "bytes_per_row": ngm["bytes_per_row"], "precision": "int8_row_ngram",
-                         "layout": "per row: f16 scale (2 B) | int8 codes [dim]; x = code * scale",
+                         "dim": ngm["dim"], "bytes_per_row": ngm["bytes_per_row"], "precision": NG_PREC,
+                         **({"scale": ngm.get("scale"), "scale_dtype": "bfloat16",
+                             "layout": "per row: E4M3 codes [dim] as released; x = bf16(e4m3 x scale), the table's one bf16 scale (ngram_embedding.weight_scale)"}
+                            if NG_FP8 else {"layout": "per row: f16 scale (2 B) | int8 codes [dim]; x = code * scale"}),
                          "row_of": "the n-gram hash of the token and its two predecessors (transformers Qwen4ExpTextNGramEmbedding): shard-concatenated row id (ngram/meta.json source)",
                          "rows_per_token": (tc.get("ngram_size", 3) - 1) * tc.get("heads_per_ngram", 8), "layer": ple[0],
                          "read": "by token id at the start of each step, ahead of the PLE layer (the rows depend on the ids only)",
@@ -347,6 +394,14 @@ m = {
     "layout": dict(q36["layout"]),
     "generated": {"by": "python/convert/qwen4_exp/manifest.py" + (" --template" if a.template else ""), "date": None},
 }
+if LITE:  # the light copies' format and where they are (the engine reads them only in approx:mix)
+    m["experts"]["formats"][LITE["format"]] = {
+        "kind": "affine", "bits": 4, "group": 64, "code_packing": "two per byte, element 2j in the low nibble of byte j", "scale_dtype": "f16",
+        "bias_dtype": "f16", "dequant": "w = code * scale + bias per group of 64 along the input", "record_bytes": LITE["record_bytes"],
+        "record_bytes_used": LITE["record_bytes_used"],
+        "matrices": [{"name": n, "shape": LITE["shapes"][k], "codes": LITE["offsets"][k], "scales": LITE["scale_offsets"][k], "biases": LITE["bias_offsets"][k]}
+                     for n, k in (("gate", "gate_proj"), ("up", "up_proj"), ("down", "down_proj"))]}
+    m["experts"]["lite"] = {"format": LITE["format"], "layer_file": LITE["layer_file"], "source": LITE.get("source")}
 out = a.out or os.path.join(D, "moved-store.json")
 json.dump(m, open(out, "w"), indent=1)
 print(f"{out}: {len(parts)} parts, {len(routers)} router(s) ({len(pending)} pending), profiles " +

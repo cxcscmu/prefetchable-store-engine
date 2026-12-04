@@ -162,9 +162,12 @@ if fam in ("qwen4_exp", "qwen4_moe"):
     m["extras"]["ngram"].update({"files": "ngram/part_{P:02d}.bin", "parts": ngm["parts"], "rows": ngm["rows"], "rows_per_part": ngm["rows_per_part"],
                                  "dim": ngm["dim"], "bytes_per_row": ngm["bytes_per_row"],
                                  "rows_per_token": (tc.get("ngram_size", 3) - 1) * tc.get("heads_per_ngram", 8), "layer": ple[0]})
+    fp8_rows = ngm.get("precision") == "fp8_e4m3_rows"  # the FP8 release's rows as released, one bf16 scale for the table
+    if fp8_rows:
+        m["extras"]["ngram"].update({"precision": "fp8_e4m3_rows", "scale": ngm["scale"], "scale_dtype": "bfloat16", "layout": ngm["layout"]})
     for p in parts:
         if p["role"] == "extra" and p["path"].startswith("ngram/"):
-            p["precision"] = "int8_row_ngram"
+            p["precision"] = "fp8_e4m3_rows" if fp8_rows else "int8_row_ngram"
 if fam == "inkling2_loop" and not os.path.exists(os.path.join(D, "mtp.safetensors")):
     m["extras"]["draft_head"] = None
 

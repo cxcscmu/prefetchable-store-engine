@@ -42,6 +42,11 @@ namespace qwen4 {
 struct FCfg {
   int H = 0, HC = 4, LOW = 0, NL = 0, NE = 0, K = 0, I = 0, SI = 0, norm_topk = 1;
   int rec_bits = 4;                                 // the expert records' affine codes: 4 (two per byte) or 8; groups of 64
+  std::string rec_kind = "affine";                  // or fp8_b128 / fp8_b128_f32: E4M3 codes, a bf16 / fp32 scale per 128 x 128 block
+  size_t lite_rec = 0, lite_off[3] = {0}, lite_soff[3] = {0}, lite_boff[3] = {0};  // light copies, affine 4-bit (0: none)
+  std::string lite_file;
+  bool ng_fp8 = false;   // n-gram rows: E4M3 codes as released with one scale for the table (else int8 + fp16 scale per row)
+  float ng_scale = 1.f;  // ... that scale (the release's bf16 weight_scale)
   int NKH = 0, NVH = 0, DK = 0, DV = 0, CK = 0;     // Gated DeltaNet
   int NQ = 0, NKV = 0, HD = 0, ROT = 0;             // QSA attention (ROT: rotary dims, half-split)
   int IXH = 0, IXKV = 1, IXD = 0, budget = 0, ratio = 0;

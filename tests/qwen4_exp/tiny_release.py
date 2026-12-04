@@ -20,9 +20,11 @@ TINY_FAMILY=qwen4_moe writes a Qwen4-35B-A3B release instead (tests/qwen4_moe/ma
 config fields (language_model_only, the mtp block, mtp_use_dedicated_embeddings), the tokenizer in tokenizer-compat/ with
 the reference tokenizer's files beside it, as Qwen/Qwen4-35B-A3B ships them; TINY_NKH, TINY_NVH, TINY_DK, TINY_DV, TINY_NH,
 TINY_NKV, TINY_HD, TINY_IXH, TINY_IXD, TINY_HPN, TINY_DIV override the head counts and the n-gram hash's sizes.
-TINY_FP8_OUT=DIR also writes the routed experts as the official FP8 release ships them (Qwen/Qwen4-35B-A3B-FP8: per
-expert experts.E.{gate,up,down}_proj.weight float8 e4m3 and .weight_scale_inv float32 per 128 x 128 block, w = code x
-scale), with its index and config (quantization_config), for the converter's EXPERT_FORMAT=fp8.
+TINY_FP8_OUT=DIR also writes the same model as the official FP8 release ships it (Qwen/Qwen4-35B-A3B-FP8): the routed
+experts of every layer and of the MTP layer per expert, experts.E.{gate,up,down}_proj.weight float8 e4m3 with
+.weight_scale_inv per 128 x 128 block (fp32; FP8_SCALE=bf16: bf16), w = code x scale; the n-gram shards float8 e4m3 with one
+bf16 scale for the whole table (ngram_embedding.weight_scale [1], x = code x scale); everything else bf16 as in the bf16
+release; config.json with the release's quantization_config, its own index, the small files copied.
 """
 import json, math, os, sys
 
@@ -220,38 +222,6 @@ else:  # dummies the converter and the engine must skip: an MTP layer with its o
                       "mtp.layers.0.mlp.experts.down_proj": rnd(NE, H, I), "mtp.pre_fc_norm_hidden.weight": rnd(H, std=0.1)})
 shards[3].update({"model.visual.blocks.0.attn.qkv.weight": lin(96, 32), "model.visual.blocks.0.attn.qkv.bias": rnd(96),
                   "model.visual.merger.linear_fc2.weight": lin(H, 64)})
-if os.environ.get("TINY_FP8_OUT"):  # the FP8 release's experts: blockwise amax / 448 scales, codes rounded to e4m3
-    F8 = os.environ["TINY_FP8_OUT"]
-    os.makedirs(F8, exist_ok=True)
-    fp8, B = {}, 128
-
-    def q8b(w):
-        r, c = w.shape
-        rb, cb = -(-r // B), -(-c // B)
-        wp = torch.zeros(rb * B, cb * B)
-        wp[:r, :c] = w.float()
-        amax = wp.reshape(rb, B, cb, B).abs().amax(dim=(1, 3)).clamp_min(1e-12)
-        sc = (amax / 448.0).float()
-        q = (wp.reshape(rb, B, cb, B) / sc[:, None, :, None]).reshape(rb * B, cb * B)[:r, :c].to(torch.float8_e4m3fn)
-        return q.contiguous(), sc.contiguous()
-
-    for L in range(NL):
-        gu, dn = shards[0][f"{P}.layers.{L}.mlp.experts.gate_up_proj"], shards[1][f"{P}.layers.{L}.mlp.experts.down_proj"]
-        for e in range(NE):
-            for kind, w in (("gate_proj", gu[e, :I]), ("up_proj", gu[e, I:]), ("down_proj", dn[e])):
-                q, sc = q8b(w)
-                fp8[f"{P}.layers.{L}.mlp.experts.{e}.{kind}.weight"] = q
-                fp8[f"{P}.layers.{L}.mlp.experts.{e}.{kind}.weight_scale_inv"] = sc
-    keys = sorted(fp8)
-    halves = [dict((k, fp8[k]) for k in keys[: len(keys) // 2]), dict((k, fp8[k]) for k in keys[len(keys) // 2:])]
-    wm = {}
-    for k, part in enumerate(halves):
-        name = f"model-{k + 1:05d}-of-00002.safetensors"
-        save_file(part, os.path.join(F8, name), metadata={"format": "pt"})
-        wm.update({x: name for x in part})
-    json.dump({"metadata": {}, "weight_map": wm}, open(os.path.join(F8, "model.safetensors.index.json"), "w"), indent=1)
-    json.dump({**config, "quantization_config": {"quant_method": "fp8", "weight_block_size": [B, B], "activation_scheme": "dynamic"}},
-              open(os.path.join(F8, "config.json"), "w"), indent=1)
 index, total = {}, 0
 for k, s in enumerate(shards):
     name = f"model-{k + 1:05d}-of-{len(shards):05d}.safetensors"
@@ -262,4 +232,55 @@ for k, s in enumerate(shards):
 json.dump({"metadata": {"total_size": total}, "weight_map": dict(sorted(index.items()))}, open(os.path.join(OUT, "model.safetensors.index.json"), "w"), indent=1)
 print(f"{OUT}: {len(index)} tensors in {len(shards)} shards, {total / 2**20:.1f} MiB | vocab {tk.get_vocab_size()} eos {EOS} im_end {IM_END} | "
       f"n-gram {PARTS} shards x {SHARD_ROWS} rows x {NGD} (heads {sizes}, offsets {offs}, multipliers {mult})")
+
+if os.environ.get("TINY_FP8_OUT"):  # the same model as the official FP8 release ships it (Qwen/Qwen4-35B-A3B-FP8)
+    import shutil
+    F8, B = os.environ["TINY_FP8_OUT"], 128
+    S32 = os.environ.get("FP8_SCALE", "f32") == "f32"  # the block scales' dtype (f32 as Qwen4-35B-A3B-FP8; bf16 as Qwen3.6's)
+    os.makedirs(F8, exist_ok=True)
+    assert H % B == 0 and I % B == 0, "the FP8 release's 128 x 128 blocks need hidden and expert sizes that are multiples of 128"
+
+    def q8b(w):
+        """blockwise 128 x 128: scale = amax / 448, codes = w / scale rounded to e4m3"""
+        r, c = w.shape
+        x = w.float().reshape(r // B, B, c // B, B)
+        sc = (x.abs().amax(dim=(1, 3)) / 448.0).to(torch.float32 if S32 else torch.bfloat16)
+        sf = torch.where(sc.float() > 0, sc.float(), torch.ones_like(sc.float()))
+        q = (x / sf[:, None, :, None]).clamp(-448, 448).reshape(r, c).to(torch.float8_e4m3fn)
+        return q.contiguous(), sc.contiguous()
+
+    fp8_shards, ng_amax = [dict() for _ in shards], max(float(t.float().abs().max()) for s in shards for k, t in s.items() if ".ngram_embedding.shard_" in k)
+    ng_scale = torch.tensor([ng_amax / 448.0], dtype=torch.bfloat16)  # one scale for the whole table (FP8Embedding.weight_scale)
+    for s, o in zip(shards, fp8_shards):
+        for k, t in s.items():
+            if k.endswith(".mlp.experts.gate_up_proj") or k.endswith(".mlp.experts.down_proj"):  # main and MTP experts, per expert
+                base = k.rsplit(".", 1)[0]
+                for e in range(NE):
+                    mats = {"gate_proj": t[e, :I], "up_proj": t[e, I:]} if k.endswith("gate_up_proj") else {"down_proj": t[e]}
+                    for kind, w in mats.items():
+                        o[f"{base}.{e}.{kind}.weight"], o[f"{base}.{e}.{kind}.weight_scale_inv"] = q8b(w.contiguous())
+            elif ".ngram_embedding.shard_" in k:
+                o[k] = (t.float() / ng_scale.float()).clamp(-448, 448).to(torch.float8_e4m3fn)
+                o[k.rsplit(".shard_", 1)[0] + ".weight_scale"] = ng_scale.clone()  # (once per table: the same key every shard)
+            else:
+                o[k] = t
+    wm = {}
+    for k, o in enumerate(fp8_shards):
+        name = f"model-{k + 1:05d}-of-{len(shards):05d}.safetensors"
+        save_file(o, os.path.join(F8, name), metadata={"format": "pt"})
+        wm.update({x: name for x in o})
+    json.dump({"metadata": {}, "weight_map": dict(sorted(wm.items()))}, open(os.path.join(F8, "model.safetensors.index.json"), "w"), indent=1)
+    for root, _, files in os.walk(OUT):  # the small files as they are
+        for f in files:
+            if not f.endswith(".safetensors") and f not in ("model.safetensors.index.json", "config.json"):
+                rel = os.path.relpath(os.path.join(root, f), OUT)
+                os.makedirs(os.path.dirname(os.path.join(F8, rel)), exist_ok=True)
+                shutil.copy(os.path.join(root, f), os.path.join(F8, rel))
+    not_conv = sorted(k[: -len(".weight")] for k in wm if k.endswith(".weight") and ".experts." not in k and ".ngram_embedding." not in k)
+    json.dump({**config, "quantization_config": {"quant_method": "fp8", "weight_per_tensor": False, "act_per_tensor": False,
+                                                 "activation_scheme": "dynamic", "weight_block_size": [B, B],
+                                                 "modules_to_convert": ["ple.ple_embedding.ngram_embedding"],
+                                                 "modules_to_not_convert": not_conv}},
+              open(os.path.join(F8, "config.json"), "w"), indent=1)
+    print(f"{F8}: the FP8 release ({len(wm)} tensors, {'fp32' if S32 else 'bf16'} block scales, n-gram scale {float(ng_scale):.4g})")
 print(json.dumps({"NG_SHARD_ROWS": SHARD_ROWS, "NG_DIM": NGD}))

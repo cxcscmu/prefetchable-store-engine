@@ -11,9 +11,11 @@ written), int4 experts (int8 with EXPERT_BITS=8).
    first and last records of the layer must be populated.
 2. N-gram part 0: 1,000 random rows (fixed seed in convert.py) read back from ngram/part_00.bin (fp16 scale | int8 codes),
    dequantised and compared with the bf16 rows; independent re-quantisation must match exactly.
-EXPERT_FORMAT=fp8 (store/meta.json format fp8_b128): 1. instead requires expert E's record to hold the FP8 release's bytes
-(codes and block scales, saved during conversion) exactly, and reports the dequantised record (code x its 128 x 128 block's
-scale) against the bf16 release's matrices, with the wrong matrix (gate and up swapped) as a layout control.
+From the FP8 release (store/meta.json format fp8_b128): 1. instead requires expert E's record to hold the release's bytes
+(codes and block scales, bf16 or fp32 as released, saved during conversion) exactly, every code finite under this file's own
+E4M3 table, a neighbouring record decoding to a different matrix, padding zero, first and last records populated
+(python/convert/qwen3_5_moe/check.py's FP8 check). The FP8 n-gram table (ngram/meta.json precision fp8_e4m3_rows): 2.
+instead requires the rows to be the release's bytes exactly, the table's one bf16 scale recorded, every row finite.
 Exit 0 only if every check passes.
 """
 import argparse, glob, json, os, sys
@@ -59,35 +61,77 @@ with open(lay, "rb") as fh:
     fh.seek(a.expert * REC)
     rec = fh.read(REC)
     first, last = (fh.seek(0), fh.read(REC))[1], (fh.seek((NE - 1) * REC), fh.read(REC))[1]
-gu = load_file(os.path.join(a.ref, f"l{a.layer}_e{a.expert}_gate_up_proj.safetensors"))["gate_up_proj"].float().numpy()
-dn = load_file(os.path.join(a.ref, f"l{a.layer}_e{a.expert}_down_proj.safetensors"))["down_proj"].float().numpy()
-orig = {"gate_proj": gu[:I], "up_proj": gu[I:], "down_proj": dn}
-print(f"== expert record: layer {a.layer} expert {a.expert}, record {REC} B, offsets {meta['offsets']}, "
-      f"scale_offsets {meta['scale_offsets']}, bias_offsets {meta['bias_offsets']}")
+
+
+def e4m3_table():
+    """float32 value of every E4M3 (e4m3fn) byte by its definition: sign, 4 exponent bits (bias 7), 3 mantissa bits;
+    exponent 0 subnormal (m / 8 x 2^-6); 0x7f / 0xff NaN."""
+    v = np.zeros(256, dtype=np.float32)
+    for b in range(256):
+        sg, ex, m = b >> 7, (b >> 3) & 15, b & 7
+        x = (m / 8.0) * 2.0 ** -6 if ex == 0 else (1 + m / 8.0) * 2.0 ** (ex - 7)
+        v[b] = np.nan if (b & 0x7F) == 0x7F else (-x if sg else x)
+    return v
+
+
+def st_raw(path, name):
+    """(dtype, shape, raw bytes) of one tensor of a safetensors file, from its header."""
+    with open(path, "rb") as fh:
+        n = int.from_bytes(fh.read(8), "little")
+        info = json.loads(fh.read(n))[name]
+        s, e = info["data_offsets"]
+        fh.seek(8 + n + s)
+        return info["dtype"], info["shape"], fh.read(e - s)
+
+
+T8 = e4m3_table()
 used = 0
-if FP8:  # the FP8 release's bytes as released (TODO(fp8_b128): the provisional layout of convert.py)
-    import torch as _t
-    B = meta["block"][0]
-    hats = {}
-    for kind, (r, c) in meta["shapes"].items():
-        rb, cb = -(-r // B), -(-c // B)
+if FP8:  # the FP8 release's bytes as released
+    FB = meta["block"][0]
+    S32 = meta["scale_dtype"] == "float32"  # (else bfloat16)
+    assert meta["scale_dtype"] in ("bfloat16", "float32"), meta["scale_dtype"]
+    with open(lay, "rb") as fh:
+        nb_rec = (fh.seek(((a.expert + 1) % NE) * REC), fh.read(REC))[1]
+
+    def deq(rec, kind):
+        r, c = meta["shapes"][kind]
         codes = np.frombuffer(rec, dtype=np.uint8, count=r * c, offset=meta["offsets"][kind]).reshape(r, c)
-        sc = np.frombuffer(rec, dtype="<f4", count=rb * cb, offset=meta["scale_offsets"][kind]).reshape(rb, cb)
-        used = max(used, meta["scale_offsets"][kind] + rb * cb * 4)
-        ref_c = load_file(os.path.join(a.ref, f"fp8_l0_e{a.expert}_{kind}_weight.safetensors"))["t"].numpy()
-        ref_s = load_file(os.path.join(a.ref, f"fp8_l0_e{a.expert}_{kind}_weight_scale_inv.safetensors"))["t"].numpy()
-        same = np.array_equal(codes, ref_c) and np.array_equal(sc.view(np.uint32), ref_s.astype("<f4").view(np.uint32))
-        print(f"  {kind:10s} record == the FP8 release's codes and block scales: {same}")
-        if not same:
-            fail(f"{kind}: record differs from the FP8 release")
-        w8 = _t.from_numpy(codes.copy()).view(_t.float8_e4m3fn).float().numpy()
-        hats[kind] = w8 * np.repeat(np.repeat(sc, B, 0), B, 1)[:r, :c]
-        rel = stats(kind, orig[kind], hats[kind])
-        if rel > 0.1:
-            fail(f"{kind}: rel RMS {rel:.4f} against the bf16 release: not this matrix's FP8 copy")
-    wrong = stats("gate as up", orig["up_proj"], hats["gate_proj"])
-    if wrong < 0.5:
-        fail("layout control: the gate record matches the up matrix")
+        sb = np.frombuffer(rec, dtype="<u4" if S32 else "<u2", count=(r // FB) * (c // FB), offset=meta["scale_offsets"][kind]).reshape(r // FB, c // FB)
+        sc = sb.view(np.float32) if S32 else (sb.astype(np.uint32) << 16).view(np.float32)
+        return codes, sb, T8[codes] * np.repeat(np.repeat(sc, FB, 0), FB, 1)
+
+    print(f"== FP8 expert record: layer {a.layer} expert {a.expert}, record {REC} B, offsets {meta['offsets']}, scale_offsets {meta['scale_offsets']}")
+    ws = {}
+    for kind, (r, c) in meta["shapes"].items():
+        codes, sb, w = deq(rec, kind)
+        ws[kind] = w
+        used = max(used, meta["scale_offsets"][kind] + sb.size * (4 if S32 else 2))
+        dt, shp, raw = st_raw(os.path.join(a.ref, f"l{a.layer}_e{a.expert}_{kind}.weight.safetensors"), "weight")
+        dts, shps, raws = st_raw(os.path.join(a.ref, f"l{a.layer}_e{a.expert}_{kind}.weight_scale_inv.safetensors"), "weight_scale_inv")
+        same_c, same_s = raw == codes.tobytes(), raws == sb.tobytes()
+        print(f"  {kind:10s} shape {[r, c]}  release {dt} {shp} / {dts} {shps}: codes identical {same_c}, scales identical {same_s}; "
+              f"max|w| {np.nanmax(np.abs(w)):.4g}, NaN codes {int(np.isnan(w).sum())}")
+        if dt != "F8_E4M3" or dts != ("F32" if S32 else "BF16") or shp != [r, c] or shps != [r // FB, c // FB]:
+            fail(f"{kind}: release tensor dtype / shape")
+        if not (same_c and same_s):
+            fail(f"{kind}: record bytes differ from the release's")
+        if np.isnan(w).any():
+            fail(f"{kind}: NaN codes")
+    for kind in meta["shapes"]:  # layout controls: the neighbouring expert's record decodes to something else
+        d = float(np.abs(deq(nb_rec, kind)[2] - ws[kind]).mean() / max(1e-30, np.abs(ws[kind]).mean()))
+        print(f"  control {kind}: expert {(a.expert + 1) % NE}'s record differs by {d * 100:.1f}% of the mean |w| (must be large)")
+        if d < 0.5:
+            fail(f"{kind}: a neighbouring record decodes to the same matrix")
+    d = float(np.abs(ws["up_proj"] - ws["gate_proj"]).mean() / max(1e-30, np.abs(ws["gate_proj"]).mean()))
+    print(f"  control gate vs up of one record: differ by {d * 100:.1f}% (must be large)")
+    if d < 0.5:
+        fail("layout control: the gate and up fields hold the same matrix")
+else:
+    gu = load_file(os.path.join(a.ref, f"l{a.layer}_e{a.expert}_gate_up_proj.safetensors"))["gate_up_proj"].float().numpy()
+    dn = load_file(os.path.join(a.ref, f"l{a.layer}_e{a.expert}_down_proj.safetensors"))["down_proj"].float().numpy()
+    orig = {"gate_proj": gu[:I], "up_proj": gu[I:], "down_proj": dn}
+    print(f"== expert record: layer {a.layer} expert {a.expert}, record {REC} B, offsets {meta['offsets']}, "
+          f"scale_offsets {meta['scale_offsets']}, bias_offsets {meta['bias_offsets']}")
 for kind, (r, c) in ([] if FP8 else meta["shapes"].items()):
     w = orig[kind]
     assert w.shape == (r, c), (kind, w.shape, (r, c))
@@ -127,12 +171,38 @@ if not any(first) or not any(last):
 
 # ---------- 2. n-gram part 0 ----------
 refs = sorted(glob.glob(os.path.join(a.ref, "ng_*.safetensors")))
+BPR, D, NR0 = ngm["bytes_per_row"], ngm["dim"], ngm["part_rows"][0]
+part = np.memmap(os.path.join(a.out, "ngram", "part_00.bin"), dtype=np.uint8, mode="r", shape=(NR0, BPR))
+if ngm.get("precision") == "fp8_e4m3_rows":  # the FP8 release's rows, copied as released
+    idx = np.concatenate([load_file(p)["idx"].numpy() for p in refs])
+    rows = np.concatenate([load_file(p)["rows"].numpy() for p in refs])
+    order = np.argsort(idx)
+    idx, rows = idx[order], rows[order]
+    recs = np.asarray(part[idx])
+    sbits = ngm.get("scale_bf16_bits")
+    print(f"== n-gram part 0 (FP8 rows as released): {len(idx)} random rows of {NR0} (from {len(refs)} shard refs), {BPR} B/row, "
+          f"scale {ngm.get('scale')} (bf16 bits {sbits})")
+    same = rows.dtype == np.uint8 and rows.shape == recs.shape and np.array_equal(rows, recs)
+    sc = float(np.array([(sbits or 0) << 16], dtype=np.uint32).view(np.float32)[0])
+    x = T8[recs] * np.float32(sc)
+    print(f"             rows identical to the release's bytes: {same}; NaN codes {int(np.isnan(x).sum())}; "
+          f"max|x| {np.nanmax(np.abs(x)):.4g}; zero rows {int((~recs.any(1)).sum())}")
+    if BPR != D:
+        fail(f"n-gram FP8 rows: {BPR} B/row for dim {D}")
+    if not same:
+        fail("n-gram rows differ from the release's bytes")
+    if sbits is None or not (sc > 0 and np.isfinite(sc)) or ngm.get("scale") != sc:
+        fail("n-gram scale missing or inconsistent")
+    if np.isnan(x).any():
+        fail("n-gram NaN codes")
+    if len(idx) != min(1000, NR0):
+        fail(f"expected {min(1000, NR0)} reference rows, found {len(idx)}")
+    print("CHECK", "PASS" if ok else "FAIL")
+    sys.exit(0 if ok else 1)
 idx = np.concatenate([load_file(p)["idx"].numpy() for p in refs])
 rows = np.concatenate([load_file(p)["rows"].float().numpy() for p in refs])
 order = np.argsort(idx)
 idx, rows = idx[order], rows[order]
-BPR, D, NR0 = ngm["bytes_per_row"], ngm["dim"], ngm["part_rows"][0]
-part = np.memmap(os.path.join(a.out, "ngram", "part_00.bin"), dtype=np.uint8, mode="r", shape=(NR0, BPR))
 print(f"== n-gram part 0: {len(idx)} random rows of {NR0} (from {len(refs)} shard refs), {BPR} B/row")
 recs = np.asarray(part[idx])
 scale = recs[:, :2].copy().view("<f2")[:, 0]

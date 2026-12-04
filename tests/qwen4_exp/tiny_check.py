@@ -3,8 +3,9 @@ run through tests/qwen4_moe/tiny_check.py) against an independent reference: tra
 release (Qwen4ExpForCausalLM; for Qwen4-35B-A3B Qwen4MoeForCausalLM where the installed transformers has it (5.26 and
 later), else Qwen4ExpForCausalLM on the same config with its model_type strings set to qwen4_exp: transformers'
 modular_qwen4_moe.py makes the Qwen4Moe classes subclasses of the Qwen4Exp ones without an override), float32, CPU, given
-exactly the weights the engine computes with: the store's 4- or 8-bit expert records dequantised (code x scale + bias), the n-gram rows as stored (int8 code x
-fp16 scale), and every in-memory matrix the engine holds at 8 bits as its codes dequantised (read from the engine's own
+exactly the weights the engine computes with: the store's 4- or 8-bit expert records dequantised (code x scale + bias; FP8
+records: e4m3 x the block's scale, fp32), the n-gram rows as stored (int8 code x fp16 scale; FP8 rows: bf16(e4m3 x the
+table's scale), transformers' FP8Embedding), and every in-memory matrix the engine holds at 8 bits as its codes dequantised (read from the engine's own
 derived resident file); every other weight as released (bf16 widened). Teacher-forced over random tokens with the n-gram
 EOS inside (the hash's EOS rule), 40 tokens (the QSA budget of 16 crossed: the indexer's selection runs) and 300.
 
@@ -27,6 +28,13 @@ EOS inside (the hash's EOS rule), 40 tokens (the QSA budget of 16 crossed: the i
      batched and the token-by-token prompt
   F. the prefix cache's checkpoints (dmserve --check-ckpt) and a state saved and restored into a fresh one (dmeng
      --state-check), bit for bit / the same ids
+  G. a model from the FP8 release (make_tiny.py EXPERT_FORMAT=fp8) only: the engine's dequantised expert weights
+     (fp8b_check --dump: the decode kernel with one-hot inputs) equal numpy's dequantisation of the release's tensors bit for
+     bit; the n-gram rows as the engine reads them (fp8b_check --ngram: fp8_rows_bf16, the code ng_row runs) equal
+     transformers' FP8Embedding on the release's table and scale, bit for bit, every row
+  H. the light copies (store_lite/, fast mode's mix rule) only: approx:mix with every missing pick read in full
+     bit-identical to exact; at the check's 0.05 GB cache the counters add up (full + light + left out = top-k per layer) and the light
+     copies are read and computed (as tests/qwen3_5_moe/tiny_check.py D)
 """
 import glob, json, os, subprocess, sys, tempfile
 
@@ -115,6 +123,38 @@ def deq(codes, s, b, bits):
     C = c.shape[1]
     w = c.reshape(R, C // 64, 64).astype(np.float32) * s.astype(np.float32)[:, :, None] + b.astype(np.float32)[:, :, None]
     return w.reshape(R, C)
+
+
+META = json.load(open(os.path.join(MOD, "store", "meta.json")))
+FP8 = META.get("format") == "fp8_b128"  # a model from the FP8 release (records and n-gram rows as released)
+NGM = json.load(open(os.path.join(MOD, "ngram", "meta.json")))
+NG_FP8 = NGM.get("precision") == "fp8_e4m3_rows"
+SW, SDT = (4, np.float32) if META.get("scale_dtype") == "float32" else (2, np.uint16)
+E4M3 = np.zeros(256, dtype=np.float32)  # E4M3 (e4m3fn) by its definition: sign, 4 exponent bits (bias 7), 3 mantissa bits
+for _b in range(256):
+    _x = (_b & 7) / 8.0 * 2.0 ** -6 if (_b >> 3) & 15 == 0 else (1 + (_b & 7) / 8.0) * 2.0 ** (((_b >> 3) & 15) - 7)
+    E4M3[_b] = np.nan if (_b & 0x7F) == 0x7F else (-_x if _b >> 7 else _x)
+
+
+def deq_fp8(codes, sb):
+    """E4M3 codes [r, c] (uint8) x block scales [r/128, c/128] (bf16 bits as uint16, or float32) -> fp32 (transformers'
+    fine-grained FP8: weight x weight_scale_inv)"""
+    sc = sb if sb.dtype == np.float32 else (sb.astype(np.uint32) << 16).view(np.float32)
+    return E4M3[codes] * np.repeat(np.repeat(sc, 128, 0), 128, 1)
+
+
+def fp8_embedding(rows, scale):
+    """the FP8 n-gram rows [n, dim] (uint8) as transformers' FP8Embedding computes them: rows.to(bf16) * weight_scale (bf16),
+    widened to fp32"""
+    from transformers.integrations.finegrained_fp8 import FP8Embedding
+
+    e = FP8Embedding(rows.shape[0], rows.shape[1])
+    e.weight = torch.nn.Parameter(torch.from_numpy(rows.copy()).view(torch.float8_e4m3fn), requires_grad=False)
+    e.weight_scale = torch.nn.Parameter(torch.tensor([scale], dtype=torch.bfloat16), requires_grad=False)
+    with torch.no_grad():
+        out = e(torch.arange(rows.shape[0]))
+    assert out.dtype == torch.bfloat16, out.dtype
+    return out.float().numpy()
 
 
 hdr, tab = dmres(resf)
@@ -224,6 +264,11 @@ def reference(q8):
             mats = {}
             for kind in ("gate_proj", "up_proj", "down_proj"):
                 r, c = meta["shapes"][kind]
+                if FP8:  # e4m3 x the block's scale (fp32)
+                    o, so = meta["offsets"][kind], meta["scale_offsets"][kind]
+                    mats[kind] = np.stack([deq_fp8(recs[e, o: o + r * c].reshape(r, c), recs[e, so: so + (r // 128) * (c // 128) * SW].view(SDT).reshape(r // 128, c // 128))
+                                           for e in range(NE)])
+                    continue
                 o, so, bo = meta["offsets"][kind], meta["scale_offsets"][kind], meta["bias_offsets"][kind]
                 cb = r * c * BITS // 8
                 mats[kind] = np.stack([deq(recs[e, o: o + cb].reshape(r, cb // r), recs[e, so: so + r * c // 32].view(np.float16).reshape(r, c // 64),
@@ -232,7 +277,10 @@ def reference(q8):
             sd[f"model.layers.{L}.mlp.experts.down_proj"].copy_(torch.from_numpy(mats["down_proj"]))
         ngm = json.load(open(os.path.join(MOD, "ngram", "meta.json")))  # the n-gram rows as stored
         rows = np.concatenate([np.fromfile(os.path.join(MOD, f), dtype=np.uint8).reshape(-1, ngm["bytes_per_row"]) for f in ngm["files"]])
-        table = rows[:, 2:].view(np.int8).astype(np.float32) * rows[:, :2].copy().view(np.float16).astype(np.float32)
+        if NG_FP8:  # bf16(e4m3 x the table's bf16 scale): transformers' FP8Embedding in the release's dtype
+            table = fp8_embedding(rows, ngm["scale"])
+        else:
+            table = rows[:, 2:].view(np.int8).astype(np.float32) * rows[:, :2].copy().view(np.float16).astype(np.float32)
         key = [k for k in sd if k.endswith("ngram_embedding.weight")][0]
         sd[key].copy_(torch.from_numpy(table))
         n8 = 0
@@ -527,6 +575,93 @@ for pc in ("1", "64"):
         f"state saved, restored into a fresh state (the pooled index keys rebuilt from the raw keys), the same {24} ids ({sc})")
     if not ok:
         fails.append("F state-check " + pc)
+
+if FP8:
+    say("== G. FP8 records and n-gram rows: the engine's dequantisation vs the release's tensors (bit for bit)")
+    from safetensors import safe_open
+
+    RF8 = os.path.join(TINY, "release_fp8")
+    chk = os.path.join(os.path.dirname(BIN), "fp8b_check")
+    rel = {}
+    for f in sorted(glob.glob(os.path.join(RF8, "*.safetensors"))):
+        h = safe_open(f, framework="pt")
+        rel.update({k: h for k in h.keys()})
+    nbad, ntot = 0, 0
+    for L, e in ((0, 0), (0, 7), (NL // 2, NE // 2), (NL - 1, NE - 1)):
+        for kind in ("gate_proj", "up_proj", "down_proj"):
+            key = f"model.language_model.layers.{L}.mlp.experts.{e}.{kind}"
+            codes = rel[key + ".weight"].get_tensor(key + ".weight").view(torch.uint8).numpy()
+            st = rel[key + ".weight_scale_inv"].get_tensor(key + ".weight_scale_inv")
+            sb = st.float().numpy() if st.dtype == torch.float32 else st.view(torch.int16).numpy().view(np.uint16)
+            r, c = META["shapes"][kind]
+            out = os.path.join(TMP, "deq.f32")
+            rr = subprocess.run([chk, "--dump", os.path.join(MOD, "store", f"layer_{L:02d}.bin"), str(META["record_bytes"]), str(e),
+                                 str(META["offsets"][kind]), str(META["scale_offsets"][kind]), str(r), str(c), out,
+                                 "f32" if META["scale_dtype"] == "float32" else "bf16"], capture_output=True, text=True)
+            if rr.returncode:
+                say("FAIL  G fp8b_check --dump: " + (rr.stdout + rr.stderr)[-300:])
+                fails.append("G dump")
+                break
+            got, want = np.fromfile(out, dtype=np.float32).reshape(r, c), deq_fp8(codes, sb)
+            nbad += int(((got.view(np.uint32) != want.view(np.uint32)) & ~((got == 0) & (want == 0))).sum())
+            ntot += got.size
+    ok = nbad == 0 and ntot > 0
+    res["G fp8 dequantised expert weights"] = {"differ": nbad, "elements": ntot, "pass": ok}
+    say(f"{'PASS' if ok else 'FAIL'}  G fp8 expert weights, 12 matrices of 4 records, the engine's decode kernel vs numpy on the release's tensors: {nbad} of {ntot} differ")
+    if not ok:
+        fails.append("G fp8 expert weights")
+    if NG_FP8:  # every stored row, as the engine reads it, against FP8Embedding on the release's own table and scale
+        sk = [k for k in rel if k.endswith("ngram_embedding.weight_scale")]
+        shards = sorted((k for k in rel if ".ngram_embedding.shard_" in k), key=lambda k: int(k.rsplit("shard_", 1)[1].split(".")[0]))
+        table = torch.cat([rel[k].get_tensor(k) for k in shards]).view(torch.uint8).numpy()
+        scale_t = rel[sk[0]].get_tensor(sk[0])
+        want = fp8_embedding(table, float(scale_t.float().item()))
+        got = []
+        for f in NGM["files"]:
+            out = os.path.join(TMP, "ng.f32")
+            rr = subprocess.run([chk, "--ngram", os.path.join(MOD, f), str(NGM["dim"]), repr(NGM["scale"]), out], capture_output=True, text=True)
+            if rr.returncode:
+                say("FAIL  G fp8b_check --ngram: " + (rr.stdout + rr.stderr)[-300:])
+                fails.append("G ngram dump")
+                break
+            got.append(np.fromfile(out, dtype=np.float32).reshape(-1, NGM["dim"]))
+        got = np.concatenate(got) if got else np.zeros((0, NGM["dim"]), np.float32)
+        same_scale = int(scale_t.view(torch.int16).item()) & 0xFFFF == NGM["scale_bf16_bits"]
+        nb = int((got.view(np.uint32) != want.view(np.uint32)).sum()) if got.shape == want.shape else -1
+        ok = nb == 0 and same_scale and got.size > 0
+        res["G fp8 n-gram rows"] = {"differ": nb, "rows": int(got.shape[0]), "scale_bits_equal": same_scale, "pass": ok}
+        say(f"{'PASS' if ok else 'FAIL'}  G fp8 n-gram rows, all {got.shape[0]} as the engine reads them vs FP8Embedding on the release's table: "
+            f"{nb} of {got.size} values differ; scale bits equal {same_scale}")
+        if not ok:
+            fails.append("G fp8 n-gram rows")
+
+if os.path.exists(os.path.join(MOD, "store_lite", "meta.json")):
+    say("== H. fast mode's mix rule (light copies: store_lite/, python/convert/qwen3_5_moe/lite.py)")
+    ex300, _ = dmeng(ids300, name="mix_exact")
+    g, _ = dmeng(ids300, "--mode", f"approx:mix:k8={K}", name="mix_allfull")
+    ok = bool((g.view(np.uint32) == ex300.view(np.uint32)).all())
+    res["H1 mix, every pick in full == exact"] = {"pass": ok}
+    say(f"{'PASS' if ok else 'FAIL'}  H1 approx:mix:k8={K} (every missing pick read in full): logits bit-identical to exact over 300 positions")
+    if not ok:
+        fails.append("H1")
+    rref = os.path.join(TMP, "exact.nll")
+    subprocess.run([BIN, "--model", MOD, "--profile", "none", "--teacher", os.path.join(TMP, "mix_exact.ids"), "--threads", "4", "--readers", "2",
+                    "--mem", "plain", "--res-mem", "plain", "--cache-gb", "0.05", "--nll-out", rref], capture_output=True, text=True, check=True)
+    for name, flags in (("mix", ["--mode", "approx:mix"]), ("mix w=0.05 w8=0.15 k8=2", ["--mode", "approx:mix:w=0.05:w8=0.15:k8=2"]),
+                        ("mix + router names", ["--mode", "approx:mix", "--routers", router[0], "--m", str(K)])):
+        g, gj = dmeng(ids300, *flags, "--ref-nll", rref, name="mix_" + name.replace(" ", "_").replace("=", ""))
+        mx = gj["approx"].get("mix", {})
+        tot = mx.get("picks_full_per_token", 0) + mx.get("picks_lite_per_token", 0) + mx.get("picks_left_out_per_token", 0)
+        ok = bool(mx) and abs(tot - K * NL) < 1e-3 * K * NL and mx["picks_lite_per_token"] > 0 and mx["mb_lite_per_token"] > 0 and mx["on"]
+        if name == "mix + router names":
+            ok = ok and mx["lite_names_issued_per_token"] > 0
+        res[f"H2 {name}"] = {"pass": ok, "top1_agree": gj.get("top1_agree"), "nll_delta": gj.get("nll_delta"), "mix": mx}
+        say(f"{'PASS' if ok else 'FAIL'}  H2 {name:24s} per token: picks full {mx.get('picks_full_per_token', 0):.2f} light {mx.get('picks_lite_per_token', 0):.2f} "
+            f"left out {mx.get('picks_left_out_per_token', 0):.2f} (sum {tot:.2f} = {K} x {NL}); MB light {mx.get('mb_lite_per_token', 0):.3f}; "
+            f"light names {mx.get('lite_names_issued_per_token', 0):.2f}; top-1 agreement with exact {gj.get('top1_agree', float('nan')):.3f}, "
+            f"NLL delta {gj.get('nll_delta', float('nan')):+.4f}")
+        if not ok:
+            fails.append("H2 " + name)
 
 say("TINY CHECK FAILED: " + ", ".join(fails) if fails else "TINY CHECK PASSED")
 open(os.path.join(OUT, "tiny_check.txt"), "w").write("\n".join(lines) + "\n")
