@@ -63,6 +63,8 @@ bool Manifest::load(const std::string& model_dir, std::string& err) {
   emb_dtype = md["embedding"]["dtype"].s();
   const Json& ex = raw["experts"];
   layer_file = ex["layer_file"].s();
+  lite_format = ex["lite"]["format"].str_or("");
+  lite_layer_file = ex["lite"]["layer_file"].str_or("");
   experts = ex["experts_per_layer"].i();
   top_k = ex["top_k"].i();
   page = ex["page"].i();
@@ -81,6 +83,7 @@ bool Manifest::load(const std::string& model_dir, std::string& err) {
     f.kind = j["kind"].s();
     f.bits = (int)j["bits"].i();
     f.group = (int)j["group"].i();
+    f.scale_dtype = j["scale_dtype"].str_or("");
     f.record_bytes = j["record_bytes"].i();
     f.record_bytes_used = j["record_bytes_used"].i(f.record_bytes);
     f.align = j["align"].i();
@@ -317,10 +320,13 @@ bool Manifest::engine_cfg(Cfg& out, std::string& err) const {
       if (err.empty()) err = "manifest model / experts disagree with config.json";
       return false;
     }
-    // one record format for every layer: affine, 4- or 8-bit codes, groups of 64 (ExpertFormat: Fmt::AFF4 / AFF8)
+    // one record format for every layer: affine, 4- or 8-bit codes, groups of 64 (ExpertFormat: Fmt::AFF4 / AFF8), or
+    // the FP8 release's E4M3 codes with a bf16 scale per 128 x 128 block (fp8_block, Fmt::FP8B)
     const RecordFormat* f = format(layer_format.at(0));
-    if (!f || f->kind != "affine" || (f->bits != 4 && f->bits != 8) || f->group != 64) {
-      err = "qwen3_5_moe expects one affine record format of 4 or 8 bits, groups of 64" +
+    const bool fp8 = f && f->kind == "fp8_block" && f->bits == 8 && f->group == 128 &&
+                     (f->scale_dtype.empty() || f->scale_dtype == "bfloat16" || f->scale_dtype == "float32");
+    if (!f || (!fp8 && (f->kind != "affine" || (f->bits != 4 && f->bits != 8) || f->group != 64))) {
+      err = "qwen3_5_moe expects one affine record format of 4 or 8 bits, groups of 64, or fp8_block 8-bit, blocks of 128 (bfloat16 or float32 scales)" +
             (f ? " (" + f->id + ": " + f->kind + " " + I(f->bits) + "-bit, group " + I(f->group) + ")" : std::string());
       return false;
     }
@@ -370,7 +376,30 @@ bool Manifest::engine_cfg(Cfg& out, std::string& err) const {
       out.push_back({std::string("soff_") + kinds[i], I(L->scales)});
       out.push_back({std::string("boff_") + kinds[i], I(L->biases)});
     }
-    if (f->bits == 8) out.push_back({"rec_bits", "8"});  // absent: 4 (so a 4-bit folder's cfg lines are as before)
+    if (!lite_format.empty()) {  // light copies (fast mode's mix rule): affine 4-bit group 64 records in their own files
+      const RecordFormat* lf = format(lite_format);
+      if (!lf || lf->kind != "affine" || lf->bits != 4 || lf->group != 64 || lite_layer_file.empty()) {
+        err = "experts.lite: an affine 4-bit group-64 format and a layer_file expected (" + lite_format + ")";
+        return false;
+      }
+      std::string lp = lite_layer_file;
+      const size_t q = lp.find("{L:02d}");
+      if (q != std::string::npos) lp.replace(q, 7, "%02d");
+      out.push_back({"lite_rec_bytes", I(lf->record_bytes)});
+      out.push_back({"lite_layer_file", lp});
+      for (int i = 0; i < 3; i++) {
+        const MatrixLayout* L = lf->matrix(mats[i]);
+        if (!L) {
+          err = std::string("experts.lite: record format has no matrix ") + mats[i];
+          return false;
+        }
+        out.push_back({std::string("lite_off_") + kinds[i], I(L->codes)});
+        out.push_back({std::string("lite_soff_") + kinds[i], I(L->scales)});
+        out.push_back({std::string("lite_boff_") + kinds[i], I(L->biases)});
+      }
+    }
+    if (fp8) out.push_back({"rec_kind", f->scale_dtype == "float32" ? "fp8_b128_f32" : "fp8_b128"});  // absent: affine (so an affine folder's cfg lines are as before)
+    else if (f->bits == 8) out.push_back({"rec_bits", "8"});  // absent: 4 (so a 4-bit folder's cfg lines are as before)
     return err.empty();
   }
   if (family == "inkling2_loop") {
@@ -595,7 +624,10 @@ const std::vector<std::pair<std::string, char>>& cfg_keys(const std::string& fam
       {"rope_theta", 'd'}, {"layer_types", 's'}, {"rec_bytes", 'i'}, {"off_gate_proj", 'i'}, {"soff_gate_proj", 'i'},
       {"boff_gate_proj", 'i'}, {"off_up_proj", 'i'}, {"soff_up_proj", 'i'}, {"boff_up_proj", 'i'},
       {"off_down_proj", 'i'}, {"soff_down_proj", 'i'}, {"boff_down_proj", 'i'}, {"emb_off", 'i'}, {"emb_file", 's'},
-      {"store_layer_file", 's'}, {"rec_bits", 'I'}};
+      {"store_layer_file", 's'}, {"rec_bits", 'I'}, {"rec_kind", 'S'}, {"lite_rec_bytes", 'I'}, {"lite_layer_file", 'S'},
+      {"lite_off_gate_proj", 'I'}, {"lite_soff_gate_proj", 'I'}, {"lite_boff_gate_proj", 'I'}, {"lite_off_up_proj", 'I'},
+      {"lite_soff_up_proj", 'I'}, {"lite_boff_up_proj", 'I'}, {"lite_off_down_proj", 'I'}, {"lite_soff_down_proj", 'I'},
+      {"lite_boff_down_proj", 'I'}};
   static const std::vector<std::pair<std::string, char>> ink = {
       {"hidden", 'i'}, {"layers", 'i'}, {"experts", 'i'}, {"topk", 'i'}, {"inter", 'i'}, {"heads", 'i'},
       {"kv_heads", 'i'}, {"head_dim", 'i'}, {"d_rel", 'i'}, {"rel_extent", 'i'}, {"window", 'i'}, {"gate_rank", 'i'},
@@ -633,6 +665,8 @@ bool manifest_validate(const Manifest& m, std::vector<std::string>& problems) {
       int64_t n = L.rows * L.cols;
       int64_t code_bytes = f.kind == "nvfp4" || (f.kind == "affine" && f.bits == 4) ? n / 2 : n;
       int64_t scale_bytes = (n / f.group) * (f.kind == "affine" ? 2 : 1);
+      if (f.kind == "fp8_block")  // one bf16 (or fp32) scale per block
+        scale_bytes = f.group > 0 ? (L.rows / f.group) * (L.cols / f.group) * (f.scale_dtype == "float32" ? 4 : 2) : 0;
       if (L.codes < 0 || L.codes + code_bytes > f.record_bytes_used) problems.push_back(f.id + "." + L.name + ": codes outside the record");
       if (L.scales < 0 || L.scales + scale_bytes > f.record_bytes_used) problems.push_back(f.id + "." + L.name + ": scales outside the record");
       if (L.biases >= 0 && L.biases + scale_bytes > f.record_bytes_used) problems.push_back(f.id + "." + L.name + ": biases outside the record");
@@ -658,6 +692,20 @@ bool manifest_validate(const Manifest& m, std::vector<std::string>& problems) {
     const RecordFormat* f = L < (int)m.layer_format.size() ? m.format(m.layer_format[L]) : nullptr;
     if (!p) problems.push_back(std::string(b) + " is not a part");
     else if (f && p->bytes >= 0 && p->bytes != f->record_bytes * m.experts) problems.push_back(std::string(b) + ": bytes != experts x record_bytes");
+  }
+  if (!m.lite_format.empty()) {  // the light copies' files (experts.lite)
+    const RecordFormat* f = m.format(m.lite_format);
+    if (!f) problems.push_back("experts.lite names unknown format " + m.lite_format);
+    std::string lp = m.lite_layer_file;
+    const size_t q = lp.find("{L:02d}");
+    if (q != std::string::npos) lp.replace(q, 7, "%02d");
+    for (int L = 0; L < m.physical_layers && f; L++) {
+      char b[512];
+      snprintf(b, sizeof b, lp.c_str(), L);
+      const Part* p = m.part(b);
+      if (!p) problems.push_back(std::string(b) + " (experts.lite) is not a part");
+      else if (p->bytes >= 0 && p->bytes != f->record_bytes * m.experts) problems.push_back(std::string(b) + ": bytes != experts x record_bytes");
+    }
   }
   return problems.empty();
 }

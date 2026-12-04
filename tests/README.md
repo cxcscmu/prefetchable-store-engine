@@ -29,7 +29,11 @@ the engine itself (its JSON's `"capabilities"`) and the manifest, never from the
 check matrix; a check a family cannot run is "not supported for this family", and the engine's refusal is checked.
 A variant is a family's tiny model built with other converter settings and run on the checks the setting can change:
 `qwen3_5_moe_aff8` is the tiny 35B with 8-bit affine expert records (`EXPERT_BITS=8` in `python/convert/qwen3_5_moe/convert.py`,
-format `aff8_g64`), on reference, invariance, prefill, checkpoint, server, drafting, caps, background and counters.
+format `aff8_g64`), on reference, invariance, prefill, checkpoint, server, drafting, caps, background and counters;
+`qwen3_5_moe_fp8` is the tiny 35B released in Qwen's FP8 form (`FP8=1` in `make_tiny.py`: per-expert E4M3 tensors and
+bf16 block scales, quantised per 128 x 128 block with scale = amax / 448) and converted to `fp8_b128` records, on the same
+checks and config; its reference check adds the engine's dequantised expert weights against numpy's dequantisation of the
+release's tensors, bit for bit, and the light copies' mix rule (`approx:mix`, check D). `tiny_all.sh` also runs `fp8b_check` (the FP8 block kernels against their definition).
 `TORCH_PY` is a python with torch, transformers, safetensors, numpy and tokenizers (the 35B's and Qwen3.8-Flash-Next's
 generators and references), `MLX_PY` one with mlx and mlx-lm with the Inkling 2 model (mlx-lm PR 2086).
 
@@ -64,7 +68,8 @@ setting explicit), to prove a change moves no bit (two builds, or before and aft
 
 | check | what it compares | needs |
 |---|---|---|
-| `qwen3_5_moe/tiny_check.py` | dmeng on the tiny random Qwen3.6-35B-A3B against transformers' Qwen3_5MoeForCausalLM (float32, the engine's 8-bit codes, the store's 4- or 8-bit experts): the fp32 reference path within 1e-4 of max \|logit\| where it exists; the speed path's agreement, I16 within 5% of max \|logit\| with 95% of the argmax equal | `TINY` (make_tiny.py's OUT), numpy, torch, transformers |
+| `qwen3_5_moe/tiny_check.py` | dmeng on the tiny random Qwen3.6-35B-A3B against transformers' Qwen3_5MoeForCausalLM (float32, the engine's 8-bit codes, the store's 4-bit, 8-bit or FP8 experts): the fp32 reference path within 1e-4 of max \|logit\| where it exists; the speed path's agreement, I16 within 5% of max \|logit\| with 95% of the argmax equal; FP8 records: the engine's dequantised weights (`fp8b_check --dump`) equal to numpy's dequantisation of the release, bit for bit; light copies (`store_lite/`): `approx:mix` with every pick read in full bit-identical to exact, its counters (full + light + left out = K per step) and its teacher-forced agreement and loss against exact (information) | `TINY` (make_tiny.py's OUT), numpy, torch, transformers |
+| `kernels/fp8b_check.cpp` (built as `fp8b_check`; `tiny_all.sh` runs it) | the FP8 block kernels on random matrices (every E4M3 code but NaN, bf16 and fp32 scales): the dequantised weights through `mv_fp8b` / `mv()` equal e4m3 x scale (fp32) bit for bit, `mv_fp8b_multi` / `mv_multi` equal `mv_fp8b` bit for bit, `mv_fp8b` against the scalar `kref_fp8b` | nothing |
 | `qwen4_exp/tiny_check.py` | dmeng on the tiny random Qwen3.8-Flash-Next against transformers' Qwen4ExpForCausalLM (float32, the engine's 8-bit codes, the store's experts and n-gram rows): the reference path within 1e-4 of max \|logit\|; `exact` mode bit-identical across budgets, threads, routers (lag 4, from the npz), run-ahead and oracle replays; `fast` mode; batched prefill == single steps (CPU and GPU share); the prefix cache's checkpoints and a restored state (its verify pass and drafting: family_check.py's drafting check) | `TINY` (make_tiny.py's OUT), numpy, torch, transformers |
 | `qwen4_exp/server_check.py` | the OpenAI-compatible server on the tiny Qwen3.8-Flash-Next: /v1/models, a completion with tools, the same streamed, a follow-up from the prefix cache | `TINY`, tokenizers, jinja2 |
 | `qwen4_exp/chat_check.py FOLDER` | Qwen3.8-Flash-Next's chat format (python/serve/qwen4_exp) against transformers' apply_chat_template on the release's text files: token ids of conversations with tools, tool results and every reasoning effort; parsing a generated turn | the release's tokenizer and template files, transformers |

@@ -31,7 +31,12 @@ struct QCfg {
   std::string types;  // 'L' Gated DeltaNet, 'F' full attention
   size_t rec;
   int rec_bits;                     // the expert records' affine codes: 4 (two per byte) or 8 (one per byte); groups of 64
+  std::string rec_kind;             // "affine" (cfg key rec_kind absent), or "fp8_b128" / "fp8_b128_f32": E4M3 codes, a bf16 /
+                                    // fp32 scale per 128 x 128 block
   size_t off[3], soff[3], boff[3];  // gate, up, down inside a record
+  size_t lite_rec = 0, lite_off[3] = {0}, lite_soff[3] = {0}, lite_boff[3] = {0};  // light copies, affine 4-bit (0: none)
+  std::string lite_file;
+  static constexpr const char* kinds_[3] = {"gate_proj", "up_proj", "down_proj"};
   long emb_off;
   std::string emb_file, layer_file;
   int conv_dim() const { return 2 * NKH * DK + NVH * DV; }
@@ -58,6 +63,16 @@ struct QCfg {
     types = R.gets("layer_types");
     rec = R.geti("rec_bytes");
     rec_bits = R.has_cfg("rec_bits") ? (int)R.geti("rec_bits") : 4;  // absent: 4-bit records (every file before 8-bit ones)
+    rec_kind = R.has_cfg("rec_kind") ? R.gets("rec_kind") : "affine";  // absent: affine (every file before FP8 records)
+    lite_rec = R.has_cfg("lite_rec_bytes") ? R.geti("lite_rec_bytes") : 0;  // light copies (fast mode's mix rule): optional
+    if (lite_rec) {
+      lite_file = R.gets("lite_layer_file");
+      for (int i = 0; i < 3; i++) {
+        lite_off[i] = R.geti(std::string("lite_off_") + kinds_[i]);
+        lite_soff[i] = R.geti(std::string("lite_soff_") + kinds_[i]);
+        lite_boff[i] = R.geti(std::string("lite_boff_") + kinds_[i]);
+      }
+    }
     const char* kinds[3] = {"gate_proj", "up_proj", "down_proj"};
     for (int i = 0; i < 3; i++) {
       off[i] = R.geti(std::string("off_") + kinds[i]);

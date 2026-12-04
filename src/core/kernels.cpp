@@ -660,6 +660,38 @@ void mv_mxfp8(const uint8_t* codes, const uint8_t* sc, int K, int r0, int r1, co
   }
 }
 
+// ------------------------------------------------------------------------------------------------ FP8B
+// Qwen's FP8 blocks: E4M3 codes (dotfp8_group: fp16 x 2^-8 against the fp16 plane), one bf16 / fp32 scale per 128 x 128 block.
+// With a one-hot input the result is fl(e4m3 x scale) exactly (the block dot is the code x 2^-8, one fused rounding with
+// the scale, the x 256 exact): the dequantised weight as torch's fp32 `weight.float() * scale.float()` gives it.
+static inline float bf16f(uint16_t b) {
+  const uint32_t u = (uint32_t)b << 16;
+  float f;
+  std::memcpy(&f, &u, 4);
+  return f;
+}
+template <bool F32>
+static void fp8b_rows(const uint8_t* codes, const void* sc, int K, int r0, int r1, const XQ& x, float* y) {
+  const int NB = K / 128;
+  for (int r = r0; r < r1; r++) {
+    const int8_t* c = (const int8_t*)codes + (size_t)r * K;
+    const size_t s0 = (size_t)(r >> 7) * NB;
+    float32x4_t acc = vdupq_n_f32(0);
+    for (int b = 0; b < NB; b++) {
+      const int8_t* cb = c + 128 * b;
+      const _Float16* xb = x.fn + 128 * b;
+      const float32x4_t d = vaddq_f32(vaddq_f32(dotfp8_group(cb, xb), dotfp8_group(cb + 32, xb + 32)),
+                                      vaddq_f32(dotfp8_group(cb + 64, xb + 64), dotfp8_group(cb + 96, xb + 96)));
+      acc = vfmaq_n_f32(acc, d, F32 ? ((const float*)sc)[s0 + b] : bf16f(((const uint16_t*)sc)[s0 + b]));
+    }
+    y[r - r0] = vaddvq_f32(acc) * 256.f;
+  }
+}
+void mv_fp8b(const uint8_t* codes, const void* sc, bool f32, int K, int r0, int r1, const XQ& x, float* y) {
+  if (f32) fp8b_rows<true>(codes, sc, K, r0, r1, x, y);
+  else fp8b_rows<false>(codes, sc, K, r0, r1, x, y);
+}
+
 // ------------------------------------------------------------------------------------------------ F32
 void mv_f32(const float* W, int K, int r0, int r1, const float* x, float* y) {
   for (int r = r0; r < r1; r++) {

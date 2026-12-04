@@ -1,5 +1,5 @@
 """One-time conversion of Qwen/Qwen3.6-35B-A3B (model_type qwen3_5_moe: fused experts) into the store layout, int4 experts
-(int8 with EXPERT_BITS=8).
+(int8 with EXPERT_BITS=8), or of Qwen/Qwen3.6-35B-A3B-FP8 with its FP8 expert bytes as released (fp8_b128, below).
 
   REPO=Qwen/Qwen3.6-35B-A3B OUT=/scratch/... STATE_DIR=<data>/q36/pack_state \
       FINAL_DIR=<data>/q36/store-int4 python convert.py
@@ -16,6 +16,17 @@ finished files are copied to FINAL_DIR (shared disk) instead. Writes, in OUT (no
                        EXPERT_BITS=8: the same record with one code per byte (element i at byte i, rows*cols bytes),
                        scale = (max - min) / 255 (mlx.core.gather_qmm(bits=8, group_size=64)); the manifest's format is
                        then affine 8-bit (aff8_g64) and the engine reads it with its 8-bit kernels.
+                       The FP8 release (config.json quantization_config.quant_method "fp8", e.g. Qwen/Qwen3.6-35B-A3B-FP8:
+                       per-expert tensors experts.E.{gate,up,down}_proj.weight F8_E4M3 [rows, cols] and .weight_scale_inv
+                       [rows/128, cols/128], bf16 in Qwen3.6-35B-A3B-FP8 (fp32 in other FP8 releases: the dtype is read from
+                       the files and must be one for the whole store), w = e4m3 x weight_scale_inv per 128 x 128 block, as
+                       transformers' fine-grained FP8 dequantises it): the record holds those bytes as released, per matrix
+                       the E4M3 codes (rows*cols bytes, row-major) then the block scales (row-major, 4 bytes reserved per
+                       block whatever the dtype), each field 64-byte aligned (format fp8_b128; the manifest's kind
+                       fp8_block, bits 8, group 128, scale_dtype). Nothing is re-quantised; EXPERT_BITS is ignored. The release's other FP8 matrices
+                       (attention, shared expert) are dequantised to bf16 (w = e4m3 x scale in fp32, rounded to bf16) for
+                       resident.safetensors, from which the engine derives its 8-bit in-memory weights as for the bf16
+                       release; their scale tensors are dropped.
                        The release stores experts fused (transformers Qwen3_5MoeExperts: gate_up_proj [E, 2I, H],
                        `gate, up = linear(x, gate_up_proj[e]).chunk(2, dim=-1)` so rows 0:I are gate and I:2I up;
                        down_proj [E, H, I] applied as linear(h, down_proj[e]), i.e. [out=H, in=I]), and for some layers
@@ -45,7 +56,8 @@ from safetensors.torch import load_file, save_file
 
 REPO = os.environ.get("REPO", "Qwen/Qwen3.6-35B-A3B")
 LOCAL = os.path.isdir(REPO)
-REVISION = None if LOCAL else os.environ.get("REVISION", "345d467b117d1fd5eda9b879a5988de9ae5f47a7")  # main on 2026-11-16
+# the bf16 release pinned (main on 2026-11-16); another hub repo (the FP8 release) at REVISION, default main
+REVISION = None if LOCAL else os.environ.get("REVISION", "345d467b117d1fd5eda9b879a5988de9ae5f47a7" if REPO == "Qwen/Qwen3.6-35B-A3B" else "main")
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.environ.get("OUT", HERE)
 WORK, STORE = os.path.join(OUT, "_download"), os.path.join(OUT, "store")
@@ -62,6 +74,7 @@ CHECK_E = int(os.environ.get("CHECK_EXPERT", "7"))
 PAGE, G = 16384, 64
 BITS = int(os.environ.get("EXPERT_BITS", "4"))
 assert BITS in (4, 8), f"EXPERT_BITS {BITS}: 4 or 8"
+FB = 128  # the FP8 release's block (weight_block_size [128, 128])
 torch.set_num_threads(int(os.environ.get("THREADS", len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else 8)))
 t0 = time.time()
 
@@ -108,10 +121,22 @@ assert full_cfg.get("model_type") == "qwen3_5_moe", full_cfg.get("model_type")
 H, I, NL, NE = cfg["hidden_size"], cfg["moe_intermediate_size"], cfg["num_hidden_layers"], cfg["num_experts"]
 TOPK = cfg["num_experts_per_tok"]
 assert H % G == 0 and I % G == 0, (H, I)
+QC = full_cfg.get("quantization_config") or {}
+FP8 = QC.get("quant_method") == "fp8"
+if FP8:
+    assert QC.get("fmt", "e4m3") == "e4m3" and QC.get("weight_block_size", [FB, FB]) == [FB, FB], QC
+    assert H % FB == 0 and I % FB == 0, (H, I)
 MAT = I * H
 SHAPES = {"gate_proj": (I, H), "up_proj": (I, H), "down_proj": (H, I)}  # [rows = out, cols = in]; groups along cols
 OFF, SOFF, BOFF, pos = {}, {}, {}, 0
 for kind, (r, c) in SHAPES.items():
+    if FP8:  # codes, then the bf16 block scales, each 64-byte aligned; no biases
+        OFF[kind] = pos
+        pos += r * c
+        SOFF[kind] = pos
+        pos += (r // FB) * (c // FB) * 4  # (room for fp32 scales; bf16 ones use half)
+        pos = -(-pos // 64) * 64
+        continue
     OFF[kind] = pos
     pos += r * c * BITS // 8
     SOFF[kind] = pos
@@ -129,17 +154,27 @@ meta = {"repo": REPO, "revision": REVISION, "model_type": full_cfg.get("model_ty
         "source_layout": {"gate_proj": "experts.gate_up_proj[e, 0:I, :]", "up_proj": "experts.gate_up_proj[e, I:2I, :]",
                           "down_proj": "experts.down_proj[e] ([H, I])"},
         "layer_file": "store/layer_{L:02d}.bin", "resident_params": None, "expert_params": NL * NE * 3 * MAT}
+if FP8:
+    meta.update({"format": "fp8_b128", "dtype": "float8_e4m3fn", "bits": 8, "group": FB, "block": [FB, FB], "scale_dtype": None,
+                 "bias_offsets": None, "dequant": "w = e4m3 x scale[row // 128, col // 128] (fp32)",
+                 "source_layout": {k: f"model.language_model.layers.L.mlp.experts.E.{k}.weight (F8_E4M3) and .weight_scale_inv (BF16)"
+                                   for k in SHAPES}})
 
 index = json.load(open(os.path.join(OUT, "model.safetensors.index.json")))["weight_map"]
 shards = sorted(set(index.values()))
 EXP = re.compile(r"model\.language_model\.layers\.(\d+)\.mlp\.experts\.(gate_up_proj|down_proj)")
 want_exp = {f"model.language_model.layers.{L}.mlp.experts.{n}" for L in range(NL) for n in ("gate_up_proj", "down_proj")}
+if FP8:  # per-expert tensors: codes and block scales
+    EXP = re.compile(r"model\.language_model\.layers\.(\d+)\.mlp\.experts\.(\d+)\.(gate_proj|up_proj|down_proj)\.(weight|weight_scale_inv)")
+    want_exp = {f"model.language_model.layers.{L}.mlp.experts.{e}.{k}.{t}" for L in range(NL) for e in range(NE)
+                for k in SHAPES for t in ("weight", "weight_scale_inv")}
+PER_LAYER = 6 * NE if FP8 else 3 * NE  # tensors written per layer (FP8: codes and scales of 3 matrices per expert)
 assert want_exp <= set(index), sorted(want_exp - set(index))[:4]
 json.dump(meta, open(os.path.join(STORE, "meta.json"), "w"), indent=1)
 
 state_path = os.path.join(STATE_DIR, "_convert_state.json")
 state = json.load(open(state_path)) if os.path.exists(state_path) else {}
-for k, v in {"done": [], "mats": {}, "copied": [], "shard_layers": {}, "res_parts": [], "res_keys": {}, "skipped": {},
+for k, v in {"done": [], "mats": {}, "copied": [], "shard_layers": {}, "res_parts": [], "res_keys": {}, "skipped": {}, "scale_keys": {}, "scale_dtype": None,
              "sha": {}, "check_ok": False, "marker": None}.items():
     state.setdefault(k, v)
 
@@ -168,6 +203,9 @@ if local_marker is None or local_marker != state["marker"]:
     open(marker_path, "w").write(local_marker)
     state["marker"] = local_marker
 save_state()
+if FP8 and state["scale_dtype"]:  # (a resumed conversion: the scales' dtype is known)
+    meta["scale_dtype"] = state["scale_dtype"]
+    json.dump(meta, open(os.path.join(STORE, "meta.json"), "w"), indent=1)
 
 fds = []
 for L in range(NL):
@@ -210,6 +248,36 @@ def q8(w):
 
 
 QUANT = q4 if BITS == 4 else q8
+
+
+def write_fp8(L, e, kind, what, t):
+    """One released FP8 tensor into expert e's record, byte for byte: the E4M3 codes (what = weight) or the bf16 block
+    scales (weight_scale_inv). Layer 0's CHECK_E tensors are kept for check.py."""
+    r, c = SHAPES[kind]
+    if what == "weight":
+        assert tuple(t.shape) == (r, c) and t.dtype == torch.float8_e4m3fn, (L, e, kind, tuple(t.shape), t.dtype)
+        raw, off = t.contiguous().view(torch.uint8).numpy().tobytes(), OFF[kind]
+    else:
+        assert tuple(t.shape) == (r // FB, c // FB) and t.dtype in (torch.bfloat16, torch.float32), (L, e, kind, tuple(t.shape), t.dtype)
+        sd = "bfloat16" if t.dtype == torch.bfloat16 else "float32"
+        if state["scale_dtype"] is None:  # the first scale tensor fixes the store's scale dtype
+            state["scale_dtype"] = meta["scale_dtype"] = sd
+            json.dump(meta, open(os.path.join(STORE, "meta.json"), "w"), indent=1)
+        assert sd == state["scale_dtype"], f"{L}.{e}.{kind}: {sd} block scales in a store of {state['scale_dtype']} ones"
+        raw = t.contiguous().view(torch.int16 if sd == "bfloat16" else torch.int32).numpy().tobytes()
+        off = SOFF[kind]
+    if L == 0 and e == CHECK_E:
+        save_file({what: t.contiguous()}, os.path.join(REF_DIR, f"l0_e{CHECK_E}_{kind}.{what}.safetensors"))
+    os.pwrite(fds[L], raw, e * REC + off)
+    state["mats"][str(L)] = state["mats"].get(str(L), 0) + 1
+
+
+def fp8_dequant(t, s):
+    """A released FP8 matrix and its block scales -> bf16: w = e4m3 x scale (fp32), the scale repeated over its 128 x 128
+    block (the last blocks may be cut), then rounded to bf16."""
+    r, c = t.shape
+    sf = s.float().repeat_interleave(FB, 0).repeat_interleave(FB, 1)[:r, :c]
+    return (t.float() * sf).to(torch.bfloat16)
 
 
 def write_experts(L, name, t):
@@ -260,7 +328,7 @@ def sha256(path):
 
 
 def layer_done(L):
-    return state["mats"].get(str(L), 0) >= 3 * NE
+    return state["mats"].get(str(L), 0) >= PER_LAYER
 
 
 def maybe_check():
@@ -299,7 +367,7 @@ def copy_complete():
 
 part_path = os.path.join(STATE_DIR, "_resident_part_{}")  # {} = shard file name
 todo = [s for s in shards if s not in state["done"]]
-log(f"{REPO}@{REVISION} | {len(shards)} shards, {len(todo)} to convert | {BITS}-bit experts | record {REC} B ({REC_USED} used, {REC // PAGE} pages) | "
+log(f"{REPO}@{REVISION} | {len(shards)} shards, {len(todo)} to convert | {'fp8_b128 (as released)' if FP8 else f'{BITS}-bit'} experts | record {REC} B ({REC_USED} used, {REC // PAGE} pages) | "
     f"layer {NE * REC} B | store {NL * NE * REC} B ({NL * NE * REC / 2**30:.2f} GiB) | OUT {OUT} | STATE_DIR {STATE_DIR} | FINAL_DIR {FINAL}")
 pool = ThreadPoolExecutor(max_workers=2)
 futs = {}
@@ -330,11 +398,23 @@ for i, shard in enumerate(todo):
             m = EXP.fullmatch(k)
             if m:
                 L = int(m.group(1))
-                write_experts(L, m.group(2), f.get_tensor(k))
+                if FP8:
+                    write_fp8(L, int(m.group(2)), m.group(3), m.group(4), f.get_tensor(k))
+                else:
+                    write_experts(L, m.group(2), f.get_tensor(k))
                 touched_L.add(L)
                 continue
             assert ".experts." not in k, f"unexpected expert tensor {k}"
             res_part[k] = f.get_tensor(k)
+    scale_keys = []
+    if FP8:  # the release's other FP8 matrices: dequantised to bf16, their scales dropped
+        for k in [k for k in res_part if k.endswith(".weight_scale_inv")]:
+            w = k[: -len("_scale_inv")]
+            assert w in res_part and res_part[w].dtype == torch.float8_e4m3fn, f"{k}: no FP8 matrix {w} in {shard}"
+            res_part[w] = fp8_dequant(res_part[w], res_part.pop(k))
+            scale_keys.append(k)
+        assert not any(v.dtype == torch.float8_e4m3fn for v in res_part.values()), "an FP8 tensor without its scales"
+    state["scale_keys"][shard] = scale_keys
     if res_part:
         save_file(res_part, part_path.format(shard))
         if shard not in state["res_parts"]:
@@ -357,7 +437,7 @@ for i, shard in enumerate(todo):
 pool.shutdown()
 for fd in fds:
     os.close(fd)
-bad_L = [L for L in range(NL) if state["mats"].get(str(L), 0) != 3 * NE and L not in state["copied"]]
+bad_L = [L for L in range(NL) if state["mats"].get(str(L), 0) != PER_LAYER and L not in state["copied"]]
 assert not bad_L and all(layer_done(L) for L in range(NL)), f"incomplete layers {bad_L}"
 assert state["check_ok"], "check never ran"
 assert len(state["copied"]) == NL, "not every layer copied/hashed"
@@ -365,7 +445,8 @@ assert len(state["copied"]) == NL, "not every layer copied/hashed"
 # every key of the index accounted for exactly once: expert (store), skipped, or resident
 res_keys = {k for v in state["res_keys"].values() for k in v}
 skip_keys = {k for v in state["skipped"].values() for k in v}
-assert res_keys | skip_keys | want_exp == set(index) and not (res_keys & skip_keys), "index keys not accounted for"
+scale_keys = {k for v in state["scale_keys"].values() for k in v}  # (FP8: folded into their dequantised matrices)
+assert res_keys | skip_keys | scale_keys | want_exp == set(index) and not (res_keys & skip_keys), "index keys not accounted for"
 resident = {}
 for sh in state["res_parts"]:
     resident.update(load_file(part_path.format(sh)))

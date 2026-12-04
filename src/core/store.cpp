@@ -58,6 +58,7 @@ void ExpertFormat::mats(const uint8_t* r, Weight& gu, Weight& up, Weight& dn) co
   dn.c = r + dn_c;
   dn.s = r + dn_s;
   dn.b = affine ? r + dn_b : nullptr;
+  gu.s32 = up.s32 = dn.s32 = fmt == Fmt::FP8B && scale_f32;
   if (fmt == Fmt::NVFP4) {
     gu.gmul = nv_gmul(r, trailer, 0);
     dn.gmul = nv_gmul(r, trailer, 1);
@@ -1437,6 +1438,10 @@ int Cache::name(int L, int e, long step, int reserve, int fit_names) {
   DM_WC("cache.name_calls", 1);
   SlotPool& S = pool(L);
   int sl = tab[(size_t)L * NE + e];
+  if (lite && name_rank >= lite_k8n && sl < 0) {  // fast mode's mix rule: a lower-ranked name reads the light copy
+    const int ls = lite->name(L, e, step);
+    return ls >= 0 ? ls | LITE_TAG : -1;
+  }
   if (sl >= 0) {
     S.s[sl].pins++;
     S.s[sl].pf_pins++;
@@ -1528,12 +1533,17 @@ void Cache::expire_floors() {
 
 bool Cache::drop_name(int L, int slot, int e) {
   unpin_pf(L, slot, e);
+  if (slot & LITE_TAG) return false;  // (a light copy's name: its read is left to run)
   const Slot& x = pool(L).s[slot];
   if (x.layer != L || x.e != e || x.pins > 0 || ready(L, slot)) return false;
   return cancel(L, slot);
 }
 
 void Cache::unpin_pf(int L, int slot, int e) {
+  if (slot & LITE_TAG) {
+    if (lite) lite->unpin_pf(L, slot & ~LITE_TAG, e);
+    return;
+  }
   Slot& x = pool(L).s[slot];
   if (x.layer != L || x.e != e || x.pf_pins <= 0) return;  // taken since
   x.pf_pins--;
@@ -1563,6 +1573,10 @@ int Cache::cancel_stale(long step) {
   static thread_local std::vector<std::pair<int, int>> v;
   rd.cancel_stale(step, v);
   for (auto& ps : v) {
+    if (ps.first >= npools) {  // the light copies' pool
+      if (lite && ps.first == lite->pool_id) lite->cancelled(ps.second);
+      continue;
+    }
     SlotPool& S = P[ps.first];
     Slot& b = S.s[ps.second];
     if (b.layer >= 0) {
@@ -1746,7 +1760,8 @@ std::string Cache::lock_json() const {
 }
 
 void Cache::apply_budget() {
-  const int64_t req = budget_req.exchange(-1, std::memory_order_acq_rel);
+  int64_t req = budget_req.exchange(-1, std::memory_order_acq_rel);
+  if (req >= 0 && budget_reserved > 0) req = std::max<int64_t>(0, req - budget_reserved);  // (the light copies' share)
   bool again = false;
   for (int p = 0; p < npools; p++) {
     SlotPool& S = P[p];
@@ -1790,7 +1805,7 @@ void Cache::apply_budget() {
     int64_t none = -1;
     int64_t cur = 0;
     for (int p = 0; p < npools; p++) cur += (int64_t)P[p].cap * (int64_t)P[p].rec;
-    budget_req.compare_exchange_strong(none, req >= 0 ? req : cur);
+    budget_req.compare_exchange_strong(none, (req >= 0 ? req : cur) + budget_reserved);  // (applied less the reserve again)
   }
 }
 

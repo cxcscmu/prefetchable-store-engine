@@ -11,8 +11,16 @@ metadata) and the manifest (tests/tiny_manifest.py). The engine derives its 8-bi
 first use (or ms_derive), as for the weight repo.
 Geometry: the release's attention (16 query heads x 256, 2 KV heads, partial RoPE 64; Gated DeltaNet 16 key heads x 128,
 32 value heads x 128, conv 4) at hidden 256 (a multiple of 256, so the packed i8mm path runs), 8 layers (LLLF twice),
-64 experts top 8 (intermediate 128, shared 128), vocabulary 1024. SEED (env, default 0) fixes the weights; EXPERT_BITS
+64 experts top 8 (intermediate 256, shared 256), vocabulary 1024. SEED (env, default 0) fixes the weights; EXPERT_BITS
 (env, default 4) is passed to the converter: 8 writes 8-bit affine expert records (format aff8_g64).
+FP8=1 (env): the release is written as Qwen's FP8 releases are (Qwen/Qwen3.6-35B-A3B-FP8): every expert as its own
+tensors experts.E.{gate,up,down}_proj.weight (F8_E4M3) with .weight_scale_inv (bf16 [rows/128, cols/128]), and the
+attention projections and the shared expert the same way, quantised from the bf16 weights per 128 x 128 block with
+scale = amax / 448 (rounded to bf16) and codes = (w / scale) clamped to +-448, cast to e4m3 (round to nearest even);
+config.json carries quantization_config (quant_method fp8, fmt e4m3). The converter then copies the expert bytes into
+fp8_b128 records. FP8_SCALE=f32 (env) stores the scales as fp32 instead (as some FP8 releases do). With FP8=1 the light
+copies for fast mode's mix rule are made too (python/convert/qwen3_5_moe/lite.py: store_lite/, aff4_g64, from the FP8
+records), unless LITE=0.
 """
 import json, os, subprocess, sys
 
@@ -88,6 +96,39 @@ shards[0][P + "embed_tokens.weight"] = rnd(V, H, std=1.0)
 shards[1][P + "norm.weight"] = rnd(H, std=0.1)
 shards[1]["lm_head.weight"] = rnd(V, H)
 shards[1]["mtp.fc.weight"] = rnd(H, 2 * H)  # skipped by the converter, as the release's MTP head is
+FP8 = os.environ.get("FP8", "0") == "1"
+FB = 128
+
+
+def fp8_block(w):
+    """Qwen's FP8 block quantisation of one [rows, cols] matrix: per 128 x 128 block scale = amax / 448 (bf16),
+    codes = clamp(w / scale, +-448) cast to float8_e4m3fn. Returns (codes, scales [rows/128, cols/128] bf16)."""
+    r, c = w.shape
+    x = w.float().reshape(r // FB, FB, c // FB, FB)
+    amax = x.abs().amax(dim=(1, 3))
+    s = (amax / 448.0).to(torch.float32 if os.environ.get("FP8_SCALE") == "f32" else torch.bfloat16)
+    sf = torch.where(s.float() > 0, s.float(), torch.ones_like(amax))
+    q = (x / sf[:, None, :, None]).clamp(-448, 448).reshape(r, c).to(torch.float8_e4m3fn)
+    return q, s
+
+
+if FP8:
+    QUANT = ("linear_attn.in_proj_qkv", "linear_attn.in_proj_z", "linear_attn.out_proj", "self_attn.q_proj", "self_attn.k_proj",
+             "self_attn.v_proj", "self_attn.o_proj", "mlp.shared_expert.gate_proj", "mlp.shared_expert.up_proj", "mlp.shared_expert.down_proj")
+    for s in shards:
+        for k in list(s):
+            m = k[: -len(".weight")] if k.endswith(".weight") else None
+            if m and m.startswith(P + "layers.") and m.split(".", 4)[4] in QUANT:
+                s[k], s[m + ".weight_scale_inv"] = fp8_block(s[k])
+            elif k.endswith("mlp.experts.gate_up_proj") or k.endswith("mlp.experts.down_proj"):
+                base, t = k.rsplit(".", 1)[0], s.pop(k)
+                for e in range(E):
+                    mats = {"gate_proj": t[e, :I], "up_proj": t[e, I:]} if k.endswith("gate_up_proj") else {"down_proj": t[e]}
+                    for kind, w in mats.items():
+                        s[f"{base}.{e}.{kind}.weight"], s[f"{base}.{e}.{kind}.weight_scale_inv"] = fp8_block(w.contiguous())
+    cfgj = json.load(open(os.path.join(REL, "config.json")))
+    cfgj["quantization_config"] = {"activation_scheme": "dynamic", "fmt": "e4m3", "quant_method": "fp8", "modules_to_not_convert": []}
+    json.dump(cfgj, open(os.path.join(REL, "config.json"), "w"), indent=1)
 names = ["model-00001-of-00002.safetensors", "model-00002-of-00002.safetensors"]
 wmap = {}
 for nm, sh in zip(names, shards):
@@ -129,6 +170,10 @@ def save_st(tensors, path, metadata):
 os.makedirs(os.path.join(MODEL, "routers"), exist_ok=True)
 save_st(blob, os.path.join(MODEL, "routers", "linear_k2.safetensors"),
         {"family": "qwen3_5_moe", "lag": str(LAG), "targets": str(NL), "hidden": "0", "run": "tiny", "variant": "linear_k2", "source": "synthetic"})
+if FP8 and os.environ.get("LITE", "1") == "1":  # the light copies (mix rule), from the FP8 records
+    r = subprocess.run([sys.executable, os.path.join(REPO, "python/convert/qwen3_5_moe/lite.py"), "--model", MODEL], capture_output=True, text=True)
+    if r.returncode:
+        sys.exit(f"lite.py failed:\n{r.stdout[-3000:]}\n{r.stderr[-3000:]}")
 r = subprocess.run([sys.executable, os.path.join(REPO, "tests/tiny_manifest.py"), MODEL], capture_output=True, text=True)
 if r.returncode:
     sys.exit(f"tiny_manifest.py failed:\n{r.stdout}\n{r.stderr}")

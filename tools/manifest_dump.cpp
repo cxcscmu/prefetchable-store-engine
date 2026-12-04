@@ -108,7 +108,7 @@ int main(int argc, char** argv) {
     for (auto& kc : cfg_keys(m.family)) {
       const std::string *a = ours(kc.first), *b = f.get(kc.first);
       bool eq = false;
-      if (!a && !b && kc.second == 'I') {
+      if (!a && !b && (kc.second == 'I' || kc.second == 'S')) {
         eq = true;  // an optional key absent on both sides: the family's default
       } else if (a && b) {
         if (kc.second == 'i' || kc.second == 'I') eq = strtol(a->c_str(), nullptr, 10) == strtol(b->c_str(), nullptr, 10);

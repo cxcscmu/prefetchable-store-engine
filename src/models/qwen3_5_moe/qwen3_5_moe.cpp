@@ -24,8 +24,15 @@ bool Qwen35::load(const LoadOpts& op, std::string& err) {
   if (!R.load(op.resident, op.res_mem, err)) return false;  // (resolve_model names the file)
   for (auto& kv : op.cfg) R.cfg[kv.first] = kv.second;  // the manifest's configuration, where there is one
   c.from(R);
-  if (c.rec_bits != 4 && c.rec_bits != 8) {
-    err = "qwen3_5_moe: expert records of " + std::to_string(c.rec_bits) + "-bit codes (affine 4 or 8 bits only)";
+  const bool fp8 = c.rec_kind == "fp8_b128" || c.rec_kind == "fp8_b128_f32";
+  if (fp8) {
+    if (c.H % 128 || c.I % 128) {
+      err = "qwen3_5_moe: FP8 records with 128 x 128 blocks need the hidden and expert sizes multiples of 128";
+      return false;
+    }
+  } else if (c.rec_kind != "affine" || (c.rec_bits != 4 && c.rec_bits != 8)) {
+    err = "qwen3_5_moe: expert records " + c.rec_kind + " of " + std::to_string(c.rec_bits) +
+          "-bit codes (affine 4 or 8 bits, or fp8_b128 / fp8_b128_f32, only)";
     return false;
   }
   lw.resize(c.NL);
@@ -83,7 +90,8 @@ bool Qwen35::load(const LoadOpts& op, std::string& err) {
   mi.top_k = c.K;
   mi.shared_inter = c.SI;
   ExpertFormat f;
-  f.fmt = c.rec_bits == 8 ? Fmt::AFF8 : Fmt::AFF4;
+  f.fmt = c.rec_kind.rfind("fp8_b128", 0) == 0 ? Fmt::FP8B : c.rec_bits == 8 ? Fmt::AFF8 : Fmt::AFF4;
+  f.scale_f32 = c.rec_kind == "fp8_b128_f32";
   f.rec = c.rec;
   f.H = c.H;
   f.I = c.I;
@@ -93,6 +101,19 @@ bool Qwen35::load(const LoadOpts& op, std::string& err) {
   f.dn_c = c.off[2], f.dn_s = c.soff[2], f.dn_b = c.boff[2];
   f.touched = c.rec;
   mi.formats = {f};
+  if (c.lite_rec) {  // light copies (fast mode's mix rule): affine 4-bit records in their own files
+    ExpertFormat lf;
+    lf.fmt = Fmt::AFF4;
+    lf.rec = c.lite_rec;
+    lf.H = c.H;
+    lf.I = c.I;
+    lf.gu_c = c.lite_off[0], lf.gu_s = c.lite_soff[0], lf.gu_b = c.lite_boff[0];
+    lf.up_c = c.lite_off[1], lf.up_s = c.lite_soff[1], lf.up_b = c.lite_boff[1];
+    lf.dn_c = c.lite_off[2], lf.dn_s = c.lite_soff[2], lf.dn_b = c.lite_boff[2];
+    lf.touched = c.lite_rec;
+    mi.lite = lf;
+    mi.lite_layer_file = c.lite_file;
+  }
   mi.layer_fmt.assign(c.NL, 0);
   mi.pool_share = {1.0};
   mi.layer_file = c.layer_file;

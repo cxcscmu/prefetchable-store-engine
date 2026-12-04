@@ -1,4 +1,4 @@
-"""Gate check for the Qwen3.6-35B-A3B int4 (or int8, EXPERT_BITS=8) store (run by convert.py once layer 0 is written;
+"""Gate check for the Qwen3.6-35B-A3B int4 (or int8, EXPERT_BITS=8, or the FP8 release's fp8_b128) store (run by convert.py once layer 0 is written;
 exit 0 only if all pass).
 
   python check.py --out <OUT> --ref <STATE_DIR>/_ref [--expert 7] [--layer 0]
@@ -11,6 +11,9 @@ the originals independently (numpy, not the converter's torch code) and requires
 so the error numbers measure 4-bit (8-bit) group-64 rounding and nothing else. As a layout control it reports the relative RMS
 the same record would have against the wrong matrix (gate vs up swapped, the neighbouring expert): those must be ~100%+.
 Record padding must be zero, and the first and last records of the layer must be populated.
+FP8 records (meta format fp8_b128): the record's codes and block scales must be the release's tensors byte for byte (the
+copies the converter saved; the scales bf16 or fp32 as released), every code finite under this file's own E4M3 table, a neighbouring record must decode to a
+different matrix, padding zero, first and last records populated.
 """
 import argparse, json, os, sys
 
@@ -24,6 +27,90 @@ ap.add_argument("--layer", type=int, default=0)
 a = ap.parse_args()
 meta = json.load(open(os.path.join(a.out, "store", "meta.json")))
 G, REC, I, H, NE = meta["group"], meta["record_bytes"], meta["intermediate"], meta["hidden"], meta["experts"]
+
+
+def st_raw(path, name):
+    """(dtype, shape, raw bytes) of one tensor of a safetensors file, from its header (no torch)."""
+    with open(path, "rb") as fh:
+        n = int.from_bytes(fh.read(8), "little")
+        info = json.loads(fh.read(n))[name]
+        s, e = info["data_offsets"]
+        fh.seek(8 + n + s)
+        return info["dtype"], info["shape"], fh.read(e - s)
+
+
+def e4m3_table():
+    """float32 value of every E4M3 (e4m3fn) byte by its definition: sign, 4 exponent bits (bias 7), 3 mantissa bits;
+    exponent 0 subnormal (m / 8 x 2^-6); 0x7f / 0xff NaN."""
+    v = np.zeros(256, dtype=np.float32)
+    for b in range(256):
+        sg, ex, m = b >> 7, (b >> 3) & 15, b & 7
+        x = (m / 8.0) * 2.0 ** -6 if ex == 0 else (1 + m / 8.0) * 2.0 ** (ex - 7)
+        v[b] = np.nan if (b & 0x7F) == 0x7F else (-x if sg else x)
+    return v
+
+
+if meta.get("format") == "fp8_b128":
+    # FP8 records (convert.py on the FP8 release): the bytes must be the release's, byte for byte, and the dequantised
+    # weights (this file's own E4M3 table x the bf16 block scale, fp32) must be finite; layout controls as for affine
+    FB = meta["block"][0]
+    S32 = meta["scale_dtype"] == "float32"  # (else bfloat16)
+    assert meta["scale_dtype"] in ("bfloat16", "float32"), meta["scale_dtype"]
+    T = e4m3_table()
+    ok = True
+    lay = os.path.join(a.out, "store", f"layer_{a.layer:02d}.bin")
+    assert os.path.getsize(lay) == NE * REC, (lay, os.path.getsize(lay), NE * REC)
+    with open(lay, "rb") as fh:
+        recs = {e: (fh.seek(e * REC), fh.read(REC))[1] for e in (a.expert, (a.expert + 1) % NE, 0, NE - 1)}
+    rec = recs[a.expert]
+
+    def deq(rec, kind):
+        r, c = meta["shapes"][kind]
+        codes = np.frombuffer(rec, dtype=np.uint8, count=r * c, offset=meta["offsets"][kind]).reshape(r, c)
+        sb = np.frombuffer(rec, dtype="<u4" if S32 else "<u2", count=(r // FB) * (c // FB), offset=meta["scale_offsets"][kind]).reshape(r // FB, c // FB)
+        sc = sb.view(np.float32) if S32 else (sb.astype(np.uint32) << 16).view(np.float32)
+        return codes, sb, T[codes] * np.repeat(np.repeat(sc, FB, 0), FB, 1)
+
+    print(f"== FP8 expert record: layer {a.layer} expert {a.expert}, record {REC} B, offsets {meta['offsets']}, scale_offsets {meta['scale_offsets']}")
+    used, ws = 0, {}
+    for kind, (r, c) in meta["shapes"].items():
+        codes, sb, w = deq(rec, kind)
+        ws[kind] = w
+        used = max(used, meta["scale_offsets"][kind] + sb.size * (4 if S32 else 2))
+        dt, shp, raw = st_raw(os.path.join(a.ref, f"l{a.layer}_e{a.expert}_{kind}.weight.safetensors"), "weight")
+        dts, shps, raws = st_raw(os.path.join(a.ref, f"l{a.layer}_e{a.expert}_{kind}.weight_scale_inv.safetensors"), "weight_scale_inv")
+        same_c, same_s = raw == codes.tobytes(), raws == sb.tobytes()
+        print(f"  {kind:10s} shape {[r, c]}  release {dt} {shp} / {dts} {shps}: codes identical {same_c}, scales identical {same_s}; "
+              f"max|w| {np.nanmax(np.abs(w)):.4g}, NaN codes {int(np.isnan(w).sum())}")
+        if dt != "F8_E4M3" or dts != ("F32" if S32 else "BF16") or shp != [r, c] or shps != [r // FB, c // FB]:
+            ok = False
+            print("FAIL", kind, "release tensor dtype / shape")
+        if not (same_c and same_s):
+            ok = False
+            print("FAIL", kind, "record bytes differ from the release's")
+        if np.isnan(w).any():
+            ok = False
+            print("FAIL", kind, "NaN codes")
+    for kind in ("gate_proj", "up_proj", "down_proj"):  # layout controls: another matrix / expert decodes to something else
+        other = deq(recs[(a.expert + 1) % NE], kind)[2]
+        d = float(np.abs(other - ws[kind]).mean() / max(1e-30, np.abs(ws[kind]).mean()))
+        print(f"  control {kind}: expert {(a.expert + 1) % NE}'s record differs by {d * 100:.1f}% of the mean |w| (must be large)")
+        if d < 0.5:
+            ok = False
+            print("FAIL", kind, "a neighbouring record decodes to the same matrix")
+    if any(rec[used:]):
+        ok = False
+        print("FAIL record padding is not zero")
+    if not any(recs[0]) or not any(recs[NE - 1]):
+        ok = False
+        print("FAIL first/last record empty")
+    if used > meta.get("record_bytes_used", used):
+        ok = False
+        print("FAIL record_bytes_used")
+    print(f"  record bytes used {used} (meta {meta.get('record_bytes_used')}), padding zero {not any(rec[used:])}")
+    print("CHECK", "PASS" if ok else "FAIL")
+    sys.exit(0 if ok else 1)
+
 BITS = meta.get("bits", 4)
 LEVELS = (1 << BITS) - 1
 assert meta["dtype"] == f"int{BITS}" and BITS in (4, 8) and meta["record_order"] == ["gate_proj", "up_proj", "down_proj"], meta

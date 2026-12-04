@@ -1017,7 +1017,27 @@ int main(int argc, char** argv) {
       std::sort(w.begin(), w.end());
       js << ",\"weight_left_out_per_token_mean\":" << sw / std::max<double>(1, w.size())
          << ",\"weight_left_out_per_token_p90\":" << (w.empty() ? 0.0 : (double)w[std::min(w.size() - 1, (size_t)(0.9 * w.size()))])
-         << ",\"steps_with_a_drop_share\":" << N.steps_replaced / ns << ",\"picks_read_and_waited_per_token\":" << per(N.n_read_now + N.n_late_waited) << "}";
+         << ",\"steps_with_a_drop_share\":" << N.steps_replaced / ns << ",\"picks_read_and_waited_per_token\":" << per(N.n_read_now + N.n_late_waited);
+      if (N.mix || C.cache.lite) {  // the mix rule: full records and light copies, picks by precision, bytes by kind
+        const LiteStore& Lt = C.lite;
+        const bool on = C.cache.lite != nullptr;
+        js << ",\"mix\":{\"on\":" << (on ? "true" : "false") << ",\"w\":" << N.read_w << ",\"w8\":" << N.w8 << ",\"k8\":" << N.k8
+           << ",\"k8n\":" << N.k8n << ",\"share\":" << N.share << ",\"full_gb\":" << C.cache.budget_bytes() / 1e9
+           << ",\"lite_gb\":" << (on ? Lt.bytes() / 1e9 : 0.0) << ",\"lite_slots_per_layer\":" << (on ? Lt.per : 0)
+           << ",\"full_record_mb\":" << C.mi.formats[0].rec / 1e6 << ",\"lite_record_mb\":" << C.mi.lite.rec / 1e6
+           << ",\"picks_full_per_token\":" << per(N.n_full) << ",\"picks_lite_per_token\":" << per(N.n_lite)
+           << ",\"picks_left_out_per_token\":" << per(N.n_replaced)
+           << ",\"mb_full_per_token\":" << per((CS.bytes_urgent + CS.bytes_pf) / 1e6)
+           << ",\"mb_full_urgent_per_token\":" << per(CS.bytes_urgent / 1e6) << ",\"mb_full_names_per_token\":" << per(CS.bytes_pf / 1e6)
+           << ",\"mb_lite_per_token\":" << per((Lt.bytes_urgent + Lt.bytes_pf) / 1e6)
+           << ",\"mb_lite_urgent_per_token\":" << per(Lt.bytes_urgent / 1e6) << ",\"mb_lite_names_per_token\":" << per(Lt.bytes_pf / 1e6)
+           << ",\"mb_issued_per_token\":" << per((CS.bytes_urgent + CS.bytes_pf + Lt.bytes_urgent + Lt.bytes_pf) / 1e6)
+           << ",\"lite_hits_per_token\":" << per(Lt.n_hit) << ",\"lite_late_per_token\":" << per(Lt.n_late)
+           << ",\"lite_reads_per_token\":" << per(Lt.n_read) << ",\"lite_names_issued_per_token\":" << per(Lt.n_pf_issued)
+           << ",\"lite_names_refused_per_token\":" << per(Lt.n_pf_dropped) << ",\"lite_names_evicted_unused_per_token\":" << per(Lt.n_pf_unused_evicted)
+           << ",\"lite_wait_ms_per_token\":" << per(Lt.wait_ms) << ",\"lite_held_at_end\":" << (on ? Lt.held() : 0) << "}";
+      }
+      js << "}";
     }
     if (C.hook) js << ",\"" << (plan ? "planner" : a.prefetch == "oracle" ? "oracle" : "routers") << "\":" << C.hook->stats_json(C, steps);
     js << ",\"model\":" << M->stats_json(steps);
