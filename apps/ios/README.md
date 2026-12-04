@@ -56,9 +56,12 @@ in testing.
    template), at the versions pinned in the project. The engine is the Swift package at the repository's root
    (`Package.swift`), built from source.
 
-2. Select the **MovedStore** target, open **Signing & Capabilities**, choose your own **Team** (your Apple ID; add it
-   under Xcode › Settings › Accounts if it is not listed) and change the **Bundle Identifier** from
-   `com.example.movedstore` to one of your own, such as `com.yourname.movedstore`.
+2. Set your own signing team and bundle identifier. Copy `apps/ios/Config/Local.example.xcconfig` to
+   `apps/ios/Config/Local.xcconfig` and put in your team ID (Xcode › Settings › Accounts; add your Apple ID there if
+   it is not listed) and a bundle identifier of your own, such as `com.yourname.movedstore`. `Local.xcconfig` is not
+   committed, so these values stay on your Mac. The version and the name under the icon are in
+   `Config/Base.xcconfig`; `APP_DEVELOPER` in `Local.xcconfig` puts your name under Settings › About. If you choose a team in **Signing & Capabilities** instead, Xcode writes it into the
+   project file, where it would be committed.
 3. Connect the iPhone with a cable, unlock it and trust the Mac. Turn on **Developer Mode** (Settings › Privacy &
    Security › Developer Mode; the phone restarts).
 4. Choose the iPhone as the run destination and press **Run**. The shared scheme builds the Release configuration,
@@ -76,7 +79,38 @@ xcodebuild -project MovedStore.xcodeproj -target MovedStore -configuration Relea
   CODE_SIGNING_ALLOWED=NO SYMROOT="$PWD/build" build
 ```
 
-`SYMROOT` keeps the packages' build products in one folder, where the app's build finds them.
+`SYMROOT` keeps the packages' build products in one folder, where the app's build finds them. The app icon is in an
+asset catalog (`MovedStore/Assets.xcassets`), which Xcode compiles only with the iOS platform installed (Xcode ›
+Settings › Components).
+
+## TestFlight
+
+TestFlight installs the app on other people's phones from a link, without a Mac, a cable or a 7-day limit. What it
+needs:
+
+- **A paid Apple Developer Program membership** (USD 99 a year). A free Apple ID cannot upload.
+- **An app record in App Store Connect** (Apps › + › New App, platform iOS) with the bundle identifier from your
+  `Local.xcconfig`, and the membership's team ID in `Local.xcconfig`.
+
+Then, from the repository's root:
+
+```bash
+apps/ios/tools/testflight.sh
+```
+
+The script archives the Release build, signs it for App Store Connect and uploads it. The build number is the date and
+time (`yymmdd.HHMM`), so each upload is higher than the one before; the version (`MARKETING_VERSION`) is in
+`Config/Base.xcconfig`. `UPLOAD=0` exports the `.ipa` into `apps/ios/build/testflight/` instead of uploading, and
+`ARCHIVE_ONLY=1` stops after the archive, which also works with a free Apple ID. The script prints a tag name for the
+commit, so you can find the source of a build later.
+
+In App Store Connect › TestFlight, the build appears after a few minutes of processing. For people outside your team,
+make an external group, fill in the test information, add the build (the first build of a version goes to Beta App
+Review) and turn on the group's public link. Testers install the TestFlight app, open the link and tap **Install**. A
+build stays installable for 90 days.
+
+The store does not keep phones without an A16 chip from installing the app, so tell testers what it needs (see
+[What you need](#what-you-need)), and that the first launch downloads 15.5 to 21.3 GB over Wi-Fi.
 
 ## First launch
 
@@ -251,6 +285,9 @@ normal reply, one with tool rounds, one with the app in the background about 10 
 | path | what it is |
 |---|---|
 | `MovedStore.xcodeproj` | the Xcode project; it uses the repository's `Package.swift` (product `DmengKit`) by relative path |
+| `Config/Base.xcconfig`, `Config/Local.example.xcconfig` | version, display name, team and bundle identifier; your own values go in `Config/Local.xcconfig` (not committed) |
+| `tools/testflight.sh` | archive, sign and upload to App Store Connect for TestFlight |
+| `MovedStore/Assets.xcassets` | the app icon, 1024 × 1024 |
 | `MovedStore/DmengChatEngine.swift` | the engine behind the chat: profile, mode and options per model, prefill and decode, type-ahead, saved states |
 | `MovedStore/TextCodec.swift`, `ChatTemplate.swift`, `InklingChatTemplate.swift` | tokenizer, Qwen's chat template, Inkling 2 Mini's front end |
 | `MovedStore/ModelDownloader.swift`, `DownloadConfig.swift`, `SetupView.swift` | the download from the Hub by profile, checks, the first-run and Model files screens |

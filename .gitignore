@@ -9,3 +9,9 @@ build_dev/
 .DS_Store
 results/ink_draft/runs/**/*.log
 results/ink_draft/runs/*.log
+
+# per-person signing settings of the iOS app (apps/ios/Config/Local.example.xcconfig)
+apps/ios/Config/Local.xcconfig
+# Xcode per-user state
+xcuserdata/
+.swiftpm/

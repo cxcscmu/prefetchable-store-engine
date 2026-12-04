@@ -1,0 +1,23 @@
+// Settings that change per person or per release. The MovedStore target reads them from here.
+//
+// Your own signing team and bundle identifier go in Local.xcconfig next to this file: copy
+// Local.example.xcconfig to Local.xcconfig and fill it in. Local.xcconfig is not committed, and its values
+// replace the ones below.
+
+// The version people see (CFBundleShortVersionString) and the build number (CFBundleVersion). App Store
+// Connect needs a higher build number for each upload of the same version; tools/testflight.sh sets one from
+// the date and time, so this value is for builds from Xcode only.
+MARKETING_VERSION = 1.0
+CURRENT_PROJECT_VERSION = 1
+
+// The name under the icon on the home screen.
+APP_DISPLAY_NAME = PhoneStore
+
+// The name in Settings › About › Developed by, for your own builds (set it in Local.xcconfig). Empty hides the row.
+APP_DEVELOPER =
+
+// Signing: the 10-character team ID and a bundle identifier of your own.
+DEVELOPMENT_TEAM =
+PRODUCT_BUNDLE_IDENTIFIER = com.example.movedstore
+
+#include? "Local.xcconfig"

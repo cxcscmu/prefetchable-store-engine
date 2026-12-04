@@ -48,6 +48,7 @@ struct SettingsView: View {
                 } footer: {
                     Text("Speed, memory, engine settings and model details.")
                 }
+                aboutSection
             }
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
@@ -57,6 +58,25 @@ struct SettingsView: View {
             .onAppear { usage = PrefixCacheUsage.read() }
             .onDisappear { Task { await m.warmUp() } }  // a changed system prompt is warmed into the cache
             .sheet(item: $share) { ShareSheet(items: $0.items).presentationDetents([.medium, .large]) }
+        }
+    }
+
+    // MARK: About
+
+    /// Settings › About: who built this app, its version, and the engine and models it is built on.
+    @ViewBuilder var aboutSection: some View {
+        Section {
+            if !AppInfo.developer.isEmpty {
+                LabeledContent("Developed by", value: AppInfo.developer)
+            }
+            LabeledContent("Version", value: AppInfo.version)
+            Link(destination: AppInfo.engineURL) {
+                Label("prefetchable-store on GitHub", systemImage: "chevron.left.forwardslash.chevron.right")
+            }
+        } header: {
+            Text("About")
+        } footer: {
+            Text("Built on the prefetchable-store engine by jalenluorion (MIT License). Models: Qwen3.6-35B-A3B by the Qwen team and Inkling 2 Mini, both Apache-2.0.")
         }
     }
 
@@ -505,4 +525,19 @@ struct SearchKeyEditor: View {
         }
         .navigationTitle("\(backend.short) key")
     }
+}
+
+/// The app's own facts for Settings › About. The developer name is APP_DEVELOPER (Config/Local.xcconfig over
+/// Config/Base.xcconfig), through Info.plist (AppDeveloperName); an empty name hides the row.
+enum AppInfo {
+    static var developer: String {
+        (Bundle.main.object(forInfoDictionaryKey: "AppDeveloperName") as? String)?
+            .trimmingCharacters(in: .whitespaces) ?? ""
+    }
+    static var version: String {
+        let v = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
+        let b = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
+        return "\(v) (\(b))"
+    }
+    static let engineURL = URL(string: "https://github.com/jalenluorion/prefetchable-store")!
 }

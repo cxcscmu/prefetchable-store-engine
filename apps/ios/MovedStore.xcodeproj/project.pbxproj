@@ -30,10 +30,9 @@
 		B10000000000000000000015 /* Tools.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000000000000000000015 /* Tools.swift */; };
 		B10000000000000000000030 /* SelfCheck.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000000000000000000030 /* SelfCheck.swift */; };
 		B10000000000000000000031 /* UITest.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000000000000000000031 /* UITest.swift */; };
-		B10000000000000000000065 /* AppIcon60x60@2x.png in Resources */ = {isa = PBXBuildFile; fileRef = B20000000000000000000065 /* AppIcon60x60@2x.png */; };
-		B10000000000000000000066 /* AppIcon60x60@3x.png in Resources */ = {isa = PBXBuildFile; fileRef = B20000000000000000000066 /* AppIcon60x60@3x.png */; };
 		B10000000000000000000067 /* LaunchLogo@2x.png in Resources */ = {isa = PBXBuildFile; fileRef = B20000000000000000000067 /* LaunchLogo@2x.png */; };
 		B10000000000000000000068 /* LaunchLogo@3x.png in Resources */ = {isa = PBXBuildFile; fileRef = B20000000000000000000068 /* LaunchLogo@3x.png */; };
+		B10000000000000000000069 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B20000000000000000000069 /* Assets.xcassets */; };
 		B10000000000000000000F01 /* DmengKit in Frameworks */ = {isa = PBXBuildFile; productRef = BC0000000000000000000001 /* DmengKit */; };
 		B10000000000000000000F02 /* Tokenizers in Frameworks */ = {isa = PBXBuildFile; productRef = BC0000000000000000000002 /* Tokenizers */; };
 /* End PBXBuildFile section */
@@ -62,10 +61,11 @@
 		B20000000000000000000015 /* Tools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tools.swift; sourceTree = "<group>"; };
 		B20000000000000000000030 /* SelfCheck.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SelfCheck.swift; sourceTree = "<group>"; };
 		B20000000000000000000031 /* UITest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UITest.swift; sourceTree = "<group>"; };
-		B20000000000000000000065 /* AppIcon60x60@2x.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; name = "AppIcon60x60@2x.png"; path = "Icons/AppIcon60x60@2x.png"; sourceTree = "<group>"; };
-		B20000000000000000000066 /* AppIcon60x60@3x.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; name = "AppIcon60x60@3x.png"; path = "Icons/AppIcon60x60@3x.png"; sourceTree = "<group>"; };
 		B20000000000000000000067 /* LaunchLogo@2x.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; name = "LaunchLogo@2x.png"; path = "Icons/LaunchLogo@2x.png"; sourceTree = "<group>"; };
 		B20000000000000000000068 /* LaunchLogo@3x.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; name = "LaunchLogo@3x.png"; path = "Icons/LaunchLogo@3x.png"; sourceTree = "<group>"; };
+		B20000000000000000000069 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		B200000000000000000000D0 /* Base.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Base.xcconfig; sourceTree = "<group>"; };
+		B200000000000000000000D1 /* Local.example.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Local.example.xcconfig; sourceTree = "<group>"; };
 		B200000000000000000000C9 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		B200000000000000000000CA /* MovedStore.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = MovedStore.entitlements; sourceTree = "<group>"; };
 		B200000000000000000000FF /* MovedStore.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = MovedStore.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -88,6 +88,7 @@
 			isa = PBXGroup;
 			children = (
 				B40000000000000000000002 /* MovedStore */,
+				B40000000000000000000004 /* Config */,
 				B40000000000000000000003 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -118,14 +119,22 @@
 				B20000000000000000000015 /* Tools.swift */,
 				B20000000000000000000030 /* SelfCheck.swift */,
 				B20000000000000000000031 /* UITest.swift */,
-				B20000000000000000000065 /* AppIcon60x60@2x.png */,
-				B20000000000000000000066 /* AppIcon60x60@3x.png */,
 				B20000000000000000000067 /* LaunchLogo@2x.png */,
 				B20000000000000000000068 /* LaunchLogo@3x.png */,
+				B20000000000000000000069 /* Assets.xcassets */,
 				B200000000000000000000C9 /* Info.plist */,
 				B200000000000000000000CA /* MovedStore.entitlements */,
 			);
 			path = MovedStore;
+			sourceTree = "<group>";
+		};
+		B40000000000000000000004 /* Config */ = {
+			isa = PBXGroup;
+			children = (
+				B200000000000000000000D0 /* Base.xcconfig */,
+				B200000000000000000000D1 /* Local.example.xcconfig */,
+			);
+			path = Config;
 			sourceTree = "<group>";
 		};
 		B40000000000000000000003 /* Products */ = {
@@ -203,10 +212,9 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				B10000000000000000000065 /* AppIcon60x60@2x.png in Resources */,
-				B10000000000000000000066 /* AppIcon60x60@3x.png in Resources */,
 				B10000000000000000000067 /* LaunchLogo@2x.png in Resources */,
 				B10000000000000000000068 /* LaunchLogo@3x.png in Resources */,
+				B10000000000000000000069 /* Assets.xcassets in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -305,22 +313,20 @@
 		};
 		B90000000000000000000003 /* Debug */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = B200000000000000000000D0 /* Base.xcconfig */;
 			buildSettings = {
 				ARCHS = arm64;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]" = MovedStore/MovedStore.entitlements;
-				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = MovedStore/Info.plist;
-				INFOPLIST_KEY_CFBundleDisplayName = PhoneStore;
+				INFOPLIST_KEY_CFBundleDisplayName = "$(APP_DISPLAY_NAME)";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.productivity";
 				INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace = YES;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
-				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.example.movedstore;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -333,22 +339,20 @@
 		};
 		B90000000000000000000004 /* Release */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = B200000000000000000000D0 /* Base.xcconfig */;
 			buildSettings = {
 				ARCHS = arm64;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]" = MovedStore/MovedStore.entitlements;
-				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = MovedStore/Info.plist;
-				INFOPLIST_KEY_CFBundleDisplayName = PhoneStore;
+				INFOPLIST_KEY_CFBundleDisplayName = "$(APP_DISPLAY_NAME)";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.productivity";
 				INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace = YES;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
-				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.example.movedstore;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
