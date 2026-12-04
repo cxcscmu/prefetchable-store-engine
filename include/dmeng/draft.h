@@ -302,6 +302,7 @@ class Drafter {
   // statistics
   long steps = 0, tokens = 0, verifies = 0, drafted = 0, acc_total = 0;
   long by_n[DraftCtl::DMAX + 1] = {0}, by_src_steps[4] = {0}, by_src_acc[4] = {0};
+  long off_at[DraftCtl::DMAX] = {0}, acc_at[DraftCtl::DMAX] = {0};  // per draft index: verified, kept
   long early_names = 0, early_cancelled = 0, prenamed = 0, explored = 0, probes_held = 0, copy_free_runs = 0;
   // reads by kind of step, [0] plain steps, [1] verify passes: steps, tokens produced, on-the-spot reads (misses), picks
   // late (named, still in flight), bytes read on the spot / by names

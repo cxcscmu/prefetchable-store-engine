@@ -710,6 +710,8 @@ void Drafter::reset_stats() {
   std::fill(std::begin(by_n), std::end(by_n), 0);
   std::fill(std::begin(by_src_steps), std::end(by_src_steps), 0);
   std::fill(std::begin(by_src_acc), std::end(by_src_acc), 0);
+  std::fill(std::begin(off_at), std::end(off_at), 0);
+  std::fill(std::begin(acc_at), std::end(acc_at), 0);
   ctl.offered = ctl.declined = ctl.probes = 0;
 }
 
@@ -981,6 +983,7 @@ int Drafter::step(DraftTarget& T, const std::vector<int32_t>& hist, int vocab, i
         produced++;
       }
       T.commit(1 + acc);
+      for (int k = 0; k < L && k < DraftCtl::DMAX; k++) off_at[k]++, acc_at[k] += k < acc;
       last_full_ = acc == L;
       if (bs == 0) cp_n_ = 0.8 * cp_n_ + L, cp_k_ = 0.8 * cp_k_ + acc;  // the copy source's drafts kept, decayed per pass
       ctl.accepted(bs, d, L, acc);
@@ -1094,6 +1097,11 @@ std::string Drafter::stats_json() const {
          return a;
        }() << ",\"next_excess_wait_ms\":" << (nx_w > 0 ? nx_s / nx_w : 0) << "}}";
   }
+  o2 << ",\"by_depth\":{\"verified\":[";  // per draft index (depth 1 first): passes that carried it, passes that kept it
+  for (int k = 0; k < DraftCtl::DMAX - 1; k++) o2 << (k ? "," : "") << off_at[k];
+  o2 << "],\"kept\":[";
+  for (int k = 0; k < DraftCtl::DMAX - 1; k++) o2 << (k ? "," : "") << acc_at[k];
+  o2 << "]}";
   if (o.early > 0)
     o2 << ",\"early\":" << o.early << ",\"early_names_per_step\":" << (double)early_names / std::max<long>(1, steps)
        << ",\"early_reads_cancelled\":" << early_cancelled;
@@ -1106,6 +1114,11 @@ std::string Drafter::stats_json() const {
          << ",\"mb_urgent_per_token\":" << rd_urg[k] / 1e6 / tk << ",\"mb_named_per_token\":" << rd_pf[k] / 1e6 / tk
          << ",\"mb_total_per_token\":" << (rd_urg[k] + rd_pf[k]) / 1e6 / tk << ",\"mb_urgent_per_step\":" << rd_urg[k] / 1e6 / st << "}";
     }
+    // the drive bytes drafting cost: the verify passes' bytes beyond what plain steps read for as many tokens (the plain
+    // steps' mean per token; -1 when no plain step ran), i.e. the reads of positions that were rolled back
+    const double plain_mb = rd_tok[0] > 0 ? (rd_urg[0] + rd_pf[0]) / 1e6 / rd_tok[0] : -1;
+    o2 << ",\"verify_extra_mb\":" << (plain_mb >= 0 ? (rd_urg[1] + rd_pf[1]) / 1e6 - rd_tok[1] * plain_mb : -1.0)
+       << ",\"verify_extra_mb_per_token\":" << (plain_mb >= 0 ? ((rd_urg[1] + rd_pf[1]) / 1e6 - rd_tok[1] * plain_mb) / std::max(1.0, rd_tok[0] + rd_tok[1]) : -1.0);
     const double tk = std::max(1.0, rd_tok[0] + rd_tok[1]);
     o2 << ",\"all\":{\"tokens\":" << rd_tok[0] + rd_tok[1] << ",\"misses_per_token\":" << (rd_miss[0] + rd_miss[1]) / tk
        << ",\"mb_urgent_per_token\":" << (rd_urg[0] + rd_urg[1]) / 1e6 / tk << ",\"mb_total_per_token\":" << (rd_urg[0] + rd_urg[1] + rd_pf[0] + rd_pf[1]) / 1e6 / tk

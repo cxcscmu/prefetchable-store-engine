@@ -27,6 +27,9 @@ struct DeriveStats {
 // (no re-quantisation); every other tensor is derived exactly as for resident_q4. Every matrix of the export must be used.
 bool derive_resident(const Manifest& m, const std::string& out_path, DeriveStats& st, std::string& err, int bits = 8,
                      const std::string& calibrated = "");
+// Qwen4's MTP layer as the draft head's engine file (derive.cpp derive_mtp: mtp.safetensors, dense matrices by q8_rule,
+// the layer's experts 4-bit affine in memory); derived id mtp_q8
+bool derive_mtp(const Manifest& m, const std::string& out_path, DeriveStats& st, std::string& err);
 // family: the router file's family (its metadata); bits 8 or 4; split: q36 only (pre_e / pre_p)
 bool derive_router(const std::string& router_safetensors, const std::string& out_path, int bits, bool split,
                    DeriveStats& st, std::string& err);

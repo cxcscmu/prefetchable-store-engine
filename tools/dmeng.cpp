@@ -178,6 +178,13 @@ outputs
                          step plus the head slower per token than a plain step) the
                          head is not run for B tokens, doubling on each further loss up to M (default 32,256)
   --draft-exact 0|1      the head's output layer as the MLX reference computes it (bf16 unembedding; slow, checks only)
+  --draft-fixed 1         with --draft head|both: every proposal's whole draft verified every step (a test of the verify
+                         with the head's drafts, as --draft fixed is for the lookup's; not a policy)
+  --draft-dump F [--draft-dump-depths D]  with --teacher: after every position p, the model's draft head run on ids[p + 1]
+                         (D drafts, default 3, no threshold, each depth's logits from the full head and its argmax
+                         drafted): per position int32 p, int32 drafts [D], float logits [D][vocab] into F (the
+                         reference check of a draft head: tests/qwen4_exp/tiny_check.py); --draft-dump-every N: only
+                         at the positions p with p % N == N - 1 (the head fed the others as committed positions only)
   --draft-check TAPS --prompt-file IDS --draft-check-start P --draft-check-out PREFIX [--draft-check-logits N]
                          the head's port check on recorded features (TAPS: per position int32 + float [4, H], as
                          --taps-out writes): for every committed position p >= P, the 7 drafts after IDS[p+1] without a
@@ -235,7 +242,8 @@ struct Args {
   std::string draft = "none";  // none | lookup | head | both (controller) | fixed (the whole lookup draft every step)
   double draft_thr = 0.9;
   int backoff0 = 32, backoff_max = 256, draft_exact = 0, draft_q8 = 1, check_start = 0, check_logits = 200;
-  std::string draft_check, check_out;
+  std::string draft_check, check_out, draft_dump;
+  int draft_dump_depths = 3, draft_dump_every = 1, draft_fixed = 0;
   int draft_bench = 0;
   int file_check = 1, file_hint = 0, file_skip_resident = 1, file_prefault = 1, file_adapt = 0;
   double file_min_gb = 1.0, file_core_gb = 0;
@@ -463,6 +471,10 @@ int main(int argc, char** argv) {
     else if (k == "--draft-exact") a.draft_exact = std::stoi(v());
     else if (k == "--draft-q8") a.draft_q8 = std::stoi(v());
     else if (k == "--draft-check") a.draft_check = v();
+    else if (k == "--draft-dump") a.draft_dump = v();
+    else if (k == "--draft-dump-depths") a.draft_dump_depths = std::max(1, std::min(7, std::stoi(v())));
+    else if (k == "--draft-dump-every") a.draft_dump_every = std::max(1, std::stoi(v()));
+    else if (k == "--draft-fixed") a.draft_fixed = std::stoi(v());
     else if (k == "--draft-bench") a.draft_bench = std::stoi(v());
     else if (k == "--draft-check-start") a.check_start = std::stoi(v());
     else if (k == "--draft-check-out") a.check_out = v();
@@ -752,7 +764,7 @@ int main(int argc, char** argv) {
   if (a.run_ahead > 0 && a.run_ahead_depth > 1 && !M->set_option("run_ahead_depth", std::to_string(a.run_ahead_depth), err)) return die("model", err);
   if (a.start_pos > 0 && !M->seek(*S, a.start_pos)) return die("model", "--start-pos is not supported by this model");
   const bool use_lookup = a.draft == "lookup" || a.draft == "fixed" || a.draft == "both";
-  const bool use_head = a.draft == "head" || a.draft == "both" || !a.draft_check.empty();
+  const bool use_head = a.draft == "head" || a.draft == "both" || !a.draft_check.empty() || !a.draft_dump.empty();
   if (a.draft != "none" && !use_lookup && !use_head) return die("draft", "--draft lookup|fixed|head|both");
   if ((a.draft != "none" || a.verify_check > 0) && !mi.has_verify)  // never silently plain decoding
     return die("draft", "drafting is not supported for this family (" + family + "): the model has no multi-position verify pass");
@@ -761,7 +773,8 @@ int main(int argc, char** argv) {
     auto th = clk::now();
     if (!M->set_option("draft_ctx", std::to_string(a.ctx), err) || !M->set_option("draft_exact", std::to_string(a.draft_exact), err) ||
         !M->set_option("draft_q8", std::to_string(a.draft_q8), err) ||
-        !M->set_option("draft_head", "1", err))
+        !M->set_option("draft_head", "1", err) ||
+        (!a.draft_dump.empty() && !M->set_option("draft_logits_depths", std::to_string(a.draft_dump_depths), err)))
       return die("draft head", err);
     head_load_s = ms_since(th) / 1000;
   }
@@ -1085,6 +1098,8 @@ int main(int argc, char** argv) {
     FILE* df = a.dump_logits.empty() ? nullptr : fopen(a.dump_logits.c_str(), "wb");
     FILE* qf = a.qual_out.empty() ? nullptr : fopen(a.qual_out.c_str(), "wb");
     FILE* tf = a.taps_out.empty() ? nullptr : fopen(a.taps_out.c_str(), "wb");  // per position: argmax int32, taps float [4, H]
+    FILE* ddf = a.draft_dump.empty() ? nullptr : fopen(a.draft_dump.c_str(), "wb");
+    std::vector<float> dd_lg((size_t)a.draft_dump_depths * mi.vocab);
     std::vector<QRec> ref;
     if (!a.ref_qual.empty()) {
       FILE* f = fopen(a.ref_qual.c_str(), "rb");
@@ -1156,10 +1171,21 @@ int main(int argc, char** argv) {
           }
         }
       }
+      if (ddf && p + 1 < ids.size() && (int)(p % a.draft_dump_every) == a.draft_dump_every - 1) {  // the draft head on the next text token (no threshold: every depth)
+        int32_t d[8] = {0};
+        float pr[8];
+        const int nd = M->draft_head(ids[p + 1], a.draft_dump_depths, -1.f, d, pr, dd_lg.data());
+        if (nd != a.draft_dump_depths) return die("draft dump", "position " + std::to_string(p) + ": " + std::to_string(nd) + " drafts");
+        const int32_t pp = (int32_t)p;
+        fwrite(&pp, 4, 1, ddf);
+        fwrite(d, 4, a.draft_dump_depths, ddf);
+        fwrite(dd_lg.data(), 4, dd_lg.size(), ddf);
+      }
       step_ms.push_back(ms_since(ts));
       fe_ms += step_ms.back() - model_ms;
     }
     const double dt = ms_since(t0) / 1000;
+    if (ddf) fclose(ddf);
     if (df) fclose(df);
     if (qf) fclose(qf);
     if (tf) fclose(tf);
@@ -1212,6 +1238,7 @@ int main(int argc, char** argv) {
     Drafter dr;
     HeadSource hs;
     dr.o.mode = a.draft == "none" || a.draft == "fixed" ? a.draft : "lookup";
+    if (a.draft_fixed && a.draft != "none") dr.o.mode = "fixed";  // every source's whole draft every step (a test of the verify)
     dr.o.lookup = a.draft != "head";
     dr.o.max = a.draft_max;
     dr.o.probe_every = a.probe_every;

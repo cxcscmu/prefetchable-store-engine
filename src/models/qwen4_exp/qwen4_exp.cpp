@@ -167,6 +167,7 @@ bool Flash::load(const LoadOpts& op, std::string& err) {
   if (!R.load(op.resident, op.res_mem, err)) return false;  // (resolve_model names the file)
   for (auto& kv : op.cfg) R.cfg[kv.first] = kv.second;  // the manifest's configuration
   if (!c.from(R, err)) return false;
+  lw.reserve(c.NL + 1);  // (room for the draft head's layer: the MoE views below point into lw)
   lw.resize(c.NL);
   for (int L = 0; L < c.NL; L++) {
     Lw& w = lw[L];
@@ -358,6 +359,7 @@ std::unique_ptr<State> Flash::new_state(int ctx_max, std::string& err) {
   }
   s->pconv.assign((size_t)c.pstate() * c.N(), 0.f);
   s->ng_ctx[0] = s->ng_ctx[1] = c.eos;
+  if (mtp) mtp_state(*s);
   return s;
 }
 
@@ -370,15 +372,18 @@ void Flash::reset(State& s0) {
   std::fill(s.pconv.begin(), s.pconv.end(), 0.f);
   s.ng_ctx[0] = s.ng_ctx[1] = c.eos;  // the n-gram history starts with EOS
   s.pos = 0;
+  if (mtp) mtp->done = 0, mtp->tap_pos = -1;
 }
 
 // The state for the serving layer (include/dmeng/lm.h): the fixed part = every Gated DeltaNet layer's conv and fp32
 // recurrent state, the PLE's conv state and the n-gram history (two token ids); the positional part = per position, for
 // every QSA layer, its K and V (every KV head) and its raw indexer key. The pooled block keys are not saved: load_pos
 // recomputes them from the raw keys with the decode path's own arithmetic.
-size_t Flash::fixed_bytes(const State&) const { return fixed_ng + 8; }
+// With the MTP draft head loaded, its state rides along: the fixed part gains the pending streams and two counters
+// (pending position, positions fed), the positional part the layer's K, V and indexer key after the QSA layers'.
+size_t Flash::fixed_bytes(const State&) const { return fixed_ng + 8 + (mtp ? (size_t)c.N() * 4 + 8 : 0); }
 size_t Flash::pos_bytes() const {
-  int nq = 0;
+  int nq = mtp ? 1 : 0;
   for (int L = 0; L < c.NL; L++) nq += !lw[L].lin;
   return (size_t)nq * (2 * c.NKV * c.HD + c.IXD) * (ref ? 4 : 2);
 }
@@ -393,6 +398,12 @@ bool Flash::save_fixed(const State& s0, void* dst) const {
     }
   std::memcpy(d + fixed_ple, s.pconv.data(), s.pconv.size() * 4);
   std::memcpy(d + fixed_ng, s.ng_ctx, 8);
+  if (mtp) {
+    const int32_t cnt[2] = {mtp->tap_pos, mtp->done};
+    std::memcpy(d + fixed_ng + 8, cnt, 8);
+    if (mtp->tap.size() == (size_t)c.N()) std::memcpy(d + fixed_ng + 16, mtp->tap.data(), (size_t)c.N() * 4);
+    else std::memset(d + fixed_ng + 16, 0, (size_t)c.N() * 4);
+  }
   return true;
 }
 bool Flash::load_fixed(State& s0, const void* src, int p) {
@@ -407,6 +418,14 @@ bool Flash::load_fixed(State& s0, const void* src, int p) {
   std::memcpy(s.pconv.data(), d + fixed_ple, s.pconv.size() * 4);
   std::memcpy(s.ng_ctx, d + fixed_ng, 8);
   s.pos = p;
+  if (mtp) {
+    int32_t cnt[2];
+    std::memcpy(cnt, d + fixed_ng + 8, 8);
+    mtp->tap_pos = cnt[0], mtp->done = cnt[1];
+    mtp->tap.resize(c.N());
+    std::memcpy(mtp->tap.data(), d + fixed_ng + 16, (size_t)c.N() * 4);
+    mtp_state(s);
+  }
   return true;
 }
 bool Flash::save_pos(const State& s0, int p0, int p1, void* dst) const {
@@ -415,8 +434,8 @@ bool Flash::save_pos(const State& s0, int p0, int p1, void* dst) const {
   uint8_t* d = (uint8_t*)dst;
   const size_t es = ref ? 4 : 2, row = (size_t)c.HD * es, ixr = (size_t)c.IXD * es;
   for (int p = p0; p < p1; p++)
-    for (int L = 0; L < c.NL; L++) {
-      if (lw[L].lin) continue;
+    for (int L = 0; L < c.NL + (mtp ? 1 : 0); L++) {
+      if (L < c.NL && lw[L].lin) continue;
       const LState& st = s.ls[L];
       const uint8_t* K = ref ? (const uint8_t*)st.Kf : (const uint8_t*)st.K;
       const uint8_t* V = ref ? (const uint8_t*)st.Vf : (const uint8_t*)st.V;
@@ -452,9 +471,10 @@ bool Flash::load_pos(State& s0, int p0, int p1, const void* src) {
   if (p0 < 0 || p1 > s.ctx || p0 > p1) return false;
   const uint8_t* d = (const uint8_t*)src;
   const size_t es = ref ? 4 : 2, row = (size_t)c.HD * es, ixr = (size_t)c.IXD * es;
+  if (mtp) mtp_state(s);
   for (int p = p0; p < p1; p++)
-    for (int L = 0; L < c.NL; L++) {
-      if (lw[L].lin) continue;
+    for (int L = 0; L < c.NL + (mtp ? 1 : 0); L++) {
+      if (L < c.NL && lw[L].lin) continue;
       LState& st = s.ls[L];
       uint8_t* K = ref ? (uint8_t*)st.Kf : (uint8_t*)st.K;
       uint8_t* V = ref ? (uint8_t*)st.Vf : (uint8_t*)st.V;
@@ -467,8 +487,8 @@ bool Flash::load_pos(State& s0, int p0, int p1, const void* src) {
       d += ixr;
     }
   S = &s;  // the blocks these positions complete (the raw keys before p0 are the caller's: the same tokens)
-  for (int L = 0; L < c.NL; L++)
-    if (!lw[L].lin)
+  for (int L = 0; L < c.NL + (mtp ? 1 : 0); L++)
+    if (L == c.NL || !lw[L].lin)
       for (int p = p0; p < p1; p++)
         if ((p + 1) % c.ratio == 0) pool_key(L, p / c.ratio);
   return true;
@@ -883,9 +903,9 @@ void Flash::gdn_step(int L, const float* xh, float* y) {
   T->attn_out += ms_since(t2);
 }
 
-void Flash::qsa_step(int L, const float* xh, float* y) {
+void Flash::qsa_step(int L, const float* xh, float* y, int pos_) {
   const Lw& W = lw[L];
-  const int HD = c.HD, pos = S->pos;
+  const int HD = c.HD, pos = pos_ < 0 ? S->pos : pos_;
   if (pos >= S->ctx) {
     fprintf(stderr, "context full (%d tokens)\n", S->ctx);
     abort();
@@ -966,6 +986,7 @@ void Flash::step(State& s0, int32_t tok, Want want) {
   S = (FState*)&s0;
   greedy_ = -1;
   const int H = c.H, N = c.N();
+  if (mtp) mtp_feed(S->pos, tok);  // the draft head's pending position (its next token is this one)
   auto t0 = clk::now();
   stage_mark(ST_EMBED);
   {  // the n-gram rows first: their reads run while the embedding and layer 0 compute
@@ -998,6 +1019,7 @@ void Flash::step(State& s0, int32_t tok, Want want) {
       for (int i = 0; i < H; i++) hyp[(size_t)s * H + i] = __builtin_fmaf(blk[i], inj2[s], hyp[(size_t)s * H + i]);
   }
   cur_inj2 = nullptr;
+  if (mtp) mtp_tap(S->pos, hyp.data());
   if (want != Want::NONE) {
     hc_step(fin, hyp.data(), x.data(), nullptr);
     head_step(x.data(), want);
@@ -1109,7 +1131,20 @@ bool Flash::set_option(const std::string& name, const std::string& value, std::s
     fast_head = true;
     return true;
   }
-  if (name == "head_topk") return (head_topk = std::min(std::stoi(value), ScreenHead::KMAX)), true;
+  if (name == "head_topk") {
+    head_topk = std::min(std::stoi(value), ScreenHead::KMAX);
+    if (mtp) mtp->head_k = std::max(1, head_topk);  // drafts through the screened head at the sampler's k
+    return true;
+  }
+  if (name == "draft_head") return std::stoi(value) <= 0 || load_mtp(err);  // Qwen4's MTP layer (mtp.cpp)
+  if (name == "draft_ctx" || name == "draft_exact" || name == "draft_q8") return true;  // (Inkling's head's; the state's ctx here)
+  if (name == "mtp_kv_only") {  // committed positions: the K, V and indexer key only (1, default) or the whole layer (0)
+    mtp_kv_only = std::stoi(value) != 0;
+    if (mtp) mtp->kv_only = mtp_kv_only;
+    return true;
+  }
+  if (name == "mtp_ngram_ahead") return mtp ? (mtp->ngram_ahead = std::stoi(value) != 0, true) : (err = "mtp_ngram_ahead: load the draft head first", false);
+  if (name == "draft_logits_depths") return mtp ? (mtp->logits_depths = std::stoi(value), true) : (err = "draft_logits_depths: load the draft head first", false);
   if ((name == "prefill_batched_always" && std::stoi(value) == 0) || (name == "prefill_record" && value.empty())) return true;  // off
   if (name == "prefill_batched_always" || name == "prefill_record")  // refused, not ignored
     return (err = name + ": not implemented for qwen4_exp's prefill"), false;
@@ -1131,6 +1166,14 @@ std::string Flash::stats_json(int ntok) const {
     o << ",\"fast_head\":{\"candidates_per_token\":" << sh.n_cand / nc << ",\"coarse_ms\":" << sh.ms_coarse / nc << ",\"exact_ms\":" << sh.ms_exact / nc << "}";
   }
   if (V) o << ",\"verify\":" << verify_json();
+  if (mtp) {
+    const Mtp& M = *mtp;
+    o << ",\"draft_head\":{\"kind\":\"mtp\",\"calls\":" << M.calls << ",\"drafted_by_depth\":[";
+    for (int k = 0; k < 8; k++) o << (k ? "," : "") << M.drafted[k];
+    o << "],\"positions_full\":" << M.full << ",\"positions_kv_only\":" << M.kvonly << ",\"ms_draft\":" << M.ms << ",\"ms_feed\":" << M.ms_feed
+      << ",\"ms_draft_per_call\":" << M.ms / std::max(1L, M.calls) << ",\"ms_feed_per_token\":" << M.ms_feed / n
+      << ",\"kv_only\":" << (M.kv_only ? "true" : "false") << ",\"head_k\":" << M.head_k << ",\"memory_gb\":" << draft_head_bytes() / 1e9 << "}";
+  }
   o << "}";
   return o.str();
 }
@@ -1138,6 +1181,10 @@ std::string Flash::stats_json(int ntok) const {
 void Flash::reset_stats() {
   sh.reset_stats();
   ngs.reset_stats();
+  if (mtp) {
+    mtp->full = mtp->kvonly = mtp->calls = 0, mtp->ms = mtp->ms_feed = 0;
+    for (auto& d : mtp->drafted) d = 0;
+  }
 }
 
 ModelMem Flash::mem(const State& s0) const {

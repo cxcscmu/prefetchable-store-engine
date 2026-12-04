@@ -8,6 +8,8 @@
 //   ms_derive router   DIR ROUTER_ID [--bits 8|4] [--split] [--out FILE] [--ref FILE]
 //   ms_derive router-file ROUTER.safetensors OUT [--bits 8|4] [--split] [--ref FILE]
 //   ms_derive embeddings DIR --out FILE
+//   ms_derive mtp DIR [--out FILE]
+//       mtp_q8, Qwen4's MTP layer as the draft head's file (derive.h derive_mtp), from mtp.safetensors
 //       the manifest's embedding tensor alone (model.embedding: file / tensor / dtype), bytes copied unchanged into a
 //       one-tensor safetensors file: the phone layout's embeddings.safetensors (no bf16 resident on the device)
 //
@@ -33,7 +35,8 @@ static int usage() {
           "       ms_derive resident DIR --bits 4 --from-calibrated FILE --out FILE [--ref FILE]\n"
           "       ms_derive router DIR ROUTER_ID [--bits 8|4] [--split] [--out FILE] [--ref FILE]\n"
           "       ms_derive router-file ROUTER.safetensors OUT [--bits 8|4] [--split] [--ref FILE]\n"
-          "       ms_derive embeddings DIR --out FILE\n");
+          "       ms_derive embeddings DIR --out FILE\n"
+          "       ms_derive mtp DIR [--out FILE]\n");
   return 2;
 }
 
@@ -102,7 +105,7 @@ int main(int argc, char** argv) {
   }
   std::string err, expect_sha;
   DeriveStats st;
-  if (cmd == "resident" || cmd == "router") {
+  if (cmd == "resident" || cmd == "router" || cmd == "mtp") {
     if (pos.empty() || (cmd == "router" && pos.size() < 2)) return usage();
     Manifest m;
     if (!m.load(pos[0], err)) {
@@ -111,7 +114,10 @@ int main(int argc, char** argv) {
     }
     Derived d;
     std::string src;
-    if (cmd == "resident") {
+    if (cmd == "mtp") {
+      const Derived* x = m.derived_of("mtp_q8");
+      d = x ? *x : Derived{"mtp_q8", "dmres1", "", {"mtp.safetensors"}};
+    } else if (cmd == "resident") {
       const std::string rid = bits == 4 ? "resident_q4" : "resident_q8";
       const Derived* x = m.derived_of(rid);
       d = x ? *x : Derived{rid, "dmres1", "", {"resident.safetensors"}};
@@ -133,7 +139,8 @@ int main(int argc, char** argv) {
     }
     printf("%s -> %s\n", d.id.c_str(), out.c_str());
     if (!cal.empty()) printf("  calibrated 4-bit matrices from %s\n", cal.c_str());
-    bool ok = cmd == "resident" ? derive_resident(m, out, st, err, bits, cal) : derive_router(src, out, bits, split, st, err);
+    bool ok = cmd == "mtp" ? derive_mtp(m, out, st, err)
+              : cmd == "resident" ? derive_resident(m, out, st, err, bits, cal) : derive_router(src, out, bits, split, st, err);
     if (!ok) {
       fprintf(stderr, "failed: %s\n", err.c_str());
       return 1;

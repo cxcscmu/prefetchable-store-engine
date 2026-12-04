@@ -520,6 +520,16 @@ bool Flash::span_run(const int32_t* ids, int n, bool want_last, const std::vecto
     hc_step(fin, P.hyp.data() + (size_t)(n - 1) * N, xl.data(), nullptr);
     head_step(xl.data(), Want::LAST);
   }
+  if (mtp && ver) {  // the draft head: the pass's final streams and ids, fed at commit for the kept positions
+    mtp->vtap.assign(P.hyp.data(), P.hyp.data() + (size_t)n * N);
+    for (int i = 0; i < n; i++) mtp->vid[i] = ids[i];
+    mtp->vn = n, mtp->vpos0 = S->pos;
+  } else if (mtp) {  // the draft head: every position of the span (its token known) goes in
+    for (int i = 0; i < n; i++) {
+      mtp_feed(S->pos + i, ids[i]);
+      mtp_tap(S->pos + i, P.hyp.data() + (size_t)i * N);
+    }
+  }
   S->ng_ctx[0] = P.hist[n];
   S->ng_ctx[1] = P.hist[n + 1];
   S->pos += n;
@@ -776,7 +786,14 @@ void Flash::commit(State& s0, int a) {
     W8.ms_rollback += ms_since(t0);
   }
   std::memcpy(lgts.data(), W8.lg.data() + (size_t)(a - 1) * c.V, sizeof(float) * c.V);
-  greedy_ = fast_head ? ver_best[a - 1] : -1;  // (the screened head's argmax of the last kept position; -1: the full head's logits)
+  greedy_ = fast_head ? ver_best[a - 1] : -1;
+  if (mtp && mtp->vn) {  // the draft head: the kept positions go in (the rest were never fed)
+    for (int i = 0; i < a; i++) {
+      mtp_feed(mtp->vpos0 + i, mtp->vid[i]);
+      mtp_tap(mtp->vpos0 + i, mtp->vtap.data() + (size_t)i * N);
+    }
+    mtp->vn = 0;
+  }  // (the screened head's argmax of the last kept position; -1: the full head's logits)
   core->chunk_commit(a);
 }
 

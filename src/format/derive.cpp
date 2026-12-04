@@ -350,7 +350,87 @@ bool resident_qwen4_exp(Ctx& c, const Manifest& m, Rule F, int bits = 8, const S
   return hc("fhc", P + "hyper_connection_mixer", false) && lin("head", "lm_head.weight");
 }
 
+// rows [r0, r0 + R) of a tensor viewed as [rows, C] (a fused 3-D expert tensor: one expert's matrix), as NAME.q4 / .q
+bool put_q_rows(Ctx& c, const std::string& name, const StTensor& t, int64_t r0, int64_t R, int64_t C, Rule rule, int bits) {
+  const int64_t es = t.dtype == "F32" ? 4 : 2, NG = C / 64, cb = bits == 8 ? C : C / 2;
+  std::vector<uint8_t> src(R * C * es), codes(R * cb);
+  std::vector<uint16_t> S(R * NG), B(R * NG);
+  const uint64_t off = c.st.data_offset(t) + (uint64_t)(r0 * C * es);
+  for (uint64_t got = 0, want = R * C * es; got < want;) {
+    const ssize_t k = pread(c.st.fd, src.data() + got, want - got, off + got);
+    if (k <= 0) return fail(c, "short read of " + t.name);
+    got += k;
+  }
+  quantize_rows(src.data(), src_of(t), (int)R, (int)C, bits, rule, codes.data(), S.data(), B.data(), 0, (int)R, &c.s.q);
+  if (!c.w.add(name + (bits == 8 ? ".q" : ".q4"), "u8", codes.data(), codes.size(), {R, cb}) || !c.w.add(name + ".s", "f16", S.data(), S.size() * 2, {R, NG}) ||
+      !c.w.add(name + ".b", "f16", B.data(), B.size() * 2, {R, NG}))
+    return fail(c, "write failed: " + name);
+  c.s.matrices++;
+  c.s.tensors += 3;
+  return true;
+}
+
 }  // namespace
+
+// Qwen4's MTP layer (mtp.safetensors, the converter's copy of the release's mtp.* tensors) as the engine's draft head file
+// (DMENGRES1, cfg kind qwen4_mtp): the dense matrices by the resident's 8-bit rule (q8_rule; >= 64 outputs and inputs a
+// multiple of 64, the router and the narrow ones kept as released, bf16), the zero-centred norms + 1 in f32, and the
+// layer's routed experts held in memory as 4-bit affine g64 (the store's rule: MLX affine from the bf16 values, scale
+// (max - min) / 15, bias min, both f16), per expert E: e.E.g, e.E.u [I, H], e.E.d [H, I]. Names as the main layers' with
+// the prefix "m." (m.ahc_*, m.mhc_*, m.q, m.k, m.v, m.o, m.qn, m.kn, m.ix, m.ixqn, m.ixkn, m.router, m.sg, m.su, m.sd,
+// m.shgate), the input fusion m.fce, m.fch [H, H], m.nemb [H], m.nhid [HC H], the final mixer m.fhc_*.
+bool derive_mtp(const Manifest& m, const std::string& out_path, DeriveStats& st, std::string& err) {
+  auto t0 = std::chrono::steady_clock::now();
+  SafeTensors src;
+  if (!src.open(m.dir + "/mtp.safetensors", err)) return false;
+  const Json& qr = m.raw["resident"]["q8_rule"];
+  const Rule F = qr["input_cast"].str_or("f16") == "bf16" ? Rule::BF16 : Rule::F16;
+  const Json& tc = m.config.get("text_config") ? m.config["text_config"] : m.config;
+  DmWriter w;
+  if (!w.open(out_path, err)) return false;
+  w.cfg("kind", "qwen4_mtp");
+  w.cfg("layers", std::to_string(tc["mtp_num_hidden_layers"].i(1)));
+  Ctx c{src, w, st, err};
+  auto lin = [&](const std::string& name, const std::string& key) {
+    const StTensor* t = need(c, key);
+    if (!t) return false;
+    if (t->shape.size() != 2) return fail(c, key + ": not a matrix");
+    return t->shape[0] >= 64 && t->shape[1] % 64 == 0 ? put_q(c, name, key, F) : put_bf16(c, name, key);
+  };
+  auto hc = [&](const std::string& name, const std::string& pre, bool combine) {
+    return put_f32(c, name + "_n", pre + ".hc_norm.weight", true) && lin(name + "_d", pre + ".input_mix_weight_down.weight") &&
+           lin(name + "_u", pre + ".input_mix_weight_up.weight") && (!combine || lin(name + "_i", pre + ".block_inject_weight.weight"));
+  };
+  const std::string p = "mtp.layers.0.", a = p + "self_attn.", mm = p + "mlp.";
+  bool ok = lin("m.fce", "mtp.fc_embedding.weight") && lin("m.fch", "mtp.fc_hidden.weight") &&
+            put_f32(c, "m.nemb", "mtp.pre_fc_norm_embedding.weight", true) && put_f32(c, "m.nhid", "mtp.pre_fc_norm_hidden.weight", true) &&
+            hc("m.ahc", p + "attn_hyper_connection", true) && hc("m.mhc", p + "mlp_hyper_connection", true) &&
+            hc("m.fhc", "mtp.hyper_connection_mixer", false) && lin("m.q", a + "q_proj.weight") && lin("m.k", a + "k_proj.weight") &&
+            lin("m.v", a + "v_proj.weight") && lin("m.o", a + "o_proj.weight") && put_f32(c, "m.qn", a + "q_norm.weight", true) &&
+            put_f32(c, "m.kn", a + "k_norm.weight", true) && lin("m.ix", a + "indexer.index_qk_proj.weight") &&
+            put_f32(c, "m.ixqn", a + "indexer.q_layernorm.weight", true) && put_f32(c, "m.ixkn", a + "indexer.k_layernorm.weight", true) &&
+            put_bf16(c, "m.router", mm + "gate.weight") && lin("m.sg", mm + "shared_expert.gate_proj.weight") &&
+            lin("m.su", mm + "shared_expert.up_proj.weight") && lin("m.sd", mm + "shared_expert.down_proj.weight") &&
+            lin("m.shgate", mm + "shared_expert_gate.weight");
+  if (ok) {
+    const StTensor *gu = need(c, mm + "experts.gate_up_proj"), *dn = need(c, mm + "experts.down_proj");
+    if (!gu || !dn) return false;
+    if (gu->shape.size() != 3 || dn->shape.size() != 3 || gu->shape[0] != dn->shape[0] || gu->shape[1] != 2 * dn->shape[2] ||
+        gu->shape[2] != dn->shape[1] || gu->shape[2] % 64 || dn->shape[2] % 64)
+      return fail(c, "mtp experts: unexpected shapes");
+    const int64_t NE = gu->shape[0], I = dn->shape[2], H = dn->shape[1];
+    w.cfg("experts", std::to_string(NE));
+    w.cfg("inter", std::to_string(I));
+    for (int64_t e = 0; ok && e < NE; e++) {
+      const std::string n = "m.e." + std::to_string(e) + ".";
+      ok = put_q_rows(c, n + "g", *gu, e * 2 * I, I, H, Rule::BF16, 4) && put_q_rows(c, n + "u", *gu, e * 2 * I + I, I, H, Rule::BF16, 4) &&
+           put_q_rows(c, n + "d", *dn, e * H, H, I, Rule::BF16, 4);
+    }
+  }
+  if (!ok || !w.close(err)) return false;
+  st.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+  return true;
+}
 
 bool derive_resident(const Manifest& m, const std::string& out_path, DeriveStats& st, std::string& err, int bits,
                      const std::string& calibrated) {

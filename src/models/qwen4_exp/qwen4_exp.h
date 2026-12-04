@@ -22,6 +22,7 @@
 // 4-bit experts, bf16 router and small gates, int8 n-gram rows exactly widened); matvec activations I16 by default. K and
 // V and the raw indexer keys in fp16 (fp32 in the reference path, --prec f32).
 #pragma once
+#include <array>
 #include <atomic>
 #include <memory>
 #include <string>
@@ -117,6 +118,42 @@ struct NGramHash {
   void rows(const int32_t* ctx, int32_t cur, int64_t* out) const;
 };
 
+// Qwen4's MTP layer as the engine's draft head (mtp.cpp; set_option draft_head). From sglang's qwen4_exp_mtp.py
+// (Qwen4ExpForCausalLMMTP, main, 2026-12): at position p the input streams are fc_embedding(norm_e(embed(x_{p+1}))) +
+// fc_hidden(norm_h(h_p)_s) per stream s, with h_p the main model's final streams [HC, H] before its final mixer and
+// norm_h one RMSNorm over all HC x H values (GemmaRMSNorm(hc * hidden); llama.cpp normalises per stream instead); then
+// one QSA decoder layer with hyper-connections and its own MoE (no PLE), its own final mixer, the model's output head.
+// A chained draft feeds the layer's own output streams as h with the drafted token, one position later (the positions
+// are the main model's: sglang's draft extend shifts the ids left and keeps the positions). Committed positions are fed
+// as they are committed (the K, V and indexer key only, by default: mtp_kv_only), the last committed position's streams
+// kept until its next token is known; a draft runs that position in full, then the chain on speculative positions,
+// which the committed ones overwrite later.
+struct Mtp {
+  ResFile R;
+  HCw fin;
+  Weight fce, fch;
+  const float *nemb = nullptr, *nhid = nullptr;
+  std::vector<std::array<Weight, 3>> ex;  // [NE] the layer's routed experts in memory (4-bit affine): gate, up, down
+  int NE = 0, I = 0;
+  std::vector<float> tap;  // the streams [N] of position tap_pos (-1: none) whose next token is not yet known
+  int tap_pos = -1, done = 0;  // positions [0, done) have the layer's K, V and indexer key from committed data
+  std::vector<float> vtap;  // a verify pass's streams [TMAX][N] and ids, fed at commit
+  int32_t vid[8] = {0};
+  int vn = 0, vpos0 = 0;
+  bool kv_only = true;      // committed positions: the K, V and indexer key only (the rest of the layer is not needed)
+  int head_k = 1;           // the screened head's k for drafts (greedy 1; the sampler's k when one is set)
+  int logits_depths = 0;    // the port check: every depth's logits from the full head into logits1 [depths][V]
+  bool ngram_ahead = true;  // the drafted positions' n-gram rows read while the verify pass is prepared (their ids are known)
+  std::shared_ptr<RowStore::Batch> ng_ahead;  // (held until the next draft: the reads land in the file cache meanwhile)
+  std::vector<float> x, o, mix, blk, fe, nh, xf, lg, rl, act, y;
+  std::vector<std::vector<float>> ya;  // per pick: the expert's activation and output
+  XBuf xh, xe2, xs;                     // inputs: the layer's [H], the embedding's norm [H], a stream's norm [H]
+  std::vector<XBuf> xd;                 // per pick: the down projection's input [I]
+  Times t;                              // the layer's own stages (the model's counters keep the main model's)
+  long full = 0, kvonly = 0, calls = 0, drafted[8] = {0};
+  double ms = 0, ms_feed = 0;
+};
+
 // the prompt path's state of this model (the shared options, the scratch bound among them: dmeng/prefill.h PrefillOpts,
 // their values from the manifest)
 struct PrefillExtra {
@@ -174,6 +211,20 @@ struct Flash : Model {
   static constexpr int TMAX = 8;
   struct Ver;
   std::shared_ptr<Ver> V;
+  // the MTP draft head (mtp.cpp); null until set_option("draft_head")
+  std::unique_ptr<Mtp> mtp;
+  bool mtp_kv_only = true;
+  bool load_mtp(std::string& err);
+  void mtp_state(FState& s);                  // its K / V / indexer state in s.ls[NL] (allocated on first use)
+  void mtp_feed(int pos, int32_t tok);        // the token at pos is known: the pending streams of pos - 1 go in
+  void mtp_tap(int pos, const float* streams);  // the final streams of committed position pos
+  // one position of the layer: input streams from (tok, h) at position p; full: the whole layer and its output streams
+  // into M.o (else the K, V and indexer key only)
+  void mtp_layer(int p, int32_t tok, const float* h, bool full);
+  void mtp_moe(const float* x, float* y);
+  int mtp_head(const float* xf, int k, float* lg, float* prob);  // the drafted token from the final mixer's output
+  int draft_head(int32_t tok, int max, float thr, int32_t* out, float* prob, float* logits1) override;
+  size_t draft_head_bytes() const override;
   int ver_best[TMAX] = {-1, -1, -1, -1, -1, -1, -1, -1};  // the screened head's argmax per position of the last verify
 
   Flash();
@@ -237,7 +288,7 @@ struct Flash : Model {
   // the per-layer decode blocks
   void hc_step(const HCw& w, const float* hyper, float* mixed, float* inj);
   void gdn_step(int L, const float* x, float* y);
-  void qsa_step(int L, const float* x, float* y);
+  void qsa_step(int L, const float* x, float* y, int pos = -1);  // pos < 0: S->pos
   void ple_step(int L, const float* hyper, float* out, bool commit);
   void head_step(const float* x, Want want);
   // the batched prefill (prefill.cpp)
