@@ -104,6 +104,16 @@ and Inkling 2 Mini declare `approx:drop:w=0.15` (measured on the iPhone: `modes.
 alone declares a capped form, `approx:drop:w=0.13:mass=0.13:late=-1` (its calibration: `modes.fast.calibration`): the
 heaviest missing picks are read until those left out weigh at most `mass`, and a light pick in flight is left out
 (`late=-1`; the default waits for it).
+An experimental second rule, `approx:mix[:w=W][:w8=X][:k8=K][:k8n=N][:share=F]`, needs light copies of the experts
+(`experts.lite` in FORMAT.md, made by `python/convert/qwen3_5_moe/lite.py`; the FP8 store's `aff4_g64` copies): a pick
+whose full record is in memory or in flight is computed from it; a missing pick among the top `K` (default 1) or of
+released weight over `X` (0.25) is read in full and waited for; another missing pick is computed from its light copy,
+held or read now when its weight is over `W` (0.1), and left out when it is lighter and no copy is held. The kept picks
+keep their released weights. Names the routers rank `N` (2) and lower read light copies; the run-ahead's names follow
+`K` and `X`. `F` (0.5) of the expert budget holds light copies (per layer, a decayed use count), the rest full records.
+Prompts and verify passes stay as in `approx:drop` (full records; the drop rule in a verify pass). No manifest declares
+it; without light copies it runs as `approx:drop:w=W`, said once on stderr. Counters: the run JSON's `approx.mix`
+(picks computed full / light / left out, MB read full / light, names, waits, per token).
 A profile can declare a mode's `engine` of its own (`profiles.<p>.modes.<mode>`, below), over this one for that profile.
 
 ## `profiles`

@@ -33,6 +33,7 @@ constexpr int MAXK = 16;
 // ------------------------------------------------------------------------------------------------ fast mode's rule
 void Approx::reset_stats() {
   steps = w_replaced = n_replaced = n_read_now = w_read_now = n_late_waited = n_late_dropped = 0;
+  n_full = n_lite = n_lite_read = 0;
   steps_replaced = w_replaced_max = 0;
   for (auto& h : w_hist) h = 0;
   w_tok_cur = 0;
@@ -43,7 +44,10 @@ bool Approx::preset(const std::string& spec) {
   // drop[:k=v...]: the leave-out rule, then its threshold by key (a model's manifest declares fast mode this way): w =
   // read_w; Flash-Next's capped form also mass = read_mass and late = -1 (a light pick in flight is not waited for)
   const size_t c = spec.find(':');
-  if (spec.substr(0, c) != "drop") return false;
+  const std::string rule = spec.substr(0, c);
+  if (rule != "drop" && rule != "mix") return false;
+  mix = rule == "mix";
+  w8 = 0.25, share = 0.5, k8 = 1, k8n = 2;
   late_ms = 1000;  // a missing pick of weight <= 0.1 is left out (no substitute, no renormalisation of the kept weights);
   read_w = 0.1;    // a pick in flight is waited for
   read_mass = 2;
@@ -59,6 +63,10 @@ bool Approx::preset(const std::string& spec) {
     if (end == kv.c_str() + q + 1 || *end) return false;
     if (k == "w") read_w = v;
     else if (k == "mass") read_mass = v;
+    else if (mix && k == "w8") w8 = v;
+    else if (mix && k == "k8" && v >= 0 && v == std::floor(v)) k8 = (int)v;
+    else if (mix && k == "k8n" && v >= 0 && v == std::floor(v)) k8n = (int)v;
+    else if (mix && k == "share" && v > 0 && v < 1) share = v;
     else if (k == "late" && (v < 0 || v >= 1000)) late_ms = v;  // waited for (>= 1000, the default) or not (< 0)
     else return false;
     i = j + 1;
@@ -77,7 +85,10 @@ const char* Approx::presets_help() {
   return "drop (a missing pick of released weight <= 0.1 is left out: no substitute, the kept picks keep their released "
          "weights; a heavier one is read and waited for; a pick whose read is in flight is waited for), followed by :w=W "
          "for another weight; Flash-Next's capped form adds :mass=M:late=-1 (then the heaviest missing picks are read until "
-         "those left out weigh <= M; a light pick in flight is left out)";
+         "those left out weigh <= M; a light pick in flight is left out); or mix[:w=W][:w8=X][:k8=K][:k8n=K][:share=F] (a "
+         "folder with light copies of its experts: a missing pick in the top K (1) or of weight > X (0.25) is read in full, "
+         "another one computed from its light copy, held or read when its weight > W (0.1), else left out; names ranked "
+         ">= k8n (2) read light copies; F (0.5) of the expert budget holds light copies)";
 }
 
 // ------------------------------------------------------------------------------------------------ setup
@@ -91,6 +102,7 @@ bool Core::set_option(const std::string& name, const std::string& value, std::st
 bool Core::init(const ModelInfo& info, const CoreOpts& opts, const std::string& dir, std::string& err) {
   mi = info;
   o = opts;
+  dir_ = dir;
   H = mi.hidden;
   NE = mi.experts;
   K = mi.top_k;
@@ -196,6 +208,9 @@ bool Core::init(const ModelInfo& info, const CoreOpts& opts, const std::string& 
 void Core::reset_stats() {
   cache.st = CacheStats();
   ns.reset_stats();
+  lite.n_hit = lite.n_late = lite.n_read = lite.n_pf_issued = lite.n_pf_dropped = lite.n_pf_unused_evicted = lite.n_dropped_for_full = 0;
+  lite.bytes_urgent = lite.bytes_pf = 0;
+  lite.wait_ms = 0;
   std::fill(wait_step.begin(), wait_step.end(), 0.0);
   std::fill(miss_step.begin(), miss_step.end(), 0);
   std::fill(wait_unnamed_step.begin(), wait_unnamed_step.end(), 0.0);
@@ -847,8 +862,41 @@ void Core::moe_step(int step, const float* x, float* y, const MoeView& v) {
   if (pick_log) log_picks(pos, step, picks.data() + (size_t)step * K);
   t.router += ms_since(t0);
   if (cancel_stale) cache.cancel_stale(now(step) - 1);
+  if (ns.mix && !mix_tried_) mix_setup();
   if (ns.on && !(force && pos < force_n)) approx(step, x, y, v);
   else lossless(step, x, y, v);
+}
+
+// The mix rule's light copies (LiteStore), set up at its first step: `share` of the expert budget moves from the main
+// cache to the copies (a later run-time budget is applied to the main cache less the copies' bytes), the copies' reads
+// go through the main cache's readers as one more pool, and lower-ranked names go to the copies. Without light copies
+// in the folder the rule is the drop rule (said once).
+void Core::mix_setup() {
+  mix_tried_ = true;
+  const ExpertFormat& LF = mi.lite;
+  std::string err;
+  if (!LF.rec || mi.lite_layer_file.empty()) err = "this folder declares no light copies (manifest experts.lite)";
+  else if (cache.npools >= Cache::MAXP) err = "no reader pool left for the light copies";
+  else if (cache.mem == Mem::FILE) err = "not with --mem file";
+  if (err.empty()) {
+    const int64_t B = cache.budget_bytes();
+    lite.split = cache.split;
+    lite.skip_reads = cache.skip_reads;
+    lite.half_life = cache.half_life;
+    if (lite.init(mi.layers, NE, K, dir_, mi.lite_layer_file, LF.rec, (int64_t)(ns.share * (double)B), cache.mem, err)) {
+      lite.pool_id = cache.npools;
+      lite.rd = &cache.rd;
+      cache.pend_[lite.pool_id] = lite.pending.get();
+      cache.set_budget(B - lite.bytes());
+      cache.apply_budget();
+      cache.budget_reserved = lite.bytes();
+      cache.lite = &lite;
+      cache.lite_k8n = ns.k8n;
+      return;
+    }
+  }
+  fprintf(stderr, "dmeng: approx:mix: %s: the drop rule only (approx:drop:w=%g)\n", err.c_str(), ns.read_w);
+  ns.mix = false;
 }
 
 void Core::lossless(int step, const float* x, float* y, const MoeView& v) {
@@ -1028,9 +1076,9 @@ void Core::ra_predict(int step, const MoeView& v, const bool* done, const float*
   ra.pslot.assign(ra.pred.size(), -1);
   // fast mode: name only what the real pass would read, by the mode's own rule on the speculative routing weights (a
   // missing pick of weight > read_w, then the largest missing until the missing weight <= read_mass); exact: all
-  bool nm[2 * MAXK + 64];
+  bool nm[2 * MAXK + 64], heavy[2 * MAXK + 64];  // heavy: the mix rule reads it in full (top k8, or weight > w8)
   const int npn = std::min<int>(std::min<int>((int)ra.pred.size(), ra_k), 2 * MAXK + 64);
-  for (int i = 0; i < npn; i++) nm[i] = true;
+  for (int i = 0; i < npn; i++) nm[i] = true, heavy[i] = i < ns.k8;
   if (ns.on && npn > 0 && (int)ra_lgv.size() >= NE) {
     const int kk = std::min(K, npn);
     double fr[MAXK];
@@ -1067,12 +1115,15 @@ void Core::ra_predict(int step, const MoeView& v, const bool* done, const float*
     for (int i = 0; i < npn; i++) {
       nm[i] = i < kk && must[i];
       if (!nm[i] && ra.absent[ra.pred[i]]) ra.withheld += 1;
+      heavy[i] = i < ns.k8 || (i < kk && fr[i] > ns.w8);
     }
   }
   const long abs = now(s1);
   for (size_t i = 0; i < ra.pred.size() && (int)i < ra_k; i++)
     if (ra.absent[ra.pred[i]] && nm[i]) {
+      if (cache.lite) cache.name_rank = heavy[i] ? -1 : 1 << 20;  // the mix rule: a light pick's name reads its light copy
       ra.pslot[i] = cache.name(L1, ra.pred[i], abs, ra_reserve);
+      cache.name_rank = -1;
       ra.issued += ra.pslot[i] >= 0;
       ra.refused += ra.pslot[i] < 0;
     }
@@ -1179,9 +1230,11 @@ void Core::approx(int step, const float* x, float* y, const MoeView& v) {
   if (cache.hazard_evict) cache.pre_use(L, pk, K, tok_clock);
   struct Ch {
     int e, rank, slot, row;
-    int kind;  // 0 landed, 1 in flight and waited for, 3 read now
+    int kind;  // 0 landed, 1 in flight and waited for, 3 read now; the mix rule's light copy: 4 held, 5 read now
     bool done;
+    int ls = -1;  // the light copy's slot (kinds 4, 5)
   };
+  const bool mix = ns.mix && cache.lite;
   Ch ch[MAXK];
   int stt[MAXK];
   bool must[MAXK] = {false}, dropped[MAXK] = {false};
@@ -1238,7 +1291,28 @@ void Core::approx(int step, const float* x, float* y, const MoeView& v) {
         cache.unpin(L, ch[j].slot);
         ns.n_late_dropped++;
       }
-    } else if (must[j]) {
+    } else if (mix && !(j < ns.k8 || frac[j] > ns.w8) && (lite.slot_of(L, pk[j]) >= 0 || must[j])) {
+      // the mix rule: a light pick from its light copy, held (landed or in flight) or read now
+      int ls = lite.slot_of(L, pk[j]);
+      bool fresh = false;
+      if (ls >= 0) {
+        lite.s[ls].pins++;
+        (lite.ready(ls) ? lite.n_hit : lite.n_late)++;
+      } else {
+        ls = lite.take(L, pk[j], now(step));
+        fresh = ls >= 0;
+        if (fresh) ns.n_lite_read++;
+      }
+      if (ls >= 0) {
+        ch[j].ls = ls;
+        ch[j].kind = fresh ? 5 : 4;
+      } else {  // (every light slot of the layer pinned: read in full)
+        ch[j].slot = take_slot(L, pk[j], step);
+        ch[j].kind = 3;
+        ns.n_read_now++;
+        ns.w_read_now += frac[j];
+      }
+    } else if (must[j] || (mix && (j < ns.k8 || frac[j] > ns.w8))) {  // (mix: a heavy pick is read in full)
       ch[j].slot = take_slot(L, pk[j], step);
       ch[j].kind = 3;
       ns.n_read_now++;
@@ -1264,6 +1338,15 @@ void Core::approx(int step, const float* x, float* y, const MoeView& v) {
     for (int i = 0; i < K; i++) {
       Ch& q = ch[i];
       if (q.done || dropped[i]) continue;
+      if (q.ls >= 0) {  // a light copy
+        if (!lite.ready(q.ls)) continue;
+        mi.lite.mats(lite.rec_of(q.ls), jb[n].gu, jb[n].up, jb[n].dn);
+        jb[n].inter = F.I;
+        jb[n].slot_out = q.row;
+        n++;
+        q.done = true;
+        continue;
+      }
       if (!cache.ready(L, q.slot)) continue;
       F.mats(cache.rec(L, q.slot), jb[n].gu, jb[n].up, jb[n].dn);
       jb[n].inter = F.I;
@@ -1279,12 +1362,19 @@ void Core::approx(int step, const float* x, float* y, const MoeView& v) {
     int wj = -1;
     for (int j = 0; j < K; j++) {
       dn[j] = ch[j].done;
-      if (wj < 0 && !dropped[j] && !ch[j].done && !cache.ready(L, ch[j].slot)) wj = j;
+      if (wj < 0 && !dropped[j] && !ch[j].done && (ch[j].ls >= 0 ? !lite.ready(ch[j].ls) : !cache.ready(L, ch[j].slot))) wj = j;
     }
-    if (wj >= 0) ra_predict(step, v, dn, pwl, cache.pending_of(L, ch[wj].slot));
+    if (wj >= 0) ra_predict(step, v, dn, pwl, ch[wj].ls >= 0 ? &lite.pending[ch[wj].ls] : cache.pending_of(L, ch[wj].slot));
   }
   for (int j = 0; j < K; j++) {
     Ch& q = ch[j];
+    if (!dropped[j] && !q.done && q.ls >= 0) {  // a light copy in flight
+      const double w0 = lite.wait_ms;
+      lite.wait(q.ls);
+      S.wait_ms += lite.wait_ms - w0;
+      (q.kind == 5 ? S.wait_ms_miss : S.wait_ms_late) += lite.wait_ms - w0;
+      continue;
+    }
     if (dropped[j] || q.done || (q.kind != 1 && q.kind != 3)) continue;
     if (q.kind == 1 && !cache.ready(L, q.slot)) ns.n_late_waited++;
     const double w0 = S.wait_ms;
@@ -1294,16 +1384,19 @@ void Core::approx(int step, const float* x, float* y, const MoeView& v) {
   run_pass(false);
   // the kept released picks in the released ranking's order, with their released weights (equal to weights() when nothing
   // was left out), fixed-order combination
-  int set[MAXK], rows[MAXK], slots[MAXK], nf = 0;
+  int set[MAXK], rows[MAXK], slots[MAXK], nf = 0, nmain = 0, nlite = 0;
   float wf[MAXK];
   for (int j = 0; j < K; j++)
     if (!dropped[j]) {
       set[nf] = ch[j].e;
       rows[nf] = ch[j].row;
-      slots[nf] = ch[j].slot;
+      if (ch[j].ls < 0) slots[nmain++] = ch[j].slot;  // (the main cache's slots: finish_step)
+      else nlite++;
       wf[nf++] = pwl[j];
     }
-  t.bytes_exp += (double)nf * F.touched;
+  t.bytes_exp += (double)nmain * F.touched + (double)nlite * mi.lite.touched;
+  ns.n_full += nmain;
+  ns.n_lite += nlite;
   stage_mark(ST_MOE_COMBINE);
   combine(v, wf, rows, nf, shw_, y);
   for (int i = 0; i < nf && i < K; i++) {
@@ -1323,7 +1416,16 @@ void Core::approx(int step, const float* x, float* y, const MoeView& v) {
     for (int i = 0; i < nf; i++) ut.push_back(set[i]);
   }
   stage_mark(ST_MOE_CACHE);
-  finish_step(step, slots, nf);
+  finish_step(step, slots, nmain);
+  if (mix)
+    for (int j = 0; j < K; j++) {
+      if (!dropped[j] && ch[j].ls >= 0) {
+        lite.use(ch[j].ls, tok_clock);
+        lite.unpin(ch[j].ls);
+      } else if (!dropped[j] && ch[j].kind == 3) {
+        lite.drop(L, ch[j].e);  // a full record read: its light copy's slot is free for another
+      }
+    }
   ns.steps++;
   int nrep = 0;
   for (int j = 0; j < K; j++)

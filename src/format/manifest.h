@@ -26,6 +26,7 @@ struct MatrixLayout {
 struct RecordFormat {
   std::string id, kind;
   int bits = 0, group = 0;
+  std::string scale_dtype;  // fp8_block: bfloat16 (default) or float32
   int64_t record_bytes = 0, record_bytes_used = 0, align = 0;
   std::vector<MatrixLayout> matrices;
   int64_t trailer = -1;
@@ -58,6 +59,8 @@ struct Manifest {
   std::string layer_types, emb_file, emb_tensor, emb_dtype;
   // experts
   std::string layer_file;  // "store/layer_{L:02d}.bin"
+  // optional light copies of the experts (experts.lite: fast mode's mix rule): their record format id and layer files
+  std::string lite_format, lite_layer_file;
   int64_t experts = 0, top_k = 0, page = 0;
   std::string router_rule, activation;
   double route_scale = 1.0;
@@ -100,7 +103,7 @@ struct Manifest {
 };
 
 // The cfg keys each family's Cfg::from reads, and how it reads them ('i' geti / strtol, 'f' getf / strtod -> float,
-// 'd' getf -> double, 's' gets; 'I' an optional integer, absent meaning the family's default).
+// 'd' getf -> double, 's' gets; 'I' an optional integer, 'S' an optional string, absent meaning the family's default).
 const std::vector<std::pair<std::string, char>>& cfg_keys(const std::string& family);
 
 // What a family does with each field of a release's config.json (src/format/config_check.cpp, one table per family):

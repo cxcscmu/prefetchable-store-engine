@@ -74,7 +74,11 @@ void Oracle::name_step(Core& c, int p, int s, long deadline) {
   if (p >= npos || s >= ns) return;
   const int16_t* r = rec.data() + ((size_t)p * ns + s) * k;
   per_step = k;
-  for (int j = 0; j < k; j++) name(c, p, s, r[j], deadline);
+  for (int j = 0; j < k; j++) {
+    c.cache.name_rank = j;
+    name(c, p, s, r[j], deadline);
+    c.cache.name_rank = -1;
+  }
 }
 
 void Oracle::chunk_start(Core& c, int n, const int32_t*, const float* const*) {
@@ -361,7 +365,11 @@ void Routers::finish_z(Core& c, int t, const float* pre, const float* lagr, int 
       const double p0 = std::min(0.95, 8.0 * q16[j]);
       take = (cal_h[j][b] + 2.0 * p0) / (cal_n[j][b] + 2.0) >= tau;
     }
-    if (take) name(c, p, t, n[j], deadline);
+    if (take) {
+      c.cache.name_rank = j;  // (the mix rule: names ranked k8n and below read light copies)
+      name(c, p, t, n[j], deadline);
+      c.cache.name_rank = -1;
+    }
   }
 }
 
@@ -757,7 +765,9 @@ void Xtok::after_router(Core& c, int step) {
       const double p = (cal_h[j][bb[j]] + 2.0 * p0) / (cal_n[j][bb[j]] + 2.0);
       if (p >= tau) {
         c.cache.read_bg = background;
+        c.cache.name_rank = j;
         name(c, c.pos + 1, tg[i], idx[j]);
+        c.cache.name_rank = -1;
         c.cache.read_bg = false;
         named++;
       }

@@ -154,6 +154,7 @@ The expert kernels are chosen by `Fmt` (`include/dmeng/kernels.h`) through `Expe
 |---|---|---|---|---|---|
 | `AFF4` | `affine`, `bits` 4, `group` 64 | two per byte, element 2j in the low nibble | f16 scale and f16 bias per group of 64: `w = code * scale + bias` (MLX affine) | `qwen3_5_moe`, `qwen4_exp` | `mv_aff4`; packed `gemm_aff4_i16` in batched passes; GPU share in prefill; the half-precision `fast` prompt path |
 | `AFF8` | `affine`, `bits` 8, `group` 64 (format id `aff8_g64`) | one per byte, element j in byte j | as `AFF4` | `qwen3_5_moe`, `qwen4_exp` / `qwen4_moe` with `EXPERT_BITS=8` in the converter | `mv_aff8`; packed `gemm_aff8_i16` in batched passes; GPU share in prefill; the half-precision `fast` prompt path |
+| `FP8B` | `fp8_block`, `bits` 8, `group` 128 (format id `fp8_b128`) | E4M3, one per byte, row-major | one bf16 (or fp32, `scale_dtype`) scale per 128 x 128 block, no bias: `w = e4m3 * scale` in fp32 (the release's `weight` x `weight_scale_inv`) | `qwen3_5_moe` from an FP8 release (`Qwen/Qwen3.6-35B-A3B-FP8`), and the qwen4 families from theirs (`EXPERT_FORMAT=fp8`), bytes as released | `mv_fp8b` on the fp16 activation plane; `mv_fp8b_multi` in batched passes (bit-identical per input); no packed or GPU kernel (the GPU share and the half-precision prompt path leave it on the CPU) |
 | `NVFP4` | `nvfp4`, `bits` 4, `group` 16 | E2M1, two per byte, low nibble first | E4M3 per 16 inputs, and a 16-byte f32 trailer (amax and denominator of each matrix) giving the global scale | `inkling2_loop` layers 0-19 | `mv_nvfp4`; packed i8mm kernel from 6 users (`moe_chunk.cpp` `PACK_MIN`); GPU share in prefill |
 | `MXFP8` | `mxfp8`, `bits` 8, `group` 32 | E4M3, one per byte | E8M0 per 32 inputs | `inkling2_loop` layers 20-23 | `mv_mxfp8` on the fp16 activation plane; no packed or GPU kernel |
 
@@ -164,8 +165,9 @@ manifest `experts.layer_format`).
 
 `ExpertFormat::mats` sets the bias views for both affine formats. `qwen3_5_moe` takes either width: `engine_cfg`
 passes the cfg key `rec_bits` 8 for an 8-bit format (absent means 4, so a 4-bit folder's cfg lines are as before),
-`QCfg::from` reads it and `Qwen35::load` sets `Fmt::AFF8`. `qwen4_exp` / `qwen4_moe` take the same key the same way
-(`FCfg::from`, `Flash::load`).
+`QCfg::from` reads it and `Qwen35::load` sets `Fmt::AFF8`. For an `fp8_block` format it passes `rec_kind` `fp8_b128`
+(`fp8_b128_f32` for fp32 scales) and `Qwen35::load` sets `Fmt::FP8B` (`ExpertFormat::scale_f32`). `qwen4_exp` / `qwen4_moe`
+take the same keys the same way (`FCfg::from`, `Flash::load`).
 
 ### Quantise or copy
 
@@ -173,7 +175,10 @@ If the release ships its experts in a format of the table, copy the bytes (as `p
 records are the release's, and `check.py` can require byte equality with it. If it ships bf16, quantise to `AFF4` with
 the Qwen converters' `q4` (`python/convert/qwen3_5_moe/convert.py`): MLX affine, scale `(max - min) / 15` and bias `min`
 rounded to f16 first, codes rounded half to even. With `EXPERT_BITS=8` the 35B's converter quantises to `AFF8` instead
-(`q8`): the same rule with scale `(max - min) / 255`, one code per byte, and `check.py` gates it the same way. 8-bit
+(`q8`): the same rule with scale `(max - min) / 255`, one code per byte, and `check.py` gates it the same way. An FP8
+release (config.json `quantization_config.quant_method` `fp8`, per-expert `weight` E4M3 and `weight_scale_inv` tensors)
+is copied: the converter writes `fp8_b128` records from the release's bytes and dequantises the release's other FP8
+matrices to bf16 for `resident.safetensors`; `check.py` requires the record bytes to equal the release's. 8-bit
 records are larger, so a token reads more bytes (section 8). The tokens then follow the stored experts, not the
 release's bf16 ones; the cost is measured separately (for Qwen3.8-Flash-Next:
 `results/flash_next/quantization_loss.json`, made by `train/router_qwen4_exp.py` with `QUANT=1`).
@@ -245,7 +250,10 @@ record files (`profiles.<p>.experts`: `layer_format` and `layer_files`, applied 
 Inkling's `phone-small` uses this for NVFP4 copies of its MXFP8 layers (`python/derive/ink_mx_to_nv.py`).
 
 `modes.exact.engine` is `lossless`. `modes.fast.engine` is `approx:drop` with a weight threshold (`:w=W`); declare a
-threshold only with its measured agreement and speed, as `modes.fast.calibration` does for the three models.
+threshold only with its measured agreement and speed, as `modes.fast.calibration` does for the three models. The
+experimental `approx:mix` rule (MANIFEST-PRESETS.md) reads light copies of the experts (`experts.lite`: an FP8 store's
+`aff4_g64` copies from `python/convert/qwen3_5_moe/lite.py`) for light picks; `Core::mix_setup` (`src/core/moe.cpp`) splits
+the budget and `LiteStore` (`include/dmeng/store.h`, `src/core/lite.cpp`) holds and reads them.
 
 ### The engine's view: `engine_cfg`
 

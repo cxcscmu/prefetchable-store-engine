@@ -66,6 +66,7 @@ What the engine reads (`Manifest::load`, `Manifest::engine_cfg`, `derive_residen
 | `experts.activation` | `swiglu`, or `softcap_swiglu` with `experts.activation_caps` `{gate, up}` (Inkling 2 Mini: 4.0, 25.0) |
 | `experts.layer_format` | one record format id for every layer, or a list of one id per physical layer |
 | `experts.formats` | the record layouts by id (section 2.3) |
+| `experts.lite` | optional: light copies of every expert for fast mode's mix rule (MANIFEST-PRESETS.md, `approx:mix`): `format` (an `affine` 4-bit group-64 id of `experts.formats`) and `layer_file` (`"store_lite/layer_{L:02d}.bin"`, one file per physical layer, records as in section 3); the files are parts (role `experts`, `optional`). Exact mode never reads them |
 | `resident.file` | default `resident.safetensors` |
 | `resident.q8_rule` | how the engine makes its 8-bit in-memory weights (section 6.3): `quantiser` `mlx_affine`, `bits` 8, `group` 64, `input_cast` `f16` or `bf16`. Anything else is refused |
 | `routers[]` | the early routers (section 4): `id`, `path`, `form` (`mlp` or `linear`), `lag`, `hidden` (0 or absent for linear), `index` (`layer` or `application`), `targets` (must equal `model.steps`), `default` (exactly one true when the list is not empty) |
@@ -99,7 +100,7 @@ a part; every layer file is a part whose `bytes` equal `experts_per_layer x reco
 |---|---|
 | `bf16`, `f16`, `f32` | a safetensors or npz file of that dtype |
 | `bf16+f32`, `f16+f32` | a safetensors file holding tensors of both dtypes (Inkling 2 Mini's resident file; router containers: f16 matrices, f32 vectors) |
-| `aff4_g64`, `nvfp4_g16`, `mxfp8_g32` | an expert layer file in that record format (section 2.3) |
+| `aff4_g64`, `aff8_g64`, `fp8_b128`, `nvfp4_g16`, `mxfp8_g32` | an expert layer file in that record format (section 2.3) |
 | `int8_row_ngram` | an n-gram part (section 5) |
 | `dmres1`, `dmr1` | an engine-ready DMENGRES1 file (section 6.2) |
 | `text` | JSON, Jinja, Markdown, plain text |
@@ -112,8 +113,9 @@ entry lists. The engine computes from the record bytes as read (`ExpertFormat` i
 
 | key | meaning |
 |---|---|
-| `kind` | `affine`, `nvfp4` or `mxfp8` |
-| `bits`, `group` | code width; elements per scale, along a row |
+| `kind` | `affine`, `nvfp4`, `mxfp8` or `fp8_block` |
+| `bits`, `group` | code width; elements per scale, along a row (`fp8_block`: the side of the square block a scale covers) |
+| `scale_dtype` | `fp8_block`: `bfloat16` (default) or `float32`, as the release stores its scales |
 | `record_bytes` | the record's size on the drive: a whole number of pages (16,384 bytes), zero-padded |
 | `record_bytes_used` | the bytes before the padding (default `record_bytes`) |
 | `align` | the alignment of fields inside a record (64 for Inkling 2 Mini's formats; informational) |
@@ -129,6 +131,19 @@ row `2j` is gate row `j` and row `2j + 1` is up row `j`.
   codes per little-endian `uint32`, element `i` at bits `4i`);
 - scales, biases: `f16 [rows, cols / 64]`;
 - `w = code x scale + bias` for the group's scale and bias.
+
+**`affine`, 8-bit (id `aff8_g64`)**: as `aff4_g64` with one code per byte (element `j` in byte `j`), `scale = (max - min) / 255`
+(the 35B's converter with `EXPERT_BITS=8`).
+
+**`fp8_block` (id `fp8_b128`)**: an FP8 release's expert bytes as released (Qwen/Qwen3.6-35B-A3B-FP8), blocks of 128 x 128.
+
+- codes: FP8 E4M3 (`e4m3fn`), `uint8 [rows, cols]`, row-major (the release's `weight`, F8_E4M3);
+- scales: `[rows / 128, cols / 128]`, row-major, one per 128 x 128 block (the release's `weight_scale_inv`): `bfloat16`
+  (Qwen3.6-35B-A3B-FP8) or `float32` (`scale_dtype`); each matrix's field has room for fp32 scales whatever the dtype;
+- no biases; every field starts on a 64-byte boundary; rows and cols are multiples of 128;
+- `w = e4m3 x scale[row / 128, col / 128]` in float32, as transformers' fine-grained FP8 dequantises it (`weight` x
+  `weight_scale_inv`, then cast to the scales' dtype; the engine keeps the fp32 product). The kernels (`mv_fp8b`,
+  `mv_fp8b_multi`) give exactly that product as the weight (`tests/kernels/fp8b_check.cpp`, and the tiny model's check C).
 
 **`nvfp4` (id `nvfp4_g16`)**: the release's NVFP4 bytes, group 16.
 
@@ -150,6 +165,8 @@ The published layouts:
 | model | format | record bytes (used) | matrices | offsets (codes / scales / biases) |
 |---|---|---|---|---|
 | Qwen3.6-35B-A3B | `aff4_g64` | 1,769,472 (all) | gate [512, 2048], up [512, 2048], down [2048, 512] | gate 0 / 524,288 / 557,056; up 589,824 / 1,114,112 / 1,146,880; down 1,179,648 / 1,703,936 / 1,736,704 |
+| Qwen3.6-35B-A3B (`EXPERT_BITS=8`) | `aff8_g64` | 3,342,336 (all) | as above | gate 0 / 1,048,576 / 1,081,344; up 1,114,112 / 2,162,688 / 2,195,456; down 2,228,224 / 3,276,800 / 3,309,568 |
+| Qwen3.6-35B-A3B-FP8 | `fp8_b128` | 3,162,112 (3,146,496) | as above | gate 0 / 1,048,576; up 1,048,832 / 2,097,408; down 2,097,664 / 3,146,240 (bf16 scales: 128 B of each 256 B field used) |
 | Qwen3.8-Flash-Next | `aff4_g64` | 2,768,896 (all) | gate [640, 2560], up [640, 2560], down [2560, 640] | gate 0 / 819,200 / 870,400; up 921,600 / 1,740,800 / 1,792,000; down 1,843,200 / 2,662,400 / 2,713,600 |
 | Inkling 2 Mini, layers 0-19 | `nvfp4_g16` | 4,489,216 (4,478,992) | gate_up [2304, 2304] interleaved, down [2304, 1152] | gate_up 0 / 2,654,208; down 2,985,984 / 4,313,088; trailer at 4,478,976 |
 | Inkling 2 Mini, layers 20-23 | `mxfp8_g32` | 8,224,768 (8,211,456) | gate_up [2304, 2304] interleaved, down [2304, 1152] | gate_up 0 / 5,308,416; down 5,474,304 / 8,128,512 |

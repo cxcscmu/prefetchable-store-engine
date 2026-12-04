@@ -83,6 +83,13 @@ static const std::vector<ConfigRule> QWEN35 = {
     {"vision_start_token_id", 'a', "", "the vision tower, left out (text only)"},
     {"vision_end_token_id", 'a', "", "the vision tower, left out (text only)"},
     {"vision_config.*", 'a', "", "the vision tower, left out (text only)"},
+    // the FP8 release (Qwen3.6-35B-A3B-FP8): the converter copies the experts' E4M3 bytes and block scales into fp8_block
+    // records (the manifest's record format says how they are read) and dequantises the other FP8 matrices to bf16
+    {"quantization_config.quant_method", 'a', "", "the manifest's record format says how the expert bytes are read"},
+    {"quantization_config.fmt", 'f', "\"e4m3\"", "the fp8_block records' codes are E4M3"},
+    {"quantization_config.weight_block_size", 'f', "[128, 128]", "one scale per 128 x 128 block (fp8_block, group 128)"},
+    {"quantization_config.activation_scheme", 'a', "", "the engine quantises activations its own way (--prec)"},
+    {"quantization_config.modules_to_not_convert", 'a', "", "the vision tower's modules, left out (text only)"},
 };
 
 // ---------------------------------------------------------------------------------------------- qwen4_exp (Qwen3.8-Flash-Next)

@@ -38,7 +38,7 @@ def sha(path):
 
 ROLE = {"config.json": "config", "generation_config.json": "config", "hf_quant_config.json": "config", "tokenizer.json": "tokenizer",
         "tokenizer_config.json": "tokenizer", "vocab.json": "tokenizer", "merges.txt": "tokenizer", "chat_template.jinja": "chat_template",
-        "store/meta.json": "meta", "ngram/meta.json": "meta", "resident.safetensors": "resident", "mtp.safetensors": "extra",
+        "store/meta.json": "meta", "store_lite/meta.json": "meta", "ngram/meta.json": "meta", "resident.safetensors": "resident", "mtp.safetensors": "extra",
         "vision.safetensors": "legacy", "sha256.txt": "checksums"}
 parts = []
 for root, dirs, files in os.walk(D):
@@ -47,7 +47,7 @@ for root, dirs, files in os.walk(D):
         rel = os.path.relpath(os.path.join(root, f), D)
         if rel == "moved-store.json" or f.startswith(("_", ".")):
             continue
-        role = ROLE.get(rel) or ("experts" if rel.startswith("store/layer_") else "extra" if rel.startswith("ngram/part_")
+        role = ROLE.get(rel) or ("experts" if rel.startswith(("store/layer_", "store_lite/layer_")) else "extra" if rel.startswith("ngram/part_")
                                  else "router" if rel.startswith("routers") and rel.endswith((".safetensors", ".npz")) else "legacy")
         prec = {"experts": None, "resident": "bf16", "router": "f16+f32"}.get(role, "text")
         parts.append({"path": rel, "bytes": os.path.getsize(os.path.join(D, rel)), "sha256": sha(os.path.join(D, rel)), "role": role, "precision": prec})
@@ -70,10 +70,15 @@ if fam in ("qwen3_5_moe", "qwen4_exp", "qwen4_moe"):
     bits = meta.get("bits", 4)  # the converter's EXPERT_BITS (qwen3_5_moe, qwen4_exp / qwen4_moe): 8 = one code per byte, format aff8_g64
     fid = f"aff{bits}_g64"
     f = dict(m["experts"]["formats"]["aff4_g64"])
-    if bits != 4:
+    if meta.get("format") == "fp8_b128":  # the FP8 release's bytes (convert.py on a quantization_config fp8 release)
+        fid = "fp8_b128"
+        f = {"kind": "fp8_block", "bits": 8, "group": meta["group"], "code_dtype": "float8_e4m3fn", "scale_dtype": meta["scale_dtype"],
+             "code_packing": "one per byte, row-major", "scale_layout": "[rows / 128, cols / 128], row-major",
+             "dequant": "w = e4m3 x scale[row // 128, col // 128] (fp32)", "align": 64}
+    elif bits != 4:
         f.update({"bits": bits, "code_packing": "one per byte, element i in byte i"})
     f.update({"record_bytes": meta["record_bytes"], "record_bytes_used": meta.get("record_bytes_used", meta["record_bytes"]),
-              "matrices": [{"name": n, "shape": shp[k], "codes": off[k], "scales": soff[k], "biases": boff[k]}
+              "matrices": [{"name": n, "shape": shp[k], "codes": off[k], "scales": soff[k], **({"biases": boff[k]} if boff else {})}
                            for n, k in (("gate", "gate_proj"), ("up", "up_proj"), ("down", "down_proj"))]})
     m["experts"]["formats"] = {fid: f}
     m["experts"].update({"experts_per_layer": tc["num_experts"], "top_k": tc["num_experts_per_tok"], "page": meta.get("page", 16384),
@@ -81,6 +86,18 @@ if fam in ("qwen3_5_moe", "qwen4_exp", "qwen4_moe"):
     for p in parts:
         if p["role"] == "experts":
             p["precision"] = fid
+    lp = os.path.join(D, "store_lite", "meta.json")
+    if os.path.exists(lp):  # light copies (python/convert/qwen3_5_moe/lite.py: fast mode's mix rule)
+        lm = json.load(open(lp))
+        lf = dict(json.load(open(os.path.join(REPO, "python", "convert", fam, "moved-store.json")))["experts"]["formats"]["aff4_g64"])
+        lf.update({"record_bytes": lm["record_bytes"], "record_bytes_used": lm["record_bytes_used"],
+                   "matrices": [{"name": n, "shape": lm["shapes"][k], "codes": lm["offsets"][k], "scales": lm["scale_offsets"][k],
+                                 "biases": lm["bias_offsets"][k]} for n, k in (("gate", "gate_proj"), ("up", "up_proj"), ("down", "down_proj"))]})
+        m["experts"]["formats"][lm["format"]] = lf
+        m["experts"]["lite"] = {"format": lm["format"], "layer_file": lm["layer_file"], "source": lm["source"]}
+        for p in parts:
+            if p["path"].startswith("store_lite/layer_"):
+                p.update({"precision": lm["format"], "optional": True})
 elif fam == "inkling2_loop":
     lc = tc["loop_config"]
     cs, ce, npass = lc["core_start"], lc["core_end"], lc["num_passes"]

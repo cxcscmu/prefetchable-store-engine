@@ -12,6 +12,14 @@ released (bf16 widened). Teacher-forced over random tokens, 40 and 300.
   B. the speed path (I16 activations, the default; F16 and I8 too) vs the reference: argmax agreement and |diff| (info);
      I16 also as a bound that a misread weight cannot meet (max |logit diff| <= 5% of max |logit|, argmax agreement >= 95%:
      the measured I16 differences are 0.5-0.8% and every argmax with 4-bit and 8-bit experts)
+  D. the light copies (store_lite/, fast mode's mix rule) only: approx:mix with every missing pick read in full bit-identical
+     to exact; at a small cache the counters (picks computed full / light / left out sum to K per step, light copies read)
+     and the teacher-forced quality against exact (top-1 agreement, NLL delta: information), with and without router names
+  C. FP8 records (make_tiny.py FP8=1, format fp8_b128) only: the engine's dequantised expert weights (fp8b_check --dump:
+     the decode kernel with one-hot inputs) against numpy's dequantisation of the release's own tensors (w = e4m3 x bf16
+     scale per 128 x 128 block, fp32), bit for bit, for every matrix of several (layer, expert) records
+The reference reads FP8 experts as e4m3 x scale (fp32) and the release's other FP8 matrices dequantised and rounded to
+bf16, as the converter writes them into resident.safetensors.
 """
 import json, os, subprocess, sys, tempfile
 
@@ -116,6 +124,23 @@ def hf_name(n):
     return f"model.layers.{L}.{m}.weight"
 
 
+E4M3 = np.zeros(256, dtype=np.float32)  # e4m3fn by its definition (sign, exponent bias 7, 3 mantissa bits; 0x7f NaN)
+for _b in range(256):
+    _x = (_b & 7) / 8.0 * 2.0 ** -6 if (_b >> 3) & 15 == 0 else (1 + (_b & 7) / 8.0) * 2.0 ** (((_b >> 3) & 15) - 7)
+    E4M3[_b] = np.nan if (_b & 0x7F) == 0x7F else (-_x if _b >> 7 else _x)
+
+
+def deq_fp8(codes, sb):
+    """E4M3 codes [r, c] (uint8) x block scales [r/128, c/128] (bf16 bits as uint16, or float32) -> fp32 (transformers'
+    fine-grained FP8: weight x weight_scale_inv)"""
+    sc = sb if sb.dtype == np.float32 else (sb.astype(np.uint32) << 16).view(np.float32)
+    return E4M3[codes] * np.repeat(np.repeat(sc, 128, 0), 128, 1)
+
+
+def scales_np(t):
+    return t.numpy() if t.dtype == torch.float32 else t.view(torch.int16).numpy().view(np.uint16)
+
+
 def reference(q8):
     import warnings
 
@@ -130,21 +155,30 @@ def reference(q8):
     for f in sorted(os.listdir(REL)):
         if f.endswith(".safetensors"):
             rel.update(load_file(os.path.join(REL, f)))
+    meta = json.load(open(os.path.join(MOD, "store", "meta.json")))
+    fp8 = meta.get("format") == "fp8_b128"
     with torch.no_grad():
         n = 0
         for k, v in rel.items():  # the release's weights (bf16 widened); the language model's names without the prefix
             kk = k.replace("model.language_model.", "model.")
             if kk in sd:
+                if v.dtype == torch.float8_e4m3fn:  # the FP8 release's other matrices, as the converter dequantises them
+                    v = torch.from_numpy(deq_fp8(v.view(torch.uint8).numpy(), scales_np(rel[k + "_scale_inv"]))).to(torch.bfloat16)
                 sd[kk].copy_(v.float())
                 n += 1
-        assert n == len(sd), (n, len(sd))
-        meta = json.load(open(os.path.join(MOD, "store", "meta.json")))
+        assert n == len(sd) - (2 * NL if fp8 else 0), (n, len(sd))  # (FP8: the experts are per-expert tensors, filled below)
         REC, EB = meta["record_bytes"], meta.get("bits", 4)
         for L in range(NL):  # the store's expert records
             recs = np.fromfile(os.path.join(MOD, "store", f"layer_{L:02d}.bin"), dtype=np.uint8).reshape(NE, REC)
             mats = {}
             for kind in ("gate_proj", "up_proj", "down_proj"):
                 r, c = meta["shapes"][kind]
+                if fp8:
+                    o, so = meta["offsets"][kind], meta["scale_offsets"][kind]
+                    sw, sdt = (4, np.float32) if meta["scale_dtype"] == "float32" else (2, np.uint16)
+                    mats[kind] = np.stack([deq_fp8(recs[e, o: o + r * c].reshape(r, c), recs[e, so: so + (r // 128) * (c // 128) * sw].view(sdt)
+                                                   .reshape(r // 128, c // 128)) for e in range(NE)])
+                    continue
                 o, so, bo = meta["offsets"][kind], meta["scale_offsets"][kind], meta["bias_offsets"][kind]
                 cb = r * c * EB // 8  # code bytes: two per byte (4-bit), one (8-bit)
                 mats[kind] = np.stack([deq(recs[e, o: o + cb].reshape(r, cb // r), recs[e, so: so + r * c // 32].view(np.float16).reshape(r, c // 64),
@@ -169,8 +203,9 @@ def ref_logits(m, ids):
 
 say("== A. the exact reference path vs transformers' model with the engine's weights")
 m8, n8 = reference(True)
+META = json.load(open(os.path.join(MOD, "store", "meta.json")))
 say(f"      reference: transformers Qwen3_5MoeForCausalLM, float32; {n8} matrices at the engine's 8-bit codes, "
-    f"{json.load(open(os.path.join(MOD, 'store', 'meta.json'))).get('bits', 4)}-bit experts from the store")
+    f"{'FP8 (fp8_b128)' if META.get('format') == 'fp8_b128' else str(META.get('bits', 4)) + '-bit'} experts from the store")
 r40, r300 = ref_logits(m8, ids40), ref_logits(m8, ids300)
 del m8
 f40, info = dmeng(ids40, "--prec", "f32", name="f40")
@@ -193,6 +228,83 @@ for p in ("f16", "i8"):
 m32, _ = reference(False)
 compare("B (info) the 8-bit resident's own cost: reference with 8-bit vs bf16 matrices, 40 tokens", r40, ref_logits(m32, ids40), None)
 del m32
+
+if META.get("format") == "fp8_b128":
+    say("== C. FP8 records: the engine's dequantised weights vs numpy's dequantisation of the release's tensors (bit for bit)")
+    from safetensors import safe_open
+    chk = os.path.join(os.path.dirname(BIN), "fp8b_check")
+    nbad, ntot = 0, 0
+    for L, e in ((0, 0), (0, 7), (NL // 2, NE // 2), (NL - 1, NE - 1)):
+        for kind in ("gate_proj", "up_proj", "down_proj"):
+            key = f"model.language_model.layers.{L}.mlp.experts.{e}.{kind}"
+            for f in sorted(os.listdir(REL)):
+                if not f.endswith(".safetensors"):
+                    continue
+                with safe_open(os.path.join(REL, f), framework="pt") as h:
+                    if key + ".weight" in h.keys():
+                        codes = h.get_tensor(key + ".weight").view(torch.uint8).numpy()
+                        sb = scales_np(h.get_tensor(key + ".weight_scale_inv"))
+            r, c = META["shapes"][kind]
+            out = os.path.join(TMP, "deq.f32")
+            rr = subprocess.run([chk, "--dump", os.path.join(MOD, "store", f"layer_{L:02d}.bin"), str(META["record_bytes"]), str(e),
+                                 str(META["offsets"][kind]), str(META["scale_offsets"][kind]), str(r), str(c), out,
+                                 "f32" if META["scale_dtype"] == "float32" else "bf16"], capture_output=True, text=True)
+            if rr.returncode:
+                say("FAIL  C fp8b_check --dump: " + (rr.stdout + rr.stderr)[-300:])
+                fails.append("C dump")
+                break
+            got = np.fromfile(out, dtype=np.float32).reshape(r, c)
+            want = deq_fp8(codes, sb)
+            nbad += int((got.view(np.uint32) != want.view(np.uint32)).sum() - ((got == 0) & (want == 0) & (got.view(np.uint32) != want.view(np.uint32))).sum())
+            ntot += got.size
+    res["C fp8 dequantised weights"] = {"differ": nbad, "elements": ntot, "pass": nbad == 0 and ntot > 0}
+    say(f"{'PASS' if nbad == 0 and ntot > 0 else 'FAIL'}  C fp8 dequantised weights, 12 matrices of 4 records: {nbad} of {ntot} differ")
+    if nbad or not ntot:
+        fails.append("C fp8 dequantised weights")
+
+if os.path.exists(os.path.join(MOD, "store_lite", "meta.json")):
+    say("== D. fast mode's mix rule (light copies: store_lite/, python/convert/qwen3_5_moe/lite.py)")
+    K = cfg["num_experts_per_tok"]
+    ex300, ej = dmeng(ids300, name="mix_exact")
+    # D1: every pick read in full (k8 = K): the mix path's arithmetic is the exact path's, bit for bit
+    g, gj = dmeng(ids300, "--mode", f"approx:mix:k8={K}", name="mix_allfull")
+    ok = g is not None and bool((g.view(np.uint32) == ex300.view(np.uint32)).all())
+    res["D1 mix, every pick in full == exact"] = {"pass": ok}
+    say(f"{'PASS' if ok else 'FAIL'}  D1 approx:mix:k8={K} (every missing pick read in full): logits bit-identical to exact over 300 positions")
+    if not ok:
+        fails.append("D1")
+    # D2: the counters at a small cache: full + light + left out = K per step; light copies read and computed
+    rref = os.path.join(TMP, "exact.nll")
+    subprocess.run([BIN, "--model", MOD, "--profile", "none", "--teacher", os.path.join(TMP, "mix_exact.ids"), "--threads", "4", "--readers", "2",
+                    "--mem", "plain", "--res-mem", "plain", "--cache-gb", "0.05", "--nll-out", rref], capture_output=True, text=True)
+    routers = sorted(f for f in os.listdir(os.path.join(MOD, ".dmeng")) if f.startswith("router.") and f.endswith(".bin"))
+    for name, flags in (("drop", ["--mode", "approx:drop:w=0.15"]), ("mix", ["--mode", "approx:mix"]),
+                        ("mix w=0.05 w8=0.15 k8=2", ["--mode", "approx:mix:w=0.05:w8=0.15:k8=2"]),
+                        ("mix + router names", ["--mode", "approx:mix", "--routers", os.path.join(MOD, ".dmeng", routers[0]), "--m", str(K)] if routers else None)):
+        if flags is None:
+            continue
+        g, gj = dmeng(ids300, *flags, "--ref-nll", rref, name="mix_" + name.replace(" ", "_").replace("=", ""))
+        if g is None:
+            say(f"FAIL  D2 {name}: {gj[-300:]}")
+            fails.append("D2 " + name)
+            continue
+        a = gj["approx"]
+        mx = a.get("mix", {})
+        steps = gj["decode_steps"]
+        tot = (mx.get("picks_full_per_token", 0) + mx.get("picks_lite_per_token", 0) + mx.get("picks_left_out_per_token", 0)) if mx else None
+        ok = name == "drop" or (abs(tot - K * NL) < 1e-3 * K * NL and mx["picks_lite_per_token"] > 0 and mx["mb_lite_per_token"] > 0 and mx["on"])
+        if name == "mix + router names":
+            ok = ok and mx["lite_names_issued_per_token"] > 0
+        res[f"D2 {name}"] = {"pass": ok, "top1_agree": gj.get("top1_agree"), "nll_delta": gj.get("nll_delta"), "mix": mx}
+        q = f"top-1 agreement with exact {gj.get('top1_agree', float('nan')):.3f}, NLL delta {gj.get('nll_delta', float('nan')):+.4f}"
+        if mx:
+            say(f"{'PASS' if ok else 'FAIL'}  D2 {name:24s} per token: picks full {mx['picks_full_per_token']:.2f} light {mx['picks_lite_per_token']:.2f} "
+                f"left out {mx['picks_left_out_per_token']:.2f} (sum {tot:.2f} = {K} x {NL}, the JSON's 6 digits); MB full {mx['mb_full_per_token']:.3f} light "
+                f"{mx['mb_lite_per_token']:.3f}; light names {mx['lite_names_issued_per_token']:.2f}; {q}")
+        else:
+            say(f"INFO  D2 {name:24s} per token: left out {a['replaced_per_token']:.2f}, MB {gj['mb_issued_per_token']:.3f}; {q}")
+        if not ok:
+            fails.append("D2 " + name)
 
 say("TINY CHECK FAILED: " + ", ".join(fails) if fails else "TINY CHECK PASSED")
 open(os.path.join(OUT, "tiny_check.txt"), "w").write("\n".join(lines) + "\n")
