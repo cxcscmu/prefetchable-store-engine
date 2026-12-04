@@ -6,13 +6,15 @@
 # checks on each: reference, invariance, prefill, checkpoint, server, drafting, presets, config, ... A check a family cannot
 # run is reported "not supported for this family", with the engine's refusal checked. Prints the family x check matrix.
 # A variant is a family's tiny model built with other converter settings and checked on the checks its setting can
-# change: qwen3_5_moe_aff8 (EXPERT_BITS=8: 8-bit affine expert records).
+# change: qwen3_5_moe_aff8 and qwen4_moe_aff8 (EXPERT_BITS=8: 8-bit affine expert records). qwen4_moe (Qwen4-35B-A3B) runs
+# on the qwen4_exp family's code; its tiny model is its own (tests/qwen4_moe/make_tiny.py).
 #
 #   tests/tiny_all.sh [OUT]          (OUT default: build/tiny_all; configure and build the repo first)
-#   TORCH_PY   a python with torch, transformers, safetensors, numpy, tokenizers  (the 35B's and Flash-Next's generators and
-#              references; default python3)
+#   TORCH_PY   a python with torch, transformers, safetensors, numpy, tokenizers  (the 35B's, Flash-Next's and Qwen4's
+#              generators and references; default python3)
 #   MLX_PY     a python with mlx, mlx-lm with the Inkling 2 model (mlx-lm PR 2086), numpy  (Inkling's; default python3)
-#   BUILD      the build folder (default build/); FAMILIES a subset ("qwen3_5_moe qwen3_5_moe_aff8 inkling2_loop qwen4_exp")
+#   BUILD      the build folder (default build/); FAMILIES a subset ("qwen3_5_moe qwen3_5_moe_aff8 inkling2_loop qwen4_exp
+#              qwen4_moe qwen4_moe_aff8")
 #   BASELINE   an earlier OUT: each family's fingerprint (tests/fingerprint.py, the logits and ids of eleven fixed runs)
 #              must be identical to the one there (a refactor that must not move a bit; one with no fingerprint there is
 #              recorded only)
@@ -25,12 +27,13 @@ TP=${TORCH_PY:-python3}
 MP=${MLX_PY:-python3}
 mkdir -p $O
 typeset -A PY VFAM VENV VONLY
-PY=(qwen3_5_moe $TP inkling2_loop $MP qwen4_exp $TP)
+PY=(qwen3_5_moe $TP inkling2_loop $MP qwen4_exp $TP qwen4_moe $TP)
 # variants: the family, the generator's environment, the checks run
-VFAM=(qwen3_5_moe_aff8 qwen3_5_moe)
-VENV=(qwen3_5_moe_aff8 EXPERT_BITS=8)
-VONLY=(qwen3_5_moe_aff8 reference,invariance,prefill,checkpoint,server,drafting,caps,background,counters)
-ALL="qwen3_5_moe qwen3_5_moe_aff8 inkling2_loop qwen4_exp"
+VFAM=(qwen3_5_moe_aff8 qwen3_5_moe qwen4_moe_aff8 qwen4_moe)
+VENV=(qwen3_5_moe_aff8 EXPERT_BITS=8 qwen4_moe_aff8 EXPERT_BITS=8)
+VONLY=(qwen3_5_moe_aff8 reference,invariance,prefill,checkpoint,server,drafting,caps,background,counters
+       qwen4_moe_aff8 reference,invariance,prefill,checkpoint,server,drafting,caps,background,counters)
+ALL="qwen3_5_moe qwen3_5_moe_aff8 inkling2_loop qwen4_exp qwen4_moe qwen4_moe_aff8"
 fail=0
 # the engine's fallback for keys a folder's manifest leaves out is generated from the published manifests: it must be current
 python3 $R/python/convert/published_defaults.py --check || fail=1

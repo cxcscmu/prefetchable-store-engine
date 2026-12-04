@@ -61,13 +61,13 @@ if a.derived_sha:
             known[os.path.basename(p[1])] = p[0]
 
 # ---------------------------------------------------------------- geometry: config.json and store/meta.json
-if fam in ("qwen3_5_moe", "qwen4_exp"):
+if fam in ("qwen3_5_moe", "qwen4_exp", "qwen4_moe"):
     letter = "F" if fam == "qwen3_5_moe" else "Q"
     types = "".join("L" if t == "linear_attention" else letter for t in tc["layer_types"])
     m["model"].update({"hidden": tc["hidden_size"], "vocab": tc["vocab_size"], "physical_layers": NL, "steps": NL, "step_layer": None,
                        "step_pass": None, "layer_types": types})
     off, soff, boff, shp = meta["offsets"], meta["scale_offsets"], meta["bias_offsets"], meta["shapes"]
-    bits = meta.get("bits", 4)  # the converter's EXPERT_BITS (qwen3_5_moe): 8 = one code per byte, format aff8_g64
+    bits = meta.get("bits", 4)  # the converter's EXPERT_BITS (qwen3_5_moe, qwen4_exp / qwen4_moe): 8 = one code per byte, format aff8_g64
     fid = f"aff{bits}_g64"
     f = dict(m["experts"]["formats"]["aff4_g64"])
     if bits != 4:
@@ -119,27 +119,34 @@ rt = []
 for p in parts:
     if p["role"] != "router":
         continue
-    old = next((r for r in m["routers"] if r["path"] == p["path"]), None)  # the published entry of this file, else a new id
+    known_r = m["routers"] + [r for r in m.get("pending") or [] if isinstance(r, dict) and "id" in r]  # entries still to be trained too
+    old = next((r for r in known_r if r.get("path") == p["path"]), None)  # the published entry of this file, else a new id
     rid = old["id"] if old else os.path.splitext(os.path.basename(p["path"]))[0]
-    old = old or next((r for r in m["routers"] if r["id"] == rid), None) or (m["routers"][0] if m["routers"] else {})
+    old = old or next((r for r in known_r if r["id"] == rid), None) or (m["routers"][0] if m["routers"] else {})
     e = dict(old, id=rid, path=p["path"], default=rid in (m["defaults"].get("routers") or []), targets=m["model"]["steps"])
     e.pop("training", None)
+    e.pop("status", None)
     rt.append(e)
+if sum(r["default"] for r in rt) > 1:  # exactly one default entry: the first of defaults.routers the folder holds
+    first = next(i for i in (m["defaults"].get("routers") or []) if any(r["id"] == i for r in rt))
+    for r in rt:
+        r["default"] = r["id"] == first
 m["routers"] = rt
+m["pending"] = [r for r in m.get("pending") or [] if not (isinstance(r, dict) and any(x["id"] == r.get("id") for x in rt))]
 m.pop("cross_token_routers", None)  # a tiny folder has none (the engine notes "no file found, left out")
 for p in m["profiles"].values():
     for k in ("parts", "bytes", "bytes_rule", "optional", "bytes_with_optional", "optional_note", "experts", "status"):
         p.pop(k, None)
 
 # ---------------------------------------------------------------- extras
-if fam == "qwen4_exp":
+if fam in ("qwen4_exp", "qwen4_moe"):
     ngm = json.load(open(os.path.join(D, "ngram", "meta.json")))
     ple = [int(x) - 1 for x in tc.get("ple_layer_ids", [])]
     m["extras"]["ngram"].update({"files": "ngram/part_{P:02d}.bin", "parts": ngm["parts"], "rows": ngm["rows"], "rows_per_part": ngm["rows_per_part"],
                                  "dim": ngm["dim"], "bytes_per_row": ngm["bytes_per_row"],
                                  "rows_per_token": (tc.get("ngram_size", 3) - 1) * tc.get("heads_per_ngram", 8), "layer": ple[0]})
     for p in parts:
-        if p["role"] == "extra":
+        if p["role"] == "extra" and p["path"].startswith("ngram/"):
             p["precision"] = "int8_row_ngram"
 if fam == "inkling2_loop" and not os.path.exists(os.path.join(D, "mtp.safetensors")):
     m["extras"]["draft_head"] = None

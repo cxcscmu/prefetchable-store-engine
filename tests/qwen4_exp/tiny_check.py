@@ -1,6 +1,9 @@
-"""dmeng on the tiny random Qwen3.8-Flash-Next (tests/qwen4_exp/make_tiny.py) against an independent reference:
-transformers' own PyTorch model of the release (Qwen4ExpForCausalLM, float32, CPU), given exactly the weights the engine
-computes with: the store's 4-bit expert records dequantised (code x scale + bias), the n-gram rows as stored (int8 code x
+"""dmeng on the tiny random Qwen3.8-Flash-Next (tests/qwen4_exp/make_tiny.py) or Qwen4-35B-A3B (tests/qwen4_moe/make_tiny.py,
+run through tests/qwen4_moe/tiny_check.py) against an independent reference: transformers' own PyTorch model of the
+release (Qwen4ExpForCausalLM; for Qwen4-35B-A3B Qwen4MoeForCausalLM where the installed transformers has it (5.26 and
+later), else Qwen4ExpForCausalLM on the same config with its model_type strings set to qwen4_exp: transformers'
+modular_qwen4_moe.py makes the Qwen4Moe classes subclasses of the Qwen4Exp ones without an override), float32, CPU, given
+exactly the weights the engine computes with: the store's 4- or 8-bit expert records dequantised (code x scale + bias), the n-gram rows as stored (int8 code x
 fp16 scale), and every in-memory matrix the engine holds at 8 bits as its codes dequantised (read from the engine's own
 derived resident file); every other weight as released (bf16 widened). Teacher-forced over random tokens with the n-gram
 EOS inside (the hash's EOS rule), 40 tokens (the QSA budget of 16 crossed: the indexer's selection runs) and 300.
@@ -12,9 +15,11 @@ EOS inside (the hash's EOS rule), 40 tokens (the QSA budget of 16 crossed: the i
      reference: max |logit diff| <= 1e-4 x max |logit|, every argmax equal
   B. the speed path (I16 activations, the default; F16 and I8 too) vs the reference: argmax agreement and |diff| (info)
   C. exact mode is exact: the I16 logits identical, bit for bit, at every expert budget (all held; slots for a few
-     steps, with evictions and re-reads), with 1 or 5 compute threads, with the trained routers naming (mlp_k4, lag 4,
-     derived in place from routers_k4.npz), with run-ahead, with the oracle replaying the routing at leads 1, 2, 4 and one
-     token, with the frequency eviction instead of the keep-score, and in fast mode while every expert is held
+     steps, with evictions and re-reads), with 1 or 5 compute threads, with the trained routers naming (the manifest's
+     default: Flash-Next's mlp_k4, lag 4, derived in place from routers_k4.npz; Qwen4-35B-A3B's linear_k2), with run-ahead, with the oracle replaying the routing at leads 1, 2, 4 and one
+     token, with the frequency eviction instead of the keep-score, with a cross-token router (random weights in the engine
+     file Xtok reads, the last layer naming the next token's first layers: the machinery is the core's, any family's),
+     and in fast mode while every expert is held
   D. fast mode (approx:drop) runs at a budget that drops picks: argmax agreement with exact (info)
   E. the batched prefill: dmserve's prefill check (1,100 tokens: many sub-chunks, the sparse attention far past its
      budget, state captured mid-span) equal to single steps bit for bit (logits, fixed state, KV, greedy continuation),
@@ -24,6 +29,8 @@ EOS inside (the hash's EOS rule), 40 tokens (the QSA budget of 16 crossed: the i
      --state-check), bit for bit / the same ids
 """
 import glob, json, os, subprocess, sys, tempfile
+
+os.environ.setdefault("USE_HUB_KERNELS", "0")  # transformers from 5.26: its own torch code, never a downloaded kernel
 
 import numpy as np
 import torch
@@ -37,7 +44,10 @@ SRV = os.environ.get("DMSERVE_BIN", os.path.join(REPO, "build", "dmserve"))
 OUT = os.environ.get("TINY_OUT", os.path.join(REPO, "build", "tests", "qwen4_exp"))
 os.makedirs(OUT, exist_ok=True)
 TMP = tempfile.mkdtemp()
+FAMILY = json.load(open(os.path.join(MOD, "config.json")))["model_type"]
 cfg = json.load(open(os.path.join(MOD, "config.json")))["text_config"]
+MAN = json.load(open(os.path.join(MOD, "moved-store.json")))
+RID = next(r["id"] for r in MAN["routers"] if r["default"])  # the default router set: its engine file names experts below
 V, NL, NE, K = cfg["vocab_size"], cfg["num_hidden_layers"], cfg["num_experts"], cfg["num_experts_per_tok"]
 lines, fails, res = [], [], {}
 
@@ -137,13 +147,43 @@ def hf_name(n):
 TIES = [0]
 
 
+REF_NAME = "Qwen4ExpForCausalLM"
+
+
+def ref_model():
+    """transformers' class of the release and its modeling module; the folder to load (the release, or for Qwen4-35B-A3B
+    on a transformers without Qwen4Moe a copy of its config with the qwen4_exp model_type strings, the shards linked)"""
+    global REF_NAME
+    if FAMILY == "qwen4_moe":
+        try:
+            from transformers import Qwen4MoeForCausalLM
+            from transformers.models.qwen4_moe import modeling_qwen4_moe as Q
+            REF_NAME = "Qwen4MoeForCausalLM"
+            return Qwen4MoeForCausalLM, Q, "Qwen4Moe", REL
+        except ImportError:
+            alias = os.path.join(TMP, "release_as_qwen4_exp")
+            if not os.path.exists(alias):
+                os.makedirs(alias)
+                for f in os.listdir(REL):
+                    if f != "config.json":
+                        os.symlink(os.path.join(REL, f), os.path.join(alias, f))
+                c = json.load(open(os.path.join(REL, "config.json")))
+                c["model_type"], c["text_config"]["model_type"] = "qwen4_exp", "qwen4_exp_text"
+                c["vision_config"]["model_type"] = "qwen4_exp"
+                json.dump(c, open(os.path.join(alias, "config.json"), "w"))
+            REF_NAME = "Qwen4ExpForCausalLM (this transformers has no Qwen4MoeForCausalLM; the release's config as qwen4_exp)"
+    from transformers import Qwen4ExpForCausalLM
+    from transformers.models.qwen4_exp import modeling_qwen4_exp as Q
+    return Qwen4ExpForCausalLM, Q, "Qwen4Exp", REL if FAMILY == "qwen4_exp" else os.path.join(TMP, "release_as_qwen4_exp")
+
+
 def stable_indexer():
     """The indexer's block choice with equal scores broken toward the earlier block, the engine's rule (blocks whose heads
     all score below zero tie at 0 after the relu; the release leaves the order of equal scores unspecified, and torch's
     topk takes the later one): torch.topk inside the indexer only, as a stable descending sort. Ties at the cut counted."""
-    from transformers.models.qwen4_exp import modeling_qwen4_exp as Q
-
-    fwd = Q.Qwen4ExpTextQSAIndexer.forward
+    _, Q, pre, _ = ref_model()
+    cls = getattr(Q, pre + "TextQSAIndexer")
+    fwd = cls.forward
     if getattr(fwd, "_stable", False):
         return
 
@@ -163,22 +203,21 @@ def stable_indexer():
             torch.Tensor.topk = orig
 
     forward._stable = True
-    Q.Qwen4ExpTextQSAIndexer.forward = forward
+    cls.forward = forward
 
 
 def reference(q8):
     import warnings
 
     warnings.filterwarnings("ignore")
-    from transformers import Qwen4ExpForCausalLM
-
+    cls, _, _, src = ref_model()
     stable_indexer()
 
-    m, li = Qwen4ExpForCausalLM.from_pretrained(REL, dtype=torch.float32, output_loading_info=True)
+    m, li = cls.from_pretrained(src, dtype=torch.float32, output_loading_info=True)
     assert not any(v for v in li.values()), li
     sd = m.state_dict()
     meta = json.load(open(os.path.join(MOD, "store", "meta.json")))
-    REC, (I, H) = meta["record_bytes"], meta["shapes"]["gate_proj"]
+    REC, (I, H), BITS = meta["record_bytes"], meta["shapes"]["gate_proj"], meta.get("bits", 4)
     with torch.no_grad():
         for L in range(NL):  # the store's expert records
             recs = np.fromfile(os.path.join(MOD, "store", f"layer_{L:02d}.bin"), dtype=np.uint8).reshape(NE, REC)
@@ -186,8 +225,9 @@ def reference(q8):
             for kind in ("gate_proj", "up_proj", "down_proj"):
                 r, c = meta["shapes"][kind]
                 o, so, bo = meta["offsets"][kind], meta["scale_offsets"][kind], meta["bias_offsets"][kind]
-                mats[kind] = np.stack([deq(recs[e, o: o + r * c // 2].reshape(r, c // 2), recs[e, so: so + r * c // 32].view(np.float16).reshape(r, c // 64),
-                                           recs[e, bo: bo + r * c // 32].view(np.float16).reshape(r, c // 64), 4) for e in range(NE)])
+                cb = r * c * BITS // 8
+                mats[kind] = np.stack([deq(recs[e, o: o + cb].reshape(r, cb // r), recs[e, so: so + r * c // 32].view(np.float16).reshape(r, c // 64),
+                                           recs[e, bo: bo + r * c // 32].view(np.float16).reshape(r, c // 64), BITS) for e in range(NE)])
             sd[f"model.layers.{L}.mlp.experts.gate_up_proj"].copy_(torch.from_numpy(np.concatenate([mats["gate_proj"], mats["up_proj"]], axis=1)))
             sd[f"model.layers.{L}.mlp.experts.down_proj"].copy_(torch.from_numpy(mats["down_proj"]))
         ngm = json.load(open(os.path.join(MOD, "ngram", "meta.json")))  # the n-gram rows as stored
@@ -213,7 +253,7 @@ def ref_logits(m, ids):
 
 say("== A. the exact reference path vs transformers' model with the engine's weights")
 m8, n8 = reference(True)
-say(f"      reference: transformers Qwen4ExpForCausalLM, float32; {n8} matrices at the engine's 8-bit codes, experts and n-gram rows from the store")
+say(f"      reference: transformers {REF_NAME}, float32; {n8} matrices at the engine's 8-bit codes, experts and n-gram rows from the store")
 r40, r300 = ref_logits(m8, ids40), ref_logits(m8, ids300)
 del m8
 say(f"      the indexer's block choice had a tie at its cut {TIES[0]} times (broken toward the earlier block on both sides)")
@@ -235,13 +275,16 @@ del m32
 say("== C. exact mode: identical logits whatever the cache, routers, run-ahead, threads and timing")
 rec = os.path.join(TMP, "rec.bin")
 base, _ = dmeng(ids300, "--record", rec, name="c0")
-router = sorted(glob.glob(os.path.join(MOD, ".dmeng", "router.mlp_k4.q8.*.bin")))
+router = sorted(glob.glob(os.path.join(MOD, ".dmeng", f"router.{RID}.q8.*.bin")))
 if not router:  # the engine derives it on first use with the profile; here explicitly
-    subprocess.run([os.path.join(os.path.dirname(BIN), "ms_derive"), "router", MOD, "mlp_k4"], check=True, capture_output=True)
-    router = sorted(glob.glob(os.path.join(MOD, ".dmeng", "router.mlp_k4.q8.*.bin")))
-FEW = ["--cache-gb", "0.004"]  # 34 slots for 8 layers x 10 picks: evictions and re-reads every token
+    subprocess.run([os.path.join(os.path.dirname(BIN), "ms_derive"), "router", MOD, RID], check=True, capture_output=True)
+    router = sorted(glob.glob(os.path.join(MOD, ".dmeng", f"router.{RID}.q8.*.bin")))
+REC0 = json.load(open(os.path.join(MOD, "store", "meta.json")))["record_bytes"]
+# 34 slots for 8 layers x 10 (8) picks: evictions and re-reads every token (Flash-Next's tiny: 0.004 GB); 104 for a token
+FEW_GB, TOK_GB = ("0.004", "0.012") if FAMILY == "qwen4_exp" else (f"{34 * REC0 / 1e9:.6f}", f"{104 * REC0 / 1e9:.6f}")
+FEW = ["--cache-gb", FEW_GB]
 for nm, fl in (("few slots", FEW), ("few slots, 5 threads", FEW + ["--threads", "5"]), ("1 thread", ["--threads", "1"]),
-               ("few slots, routers mlp_k4 (lag 4) naming 10", FEW + ["--routers", router[0], "--m", "10"]),
+               (f"few slots, routers {RID} (lag {next(r['lag'] for r in MAN['routers'] if r['default'])}) naming 10", FEW + ["--routers", router[0], "--m", "10"]),
                ("few slots, routers, confidence rule", FEW + ["--routers", router[0], "--rt-tau", "0.5", "--rt-cand", "16"]),
                ("few slots, run-ahead 10", FEW + ["--run-ahead", "10"]),
                ("few slots, routers + run-ahead", FEW + ["--routers", router[0], "--m", "10", "--run-ahead", "10"]),
@@ -250,8 +293,55 @@ for nm, fl in (("few slots", FEW), ("few slots, 5 threads", FEW + ["--threads", 
     g, info = dmeng(ids300, *fl, name="c1")
     compare(f"C {nm} (reads {info.get('reads', '?')})", g, base, 0.0)
 for lead in ("1", "2", "4", "token"):  # a whole token of names (80 pins) needs more slots than FEW
-    g, _ = dmeng(ids300, *(FEW if lead != "token" else ["--cache-gb", "0.012"]), "--prefetch", "oracle", "--oracle", rec, "--lead", lead, name="c2")
+    g, _ = dmeng(ids300, *(FEW if lead != "token" else ["--cache-gb", TOK_GB]), "--prefetch", "oracle", "--oracle", rec, "--lead", lead, name="c2")
     compare(f"C {'few' if lead != 'token' else '104'} slots, oracle replay at lead {lead}", g, base, 0.0)
+def write_xtok(path, src, targets, hid=64, seed=9):
+    """a random cross-token router file as Xtok::load reads it (DMENGRES1, kind ink_xtok; python/derive/inkling2_loop_xtok.py
+    writes the trained ones): per target a, a.pre [NE + hid, 2H] (8-bit affine g64), a.b_pre, a.m2 [NE, hid], a.m2_b"""
+    rg = np.random.default_rng(seed)
+    H = cfg["hidden_size"]
+    tab, blob = [], bytearray()
+
+    def add(name, arr, dt):
+        b = np.ascontiguousarray(arr).tobytes()
+        tab.append((name, dt, len(blob), len(b), arr.shape))
+        blob.extend(b)
+        blob.extend(b"\0" * (-len(blob) % 16384))
+
+    def q8(name, w):
+        R, C = w.shape
+        g = w.reshape(R, C // 64, 64)
+        lo, hi = g.min(-1), g.max(-1)
+        sc, bi = ((hi - lo) / 255).astype(np.float16), lo.astype(np.float16)
+        q = np.clip(np.round((g - bi.astype(np.float32)[..., None]) / np.where(sc > 0, sc, 1).astype(np.float32)[..., None]), 0, 255).astype(np.uint8)
+        add(name + ".q", q.reshape(R, C), "u8")
+        add(name + ".s", sc, "f16")
+        add(name + ".b", bi, "f16")
+
+    for a in targets:
+        q8(f"{a}.pre", (rg.standard_normal((NE + hid, 2 * H)) / np.sqrt(2 * H)).astype(np.float32))
+        add(f"{a}.b_pre", (0.1 * rg.standard_normal(NE + hid)).astype(np.float32), "f32")
+        q8(f"{a}.m2", (rg.standard_normal((NE, hid)) / np.sqrt(hid)).astype(np.float32))
+        add(f"{a}.m2_b", (0.1 * rg.standard_normal(NE)).astype(np.float32), "f32")
+    cfgl = [("kind", "ink_xtok"), ("source_app", src), ("targets", ",".join(map(str, targets))), ("apps", NL), ("hidden", H),
+            ("experts", NE), ("hidden_mlp", hid), ("bits", 8)]
+    lines = [f"cfg {k} {v}" for k, v in cfgl] + [f"t {n} {d} {o} {nb} {len(sh)} {' '.join(map(str, sh))}" for n, d, o, nb, sh in tab] + ["end"]
+    RES = 1 << 20
+    head = f"DMENGRES1 {RES}\n".encode() + ("\n".join(lines) + "\n").encode()
+    with open(path, "wb") as f:
+        f.write(head + b"\0" * (RES - len(head)) + bytes(blob))
+
+
+xt = os.path.join(TMP, "xtok.dmr")
+write_xtok(xt, NL - 1, [0, 1, 2])
+g, info = dmeng(ids300, *FEW, "--xtok", xt, "--xtok-tau", "0.1", name="cx")
+xs = info.get("routers") or {}  # the hook's statistics (Xtok::stats_json)
+compare(f"C few slots, a cross-token router naming layers 0-2 of the next token from layer {NL - 1} (reads {info.get('reads', '?')}, "
+        f"{xs.get('named_per_token', 0):.1f} names per token)", g, base, 0.0)
+if not (xs.get("source_step") == NL - 1 and xs.get("named_per_token", 0) > 0):
+    fails.append("C cross-token router named nothing")
+    say(f"FAIL  C the cross-token router did not run: {json.dumps(xs)[:300]}")
+
 say("== D. fast mode at a budget that drops picks (info)")
 g, info = dmeng(ids300, *FEW, "--mode", "fast", name="d1")
 compare(f"D fast mode, few slots (released weight left out per token {info['approx']['weight_left_out_per_token_mean']:.3f})", g, base, None)
@@ -266,7 +356,7 @@ for p in range(0, 1100, 97):
     long_ids[p] = EOS
 open(ip, "w").write(",".join(map(str, long_ids)))
 for nm, extra in (("CPU", []), ("CPU, sub-chunks of 64", ["--chunk", "64"]), ("GPU share 0.4 / 0.4", ["--gpu-frac", "0.4", "--gpu-experts", "0.4"]),
-                  ("few slots, union in batches", ["--cache-gb", "0.004"])):
+                  ("few slots, union in batches", ["--cache-gb", FEW_GB])):
     cmd = [SRV, "--model", MOD, "--profile", "none", "--cache-gb", "0.05", "--mem", "plain", "--ctx", "2048", "--chunk", "256", "--span", "8192",
            "--check", ip, "--gen", "16", "--threads", "4", "--readers", "2", *extra]
     # DMENG_QSA_PAR_MIN: the single steps score the indexer's blocks on the pool from 16 blocks (the prefill scores them

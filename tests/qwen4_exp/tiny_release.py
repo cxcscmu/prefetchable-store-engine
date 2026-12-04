@@ -16,6 +16,13 @@ twice), 16 experts top-2 (intermediate 64, shared 64), PLE at layer index 1 (ple
 over primes above 1000 (4 heads x 32 dims, 4096 rows in 4 shards), vocab 512, QSA budget 16 (a 40-token prompt crosses
 it, so the sparse path runs). TINY_H, TINY_LOW, TINY_NE, TINY_TOPK, TINY_I and TINY_SH override hidden size, the hyper-connections'
 low rank, experts, top-k, expert and shared-expert intermediate sizes (the n-gram rows are then hidden / 4 wide).
+TINY_FAMILY=qwen4_moe writes a Qwen4-35B-A3B release instead (tests/qwen4_moe/make_tiny.py): its model_type strings and
+config fields (language_model_only, the mtp block, mtp_use_dedicated_embeddings), the tokenizer in tokenizer-compat/ with
+the reference tokenizer's files beside it, as Qwen/Qwen4-35B-A3B ships them; TINY_NKH, TINY_NVH, TINY_DK, TINY_DV, TINY_NH,
+TINY_NKV, TINY_HD, TINY_IXH, TINY_IXD, TINY_HPN, TINY_DIV override the head counts and the n-gram hash's sizes.
+TINY_FP8_OUT=DIR also writes the routed experts as the official FP8 release ships them (Qwen/Qwen4-35B-A3B-FP8: per
+expert experts.E.{gate,up,down}_proj.weight float8 e4m3 and .weight_scale_inv float32 per 128 x 128 block, w = code x
+scale), with its index and config (quantization_config), for the converter's EXPERT_FORMAT=fp8.
 """
 import json, math, os, sys
 
@@ -24,6 +31,10 @@ from safetensors.torch import save_file
 
 OUT = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else "tiny_release")
 os.makedirs(OUT, exist_ok=True)
+FAM = os.environ.get("TINY_FAMILY", "qwen4_exp")
+assert FAM in ("qwen4_exp", "qwen4_moe"), FAM
+TOK = os.path.join(OUT, "tokenizer-compat") if FAM == "qwen4_moe" else OUT  # Qwen4-35B-A3B: the Jinja-compatible files there
+os.makedirs(TOK, exist_ok=True)
 g = torch.Generator().manual_seed(int(os.environ.get("SEED", 0)))
 
 # ---------------------------------------------------------------------------------------------------- tokenizer
@@ -40,11 +51,17 @@ corpus = [open(__file__).read()] * 4 + [
 ]
 tk.train_from_iterator(corpus, trainers.BpeTrainer(vocab_size=VOCAB, special_tokens=SPECIAL, initial_alphabet=pre_tokenizers.ByteLevel.alphabet(), show_progress=False))
 assert tk.get_vocab_size() <= VOCAB, tk.get_vocab_size()
-tk.save(os.path.join(OUT, "tokenizer.json"))
+tk.save(os.path.join(TOK, "tokenizer.json"))
 EOS, IM_END = tk.token_to_id("<|endoftext|>"), tk.token_to_id("<|im_end|>")
 json.dump({"tokenizer_class": "Qwen2Tokenizer", "eos_token": "<|im_end|>", "pad_token": "<|endoftext|>", "bos_token": None,
-           "model_max_length": 4096, "add_bos_token": False}, open(os.path.join(OUT, "tokenizer_config.json"), "w"), indent=1)
-open(os.path.join(OUT, "chat_template.jinja"), "w").write(
+           "model_max_length": 4096, "add_bos_token": False}, open(os.path.join(TOK, "tokenizer_config.json"), "w"), indent=1)
+if FAM == "qwen4_moe":  # the reference tokenizer's files at the top (placeholders: the engine's tools read tokenizer-compat/)
+    json.dump({"tokenizer_class": "Qwen4Tokenizer", "eos_token": "<|im_end|>", "pad_token": "<|endoftext|>", "bos_token": None,
+               "model_max_length": 4096, "add_bos_token": False, "auto_map": {"AutoTokenizer": ["tokenization_qwen4.Qwen4Tokenizer", None]}},
+              open(os.path.join(OUT, "tokenizer_config.json"), "w"), indent=1)
+    for f in ("tiktoken.model", "tokenization_qwen4.py", "encoding_qwen4.py", "README-tokenizer.md"):
+        open(os.path.join(OUT, f), "w").write("# a placeholder of the release's reference tokenizer file (synthetic test release)\n")
+open(os.path.join(TOK, "chat_template.jinja"), "w").write(
     "{%- if tools %}<|im_start|>system\nYou may call tools:\n{%- for t in tools %}\n{{ t | tojson }}{%- endfor %}<|im_end|>\n{%- endif %}"
     "{%- for m in messages %}<|im_start|>{{ m.role }}\n{{ m.content }}"
     "{%- if m.tool_calls %}{%- for tc in m.tool_calls %}\n<tool_call>\n{{ {'name': tc.function.name, 'arguments': tc.function.arguments} | tojson }}\n</tool_call>{%- endfor %}{%- endif %}"
@@ -56,10 +73,10 @@ open(os.path.join(OUT, "LICENSE"), "w").write("Synthetic test weights (random). 
 # ---------------------------------------------------------------------------------------------------- config
 E = lambda k, d: int(os.environ.get("TINY_" + k, d))  # overrides of the sizes (the engine's check: tests/qwen4_exp/make_tiny.py)
 H, HC, LOW, NL, NE, TOPK, I, SH = E("H", 128), 4, E("LOW", 64), 8, E("NE", 16), E("TOPK", 2), E("I", 64), E("SH", 64)
-NKH, NVH, DK, DV, CONVK = 2, 4, 32, 32, 4
-NH, NKV, HD = 4, 2, 64
-IXH, IXKV, IXD = 2, 1, 32
-NG, HPN, NGBASE, DIV, PARTS, SEED = 3, 2, 1000, 128, 4, 1234
+NKH, NVH, DK, DV, CONVK = E("NKH", 2), E("NVH", 4), E("DK", 32), E("DV", 32), 4
+NH, NKV, HD = E("NH", 4), E("NKV", 2), E("HD", 64)
+IXH, IXKV, IXD = E("IXH", 2), 1, E("IXD", 32)
+NG, HPN, NGBASE, DIV, PARTS, SEED = 3, E("HPN", 2), 1000, E("DIV", 128), 4, 1234
 layer_types = ["linear_attention" if (i + 1) % 4 else "full_attention" for i in range(NL)]
 text = {
     "model_type": "qwen4_exp_text", "hidden_size": H, "hc_count": HC, "hc_lowrank": LOW, "num_hidden_layers": NL, "layer_types": layer_types,
@@ -76,12 +93,20 @@ text = {
     "mtp_num_hidden_layers": 1, "mtp": {"num_hidden_layers": 1, "layer_types": ["full_attention"]}, "dtype": "bfloat16",
     "mamba_ssm_dtype": "float32", "router_aux_loss_coef": 0.001, "use_cache": True,
 }
+if FAM == "qwen4_moe":  # the fields Qwen4-35B-A3B's config.json has beyond Qwen3.8-Flash-Next's
+    text.update({"model_type": "qwen4_moe_text", "mtp_use_dedicated_embeddings": False,
+                 "mtp": {"hybrid": True, "layer_types": ["full_attention"], "mtp_use_hidden_state_from_layer": None, "num_hidden_layers": 1,
+                         "rope_theta": 10000000}})
 config = {"architectures": ["Qwen4ExpForConditionalGeneration"], "model_type": "qwen4_exp", "text_config": text,
           "vision_config": {"model_type": "qwen4_exp", "depth": 1, "hidden_size": 32, "out_hidden_size": H, "num_heads": 2,
                             "intermediate_size": 64, "patch_size": 16, "spatial_merge_size": 2, "temporal_patch_size": 2,
                             "in_channels": 3, "deepstack_visual_indexes": []},
           "image_token_id": 500, "video_token_id": 501, "vision_start_token_id": 502, "vision_end_token_id": 503,
           "tie_word_embeddings": False, "transformers_version": "5.8.0.dev0"}
+if FAM == "qwen4_moe":
+    config.update({"architectures": ["Qwen4MoeForConditionalGeneration"], "model_type": "qwen4_moe", "language_model_only": False,
+                   "transformers_version": "5.26.0.dev0"})
+    config["vision_config"]["model_type"] = "qwen4_moe_vision"
 json.dump(config, open(os.path.join(OUT, "config.json"), "w"), indent=1)
 
 
@@ -116,6 +141,7 @@ offs = [sum(sizes[:h]) for h in range(heads)]
 padded = math.ceil(sum(sizes) / DIV) * DIV
 assert padded % PARTS == 0
 SHARD_ROWS, NGD = padded // PARTS, H // heads
+assert NGD * heads == H, "the n-gram heads must divide the hidden size"
 
 
 # ---------------------------------------------------------------------------------------------------- weights
@@ -177,6 +203,38 @@ shards[3].update({"mtp.fc_hidden.weight": lin(H, 2 * H), "mtp.layers.0.mlp.exper
                   "mtp.layers.0.mlp.experts.down_proj": rnd(NE, H, I), "mtp.pre_fc_norm_hidden.weight": rnd(H, std=0.1),
                   "model.visual.blocks.0.attn.qkv.weight": lin(96, 32), "model.visual.blocks.0.attn.qkv.bias": rnd(96),
                   "model.visual.merger.linear_fc2.weight": lin(H, 64)})
+if os.environ.get("TINY_FP8_OUT"):  # the FP8 release's experts: blockwise amax / 448 scales, codes rounded to e4m3
+    F8 = os.environ["TINY_FP8_OUT"]
+    os.makedirs(F8, exist_ok=True)
+    fp8, B = {}, 128
+
+    def q8b(w):
+        r, c = w.shape
+        rb, cb = -(-r // B), -(-c // B)
+        wp = torch.zeros(rb * B, cb * B)
+        wp[:r, :c] = w.float()
+        amax = wp.reshape(rb, B, cb, B).abs().amax(dim=(1, 3)).clamp_min(1e-12)
+        sc = (amax / 448.0).float()
+        q = (wp.reshape(rb, B, cb, B) / sc[:, None, :, None]).reshape(rb * B, cb * B)[:r, :c].to(torch.float8_e4m3fn)
+        return q.contiguous(), sc.contiguous()
+
+    for L in range(NL):
+        gu, dn = shards[0][f"{P}.layers.{L}.mlp.experts.gate_up_proj"], shards[1][f"{P}.layers.{L}.mlp.experts.down_proj"]
+        for e in range(NE):
+            for kind, w in (("gate_proj", gu[e, :I]), ("up_proj", gu[e, I:]), ("down_proj", dn[e])):
+                q, sc = q8b(w)
+                fp8[f"{P}.layers.{L}.mlp.experts.{e}.{kind}.weight"] = q
+                fp8[f"{P}.layers.{L}.mlp.experts.{e}.{kind}.weight_scale_inv"] = sc
+    keys = sorted(fp8)
+    halves = [dict((k, fp8[k]) for k in keys[: len(keys) // 2]), dict((k, fp8[k]) for k in keys[len(keys) // 2:])]
+    wm = {}
+    for k, part in enumerate(halves):
+        name = f"model-{k + 1:05d}-of-00002.safetensors"
+        save_file(part, os.path.join(F8, name), metadata={"format": "pt"})
+        wm.update({x: name for x in part})
+    json.dump({"metadata": {}, "weight_map": wm}, open(os.path.join(F8, "model.safetensors.index.json"), "w"), indent=1)
+    json.dump({**config, "quantization_config": {"quant_method": "fp8", "weight_block_size": [B, B], "activation_scheme": "dynamic"}},
+              open(os.path.join(F8, "config.json"), "w"), indent=1)
 index, total = {}, 0
 for k, s in enumerate(shards):
     name = f"model-{k + 1:05d}-of-{len(shards):05d}.safetensors"

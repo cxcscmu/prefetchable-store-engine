@@ -29,9 +29,11 @@ the engine itself (its JSON's `"capabilities"`) and the manifest, never from the
 check matrix; a check a family cannot run is "not supported for this family", and the engine's refusal is checked.
 A variant is a family's tiny model built with other converter settings and run on the checks the setting can change:
 `qwen3_5_moe_aff8` is the tiny 35B with 8-bit affine expert records (`EXPERT_BITS=8` in `python/convert/qwen3_5_moe/convert.py`,
-format `aff8_g64`), on reference, invariance, prefill, checkpoint, server, drafting, caps, background and counters.
-`TORCH_PY` is a python with torch, transformers, safetensors, numpy and tokenizers (the 35B's and Qwen3.8-Flash-Next's
-generators and references), `MLX_PY` one with mlx and mlx-lm with the Inkling 2 model (mlx-lm PR 2086).
+format `aff8_g64`), on reference, invariance, prefill, checkpoint, server, drafting, caps, background and counters;
+`qwen4_moe_aff8` is the same for the tiny Qwen4-35B-A3B. `qwen4_moe` (Qwen4-35B-A3B) runs on the `qwen4_exp` family's
+code with its own tiny model, manifest and chat format.
+`TORCH_PY` is a python with torch, transformers, safetensors, numpy and tokenizers (the 35B's, Qwen3.8-Flash-Next's and
+Qwen4-35B-A3B's generators and references), `MLX_PY` one with mlx and mlx-lm with the Inkling 2 model (mlx-lm PR 2086).
 
 | check | what it compares |
 |---|---|
@@ -66,6 +68,8 @@ setting explicit), to prove a change moves no bit (two builds, or before and aft
 |---|---|---|
 | `qwen3_5_moe/tiny_check.py` | dmeng on the tiny random Qwen3.6-35B-A3B against transformers' Qwen3_5MoeForCausalLM (float32, the engine's 8-bit codes, the store's 4- or 8-bit experts): the fp32 reference path within 1e-4 of max \|logit\| where it exists; the speed path's agreement, I16 within 5% of max \|logit\| with 95% of the argmax equal | `TINY` (make_tiny.py's OUT), numpy, torch, transformers |
 | `qwen4_exp/tiny_check.py` | dmeng on the tiny random Qwen3.8-Flash-Next against transformers' Qwen4ExpForCausalLM (float32, the engine's 8-bit codes, the store's experts and n-gram rows): the reference path within 1e-4 of max \|logit\|; `exact` mode bit-identical across budgets, threads, routers (lag 4, from the npz), run-ahead and oracle replays; `fast` mode; batched prefill == single steps (CPU and GPU share); the prefix cache's checkpoints and a restored state (its verify pass and drafting: family_check.py's drafting check) | `TINY` (make_tiny.py's OUT), numpy, torch, transformers |
+| `qwen4_moe/tiny_check.py` | the same check on the tiny random Qwen4-35B-A3B (`qwen4_moe/make_tiny.py`: the release's head layout at hidden 256, 64 experts top 8, the real n-gram heads and divisor, routers linear_k2 and mlp_k2_h512; `EXPERT_BITS=8` for 8-bit records): the reference is transformers' Qwen4MoeForCausalLM where installed (5.26 and later), else Qwen4ExpForCausalLM on the same config (the Qwen4Moe classes are the Qwen4Exp ones unchanged) | `TINY`, numpy, torch, transformers |
+| `qwen4_moe/chat_check.py FOLDER` | Qwen4-35B-A3B's chat format (python/serve/qwen4_moe, on the release's tokenizer-compat/ files) against transformers' apply_chat_template on the same files: token ids for every reasoning effort, tool calls and results, parsing a generated turn (not against the release's tiktoken encoder) | the release's tokenizer-compat/ files, transformers |
 | `qwen4_exp/server_check.py` | the OpenAI-compatible server on the tiny Qwen3.8-Flash-Next: /v1/models, a completion with tools, the same streamed, a follow-up from the prefix cache | `TINY`, tokenizers, jinja2 |
 | `qwen4_exp/chat_check.py FOLDER` | Qwen3.8-Flash-Next's chat format (python/serve/qwen4_exp) against transformers' apply_chat_template on the release's text files: token ids of conversations with tools, tool results and every reasoning effort; parsing a generated turn | the release's tokenizer and template files, transformers |
 | `inkling2_loop/tiny_check.py` | dmeng on the tiny random Inkling 2 Mini against the MLX model of the release (the fp32 path within 1e-4 with the bf16 and the engine's 8-bit in-memory weights), exact across budgets and oracle replays | `TINY`, numpy, mlx, mlx-lm (PR 2086) |
