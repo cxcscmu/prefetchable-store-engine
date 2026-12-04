@@ -19,8 +19,9 @@ std::unique_ptr<Model> make_qwen4_exp();
 std::unique_ptr<Model> make_model(const std::string& family, std::string& err) {
   if (family == "qwen3_5_moe") return make_qwen3_5_moe();
   if (family == "inkling2_loop") return make_inkling2_loop();
-  if (family == "qwen4_exp") return make_qwen4_exp();
-  err = "unknown model family '" + family + "' (this build: qwen3_5_moe, inkling2_loop, qwen4_exp)";
+  // qwen4_moe (Qwen4-35B-A3B): transformers' Qwen4Moe classes are its Qwen4Exp classes unchanged, so the same code runs it
+  if (family == "qwen4_exp" || family == "qwen4_moe") return make_qwen4_exp();
+  err = "unknown model family '" + family + "' (this build: qwen3_5_moe, inkling2_loop, qwen4_exp, qwen4_moe)";
   return nullptr;
 }
 

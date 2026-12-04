@@ -279,15 +279,21 @@ bool resident_inkling2_loop(Ctx& c, const Manifest& m, Rule B, int bits = 8, con
 // f32; the Gated DeltaNet's norm, conv weights, A_log, dt_bias widened to f32 as released. The embedding is not copied
 // (one bf16 row per token is read from resident.safetensors); the n-gram table is the store's ngram/ parts. The release's
 // three hashing-constant tensors are copied (int64) so the engine can check its own construction against them.
-bool resident_qwen4_exp(Ctx& c, const Manifest& m, Rule F) {
+// Qwen4-35B-A3B (qwen4_moe) is the same architecture: the same recipe. bits 4 (memory-limited phones, profile
+// phone-small): the same matrices as plain affine 4-bit g64 (NAME.q4 / .s / .b), everything the 8-bit file keeps as
+// released kept the same; with a calibrated export, its codes / scales / biases instead of today's quantiser.
+bool resident_qwen4_exp(Ctx& c, const Manifest& m, Rule F, int bits = 8, const SafeTensors* cal = nullptr,
+                        std::set<std::string>* used = nullptr) {
   const std::string P = "model.language_model.";
   const Json& tc = m.config.get("text_config") ? m.config["text_config"] : m.config;
+  const char* qs = bits == 4 ? ".q4" : ".q";
   auto lin = [&](const std::string& name, const std::string& key) {  // the 8-bit rule, from the tensor's shape
     const StTensor* t = need(c, key);
     if (!t) return false;
     if (t->shape.size() != 2) return fail(c, key + ": not a matrix");
     const bool q8 = t->shape[0] >= 64 && t->shape[1] % 64 == 0;
-    return q8 ? put_q(c, name, key, F) : put_bf16(c, name, key);
+    if (!q8) return put_bf16(c, name, key);
+    return cal ? put_q4_cal(c, *cal, *used, name, key) : put_q(c, name, key, F, bits, qs);
   };
   auto hc = [&](const std::string& name, const std::string& pre, bool combine) {
     return put_f32(c, name + "_n", pre + ".hc_norm.weight", true) && lin(name + "_d", pre + ".input_mix_weight_down.weight") &&
@@ -354,8 +360,8 @@ bool derive_resident(const Manifest& m, const std::string& out_path, DeriveStats
   SafeTensors cal;
   std::set<std::string> used;
   if (!calibrated.empty()) {
-    if (bits != 4 || (m.family != "qwen3_5_moe" && m.family != "inkling2_loop")) {
-      err = "a calibrated resident is defined for qwen3_5_moe and inkling2_loop at 4 bits only";
+    if (bits != 4 || (m.family != "qwen3_5_moe" && m.family != "inkling2_loop" && m.family != "qwen4_exp" && m.family != "qwen4_moe")) {
+      err = "a calibrated resident is defined for qwen3_5_moe, inkling2_loop, qwen4_exp and qwen4_moe at 4 bits only";
       return false;
     }
     if (!cal.open(calibrated, err)) return false;
@@ -377,10 +383,12 @@ bool derive_resident(const Manifest& m, const std::string& out_path, DeriveStats
   for (auto& kv : cfg) w.cfg(kv.first, kv.second);
   Ctx c{src, w, st, err};
   bool ok;
-  if (m.family == "qwen3_5_moe" || m.family == "inkling2_loop") {
+  if (m.family == "qwen3_5_moe" || m.family == "inkling2_loop" || m.family == "qwen4_exp" || m.family == "qwen4_moe") {
     if (bits == 4) w.cfg("resident_bits", "4");
     if (m.family == "qwen3_5_moe") {
       ok = resident_qwen3_5_moe(c, m, rule, bits, calibrated.empty() ? nullptr : &cal, &used);
+    } else if (m.family == "qwen4_exp" || m.family == "qwen4_moe") {
+      ok = resident_qwen4_exp(c, m, rule, bits, calibrated.empty() ? nullptr : &cal, &used);
     } else {
       ok = resident_inkling2_loop(c, m, rule, bits, calibrated.empty() ? nullptr : &cal, &used);
       w.cfg("fp16_inexact", std::to_string(st.q.f16_inexact));
@@ -398,12 +406,6 @@ bool derive_resident(const Manifest& m, const std::string& out_path, DeriveStats
         ok = false;
       }
     }
-  } else if (m.family == "qwen4_exp") {
-    if (bits != 8) {
-      err = "qwen4_exp: an 8-bit resident only";
-      return false;
-    }
-    ok = resident_qwen4_exp(c, m, rule);
   } else {
     err = "no resident recipe for family " + m.family;
     return false;

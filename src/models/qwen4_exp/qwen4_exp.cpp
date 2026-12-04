@@ -1,4 +1,4 @@
-// Qwen3.8-Flash-Next (qwen4_exp), batch 1, on the CPU: load, state, the decode step and run-ahead (qwen4_exp.h for the
+// Qwen3.8-Flash-Next (qwen4_exp) and Qwen4-35B-A3B (qwen4_moe), batch 1, on the CPU: load, state, the decode step and run-ahead (qwen4_exp.h for the
 // architecture and the precision). The batched prefill is prefill.cpp; both call the per-position functions here.
 #include "qwen4_exp.h"
 #include "../common/gated_attn.h"
@@ -36,6 +36,8 @@ bool FCfg::from(const ResFile& R, std::string& err) {
   I = R.geti("moe_inter");
   SI = R.geti("shared_inter");
   norm_topk = R.has_cfg("norm_topk") ? R.geti("norm_topk") : 1;
+  rec_bits = R.has_cfg("rec_bits") ? (int)R.geti("rec_bits") : 4;  // absent: 4-bit records (every file before 8-bit ones)
+  if (R.has_cfg("model")) family = R.gets("model");
   NKH = R.geti("lin_nk");
   NVH = R.geti("lin_nv");
   DK = R.geti("lin_dk");
@@ -80,6 +82,8 @@ bool FCfg::from(const ResFile& R, std::string& err) {
     boff[i] = R.geti(std::string("boff_") + kinds[i]);
   }
   if ((int)types.size() != NL) return (err = "qwen4_exp: layer_types does not match layers"), false;
+  if (rec_bits != 4 && rec_bits != 8) return (err = "qwen4_exp: expert records of " + std::to_string(rec_bits) + "-bit codes (affine 4 or 8 bits only)"), false;
+  if (family != "qwen4_exp" && family != "qwen4_moe") return (err = "qwen4_exp: cfg model " + family + " is not this family's"), false;
   if (IXKV != 1 || NQ % NKV || NVH % NKH || ROT % 2 || ROT > HD || ROT > IXD || HD % 8 || HD > 512 || IXD % 4 || DK % 4 || NKH > 64)
     return (err = "qwen4_exp: unsupported head configuration"), false;
   if (ng_size != 3) return (err = "qwen4_exp: n-gram size 3 only (the release's)"), false;
@@ -240,7 +244,7 @@ bool Flash::load(const LoadOpts& op, std::string& err) {
   gd.sigmoid_gate = c.sigmoid_gate;
   if (!gd.ok(err)) return false;
   // what the core needs
-  mi.family = "qwen4_exp";
+  mi.family = c.family;
   mi.hidden = c.H;
   mi.vocab = mi.vocab_out = c.V;
   mi.layers = mi.steps = c.NL;
@@ -251,7 +255,7 @@ bool Flash::load(const LoadOpts& op, std::string& err) {
   mi.top_k = c.K;
   mi.shared_inter = c.SI;
   ExpertFormat f;
-  f.fmt = Fmt::AFF4;
+  f.fmt = c.rec_bits == 8 ? Fmt::AFF8 : Fmt::AFF4;
   f.rec = c.rec;
   f.H = c.H;
   f.I = c.I;

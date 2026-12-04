@@ -33,7 +33,12 @@ The family is a string. It selects the code that runs the model and the recipes 
 | a folder without a manifest run with `--profile` | `config.json` `model_type` | `config_family` (`src/core/presets.cpp`) |
 | `dmeng --family F`, `dmserve --family F` | the flag, over the above | `tools/dmeng.cpp`, `tools/dmserve.cpp` |
 
-`make_model` knows `qwen3_5_moe`, `inkling2_loop` and `qwen4_exp` and refuses anything else. The family string is also
+`make_model` knows `qwen3_5_moe`, `inkling2_loop`, `qwen4_exp` and `qwen4_moe` and refuses anything else. `qwen4_moe`
+(Qwen4-35B-A3B) is the `qwen4_exp` family's code under the release's own `model_type`: transformers' Qwen4Moe classes are
+the Qwen4Exp classes unchanged, so the model differs from Qwen3.8-Flash-Next by sizes and values only; it has its own
+`config_rules` table (the same fields, its `model_type` strings), published manifest
+(`python/convert/qwen4_moe/moved-store.json`, written by `python/convert/qwen4_exp/manifest.py --template`), chat format
+(`python/serve/qwen4_moe/`) and tiny model (`tests/qwen4_moe/`); the converter is `python/convert/qwen4_exp/convert.py`. The family string is also
 the key of `Manifest::engine_cfg`, `cfg_keys` (`src/format/manifest.cpp`), `config_rules`
 (`src/format/config_check.cpp`), `derive_resident` (`src/format/derive.cpp`), the published defaults
 (`src/core/published_defaults.inc`), `tests/tiny_manifest.py`, `train/export_routers.py` (`FEATURES`, `INDEX`) and the
@@ -86,8 +91,8 @@ output.
   theta and the partial rotary factor must agree where both `rope_parameters` and `text_config` give them (the older
   `text_config.rope_theta` is read when `rope_parameters` has none);
 - `qwen3_5_moe`: one record format for every layer, affine of 4 or 8 bits with groups of 64;
-- `qwen4_exp`: a rope type other than `default`, more than one PLE layer, or a record format other than affine 4-bit
-  group 64 is refused; `output_gate_type` must be `sigmoid` or `silu`, and when it is absent the gate is `hidden_act`,
+- `qwen4_exp`, `qwen4_moe`: a rope type other than `default`, more than one PLE layer, or a record format other than
+  affine 4- or 8-bit group 64 is refused; `output_gate_type` must be `sigmoid` or `silu`, and when it is absent the gate is `hidden_act`,
   as in transformers;
 - `inkling2_loop`: `local_layer_ids` against the layer types, `unpadded_vocab_size` against `model.vocab_unpadded`,
   `route_scale` and `mlp_gate_softcap` / `mlp_up_softcap` against the manifest's `experts.route_scale` and
@@ -158,8 +163,8 @@ manifest `experts.layer_format`).
 
 `ExpertFormat::mats` sets the bias views for both affine formats. `qwen3_5_moe` takes either width: `engine_cfg`
 passes the cfg key `rec_bits` 8 for an 8-bit format (absent means 4, so a 4-bit folder's cfg lines are as before),
-`QCfg::from` reads it and `Qwen35::load` sets `Fmt::AFF8`. `qwen4_exp` still refuses any record format other than
-affine 4-bit group 64.
+`QCfg::from` reads it and `Qwen35::load` sets `Fmt::AFF8`. `qwen4_exp` / `qwen4_moe` take the same key the same way
+(`FCfg::from`, `Flash::load`).
 
 ### Quantise or copy
 

@@ -12,7 +12,7 @@ container  An "in-token" router set (feature set "full": router_qwen3_5_moe.py f
            MODEL_DIR/routers/<form>_k<lag>[_h<hidden>][<suffix>].safetensors: matrices f16, vectors (emb_norm, biases) f32,
            tensor names = the npz keys, `__metadata__` = the router's description (format_version, family, id, form, lag,
            hidden, index, targets, features, dtypes) plus provenance (source file, its sha256, the npz's own __*__ keys, run,
-           variant). FAMILY is qwen3_5_moe or inkling2_loop; SOURCE an npz file or a folder (every *_fp16.npz in it with the
+           variant). FAMILY is qwen3_5_moe, inkling2_loop or qwen4_moe; SOURCE an npz file or a folder (every *_fp16.npz in it with the
            "full" feature set). An existing file is never overwritten. The engine derives its 8-bit router file from the
            container (tools/ms_derive router DIR ID, or on first use; python/derive/qwen3_5_moe.py router and
            python/derive/inkling2_loop_routers.py are the Python references).
@@ -64,8 +64,19 @@ FEATURES = {
         "output": "z = lin.weight @ x + lin.bias + mlp.2.weight @ gelu(mlp.0.weight @ x + mlp.0.bias) + mlp.2.bias; the top m "
                   "of z name the experts of application a",
     },
+    "qwen4_moe": {
+        "inputs": ["emb", "h_prev", "h_lag"],
+        "layout": "x = [rmsnorm(emb) * emb_norm.weight, h_prev, h_lag]; h_lag absent for targets t < lag",
+        "emb": "the embed_tokens row of the token (bf16 widened to f32)",
+        "h": "the MLP hyper-connection's mixed output (the MoE block input); h_prev at target t for the previous token "
+             "(zero at position 0), h_lag at target t - lag for this token",
+        "rms_eps": 1.1920929e-07,
+        "activation": "gelu_erf",
+        "output": "z = lin.weight @ x + lin.bias [+ mlp.2.weight @ gelu(mlp.0.weight @ x + mlp.0.bias) + mlp.2.bias]; the "
+                  "top m of z name the experts of target t",
+    },
 }
-INDEX = {"qwen3_5_moe": "layer", "inkling2_loop": "application"}
+INDEX = {"qwen3_5_moe": "layer", "inkling2_loop": "application", "qwen4_moe": "layer"}
 PARTS = ["emb_norm.weight", "lin.weight", "lin.bias", "mlp.0.weight", "mlp.0.bias", "mlp.2.weight", "mlp.2.bias"]
 XPARTS = ["lin.weight", "lin.bias", "mlp.0.weight", "mlp.0.bias", "mlp.2.weight", "mlp.2.bias"]
 

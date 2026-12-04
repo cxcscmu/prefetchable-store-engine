@@ -478,33 +478,41 @@ bool Manifest::engine_cfg(Cfg& out, std::string& err) const {
     }
     return err.empty();
   }
-  if (family == "qwen4_exp") {  // Qwen3.8-Flash-Next: config.json's text_config, store/meta.json's record, extras.ngram
+  if (family == "qwen4_exp" || family == "qwen4_moe") {  // Qwen3.8-Flash-Next / Qwen4-35B-A3B (one code): config.json's
+    // text_config, store/meta.json's record, extras.ngram
     const Json& tc = config.get("text_config") ? config["text_config"] : config;
     if (need(tc, "hidden_size").i() != hidden || need(tc, "vocab_size").i() != vocab || need(tc, "num_experts").i() != experts ||
         need(tc, "num_experts_per_tok").i() != top_k || need(tc, "num_hidden_layers").i() != physical_layers) {
       if (err.empty()) err = "manifest model / experts disagree with config.json";
       return false;
     }
+    // one record format for every layer: affine, 4- or 8-bit codes, groups of 64 (ExpertFormat: Fmt::AFF4 / AFF8)
     const RecordFormat* f = format(layer_format.at(0));
-    if (!f || f->kind != "affine" || f->bits != 4 || f->group != 64) {
-      err = "qwen4_exp expects one affine 4-bit group-64 record format";
+    if (!f || f->kind != "affine" || (f->bits != 4 && f->bits != 8) || f->group != 64) {
+      err = family + " expects one affine record format of 4 or 8 bits, groups of 64" +
+            (f ? " (" + f->id + ": " + f->kind + " " + I(f->bits) + "-bit, group " + I(f->group) + ")" : std::string());
       return false;
     }
+    for (auto& id : layer_format)
+      if (id != layer_format.at(0)) {
+        err = family + " expects one record format for every layer (layer_format names " + layer_format.at(0) + " and " + id + ")";
+        return false;
+      }
     const Json& rp = tc["rope_parameters"];
     const std::string rt = rp.get("rope_type") ? rp["rope_type"].s() : rp.get("type") ? rp["type"].s() : "default";
     if (rt != "default") {
-      err = "qwen4_exp: rope type " + rt + " (default only)";
+      err = family + ": rope type " + rt + " (default only)";
       return false;
     }
     int ple = -1, nple = 0;
     for (auto& x : tc["ple_layer_ids"].arr) ple = (int)x.i() - 1, nple++;
     if (nple != 1) {
-      err = "qwen4_exp: one PLE layer expected (the n-gram store holds one table), config lists " + I(nple);
+      err = family + ": one PLE layer expected (the n-gram store holds one table), config lists " + I(nple);
       return false;
     }
     const Json& ng = raw["extras"]["ngram"];
     if (ng.is_null()) {
-      err = "qwen4_exp: the manifest has no extras.ngram (the n-gram rows are part of the model)";
+      err = family + ": the manifest has no extras.ngram (the n-gram rows are part of the model)";
       return false;
     }
     const Json& eos = tc["eos_token_id"];
@@ -518,7 +526,7 @@ bool Manifest::engine_cfg(Cfg& out, std::string& err) const {
     // the Gated DeltaNet's output gate: output_gate_type, absent or null meaning hidden_act (transformers' Qwen4Exp)
     const std::string gate = tc["output_gate_type"].kind == Json::STR ? tc["output_gate_type"].s() : tc["hidden_act"].str_or("silu");
     if (gate != "sigmoid" && gate != "silu") {  // FCfg::from: sigmoid, else the 35B's silu gate
-      err = "config.json: text_config.output_gate_type is " + json_text(tc["output_gate_type"]) + ", qwen4_exp computes \"sigmoid\" or \"silu\"";
+      err = "config.json: text_config.output_gate_type is " + json_text(tc["output_gate_type"]) + ", " + family + " computes \"sigmoid\" or \"silu\"";
       return false;
     }
     out = {{"model", family},
@@ -581,6 +589,7 @@ bool Manifest::engine_cfg(Cfg& out, std::string& err) const {
       out.push_back({std::string("soff_") + kinds[i], I(L->scales)});
       out.push_back({std::string("boff_") + kinds[i], I(L->biases)});
     }
+    if (f->bits == 8) out.push_back({"rec_bits", "8"});  // absent: 4 (so a 4-bit folder's cfg lines are as before)
     return err.empty();
   }
   err = "engine_cfg: no engine reads family " + family + " yet";
@@ -615,11 +624,11 @@ const std::vector<std::pair<std::string, char>>& cfg_keys(const std::string& fam
       {"rope_theta", 'd'}, {"layer_types", 's'}, {"gate", 's'}, {"ng_files", 's'}, {"rec_bytes", 'i'}, {"off_gate_proj", 'i'},
       {"soff_gate_proj", 'i'}, {"boff_gate_proj", 'i'}, {"off_up_proj", 'i'}, {"soff_up_proj", 'i'}, {"boff_up_proj", 'i'},
       {"off_down_proj", 'i'}, {"soff_down_proj", 'i'}, {"boff_down_proj", 'i'}, {"emb_off", 'i'}, {"emb_file", 's'},
-      {"store_layer_file", 's'}};
+      {"store_layer_file", 's'}, {"rec_bits", 'I'}};
   static const std::vector<std::pair<std::string, char>> none;
   if (family == "qwen3_5_moe") return q36;
   if (family == "inkling2_loop") return ink;
-  if (family == "qwen4_exp") return flash;
+  if (family == "qwen4_exp" || family == "qwen4_moe") return flash;
   return none;
 }
 

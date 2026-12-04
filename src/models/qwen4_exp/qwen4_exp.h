@@ -1,4 +1,4 @@
-// Qwen3.8-Flash-Next (qwen4_exp): the model's private declarations, shared by the decode path (qwen4_exp.cpp) and the
+// Qwen3.8-Flash-Next (qwen4_exp) and Qwen4-35B-A3B (qwen4_moe, the same architecture at other sizes): the model's private declarations, shared by the decode path (qwen4_exp.cpp) and the
 // batched prefill (prefill.cpp). Every per-position piece of arithmetic is one function both paths call, and the matrix
 // products go through kernels that give the same bits for one position or many (weights.h mv / mv_multi, the GPU split),
 // so a prefill leaves the state a run of single steps leaves, bit for bit.
@@ -40,6 +40,7 @@ namespace qwen4 {
 
 struct FCfg {
   int H = 0, HC = 4, LOW = 0, NL = 0, NE = 0, K = 0, I = 0, SI = 0, norm_topk = 1;
+  int rec_bits = 4;                                 // the expert records' affine codes: 4 (two per byte) or 8; groups of 64
   int NKH = 0, NVH = 0, DK = 0, DV = 0, CK = 0;     // Gated DeltaNet
   int NQ = 0, NKV = 0, HD = 0, ROT = 0;             // QSA attention (ROT: rotary dims, half-split)
   int IXH = 0, IXKV = 1, IXD = 0, budget = 0, ratio = 0;
@@ -49,6 +50,7 @@ struct FCfg {
   float eps = 1e-6f;
   double theta = 1e7;
   bool sigmoid_gate = true;
+  std::string family = "qwen4_exp";               // cfg model: qwen4_exp or qwen4_moe (the same code)
   std::string types, ng_files, emb_file, layer_file;  // types: 'L' Gated DeltaNet, 'Q' QSA attention
   size_t rec = 0, off[3] = {0}, soff[3] = {0}, boff[3] = {0};
   long emb_off = 0;
