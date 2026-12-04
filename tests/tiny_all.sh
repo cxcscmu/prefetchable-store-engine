@@ -8,15 +8,17 @@
 # A variant is a family's tiny model built with other converter settings and checked on the checks its setting can
 # change: qwen3_5_moe_aff8 and qwen4_moe_aff8 (EXPERT_BITS=8: 8-bit affine expert records), qwen3_5_moe_fp8 (FP8=1: a
 # release in Qwen's FP8 form, its expert bytes copied into fp8_b128 records), qwen4_moe_fp8 (EXPERT_FORMAT=fp8: the model
-# from its release in the official FP8 form, expert records and n-gram rows as released). qwen4_moe (Qwen4-35B-A3B) runs on the
-# qwen4_exp family's code; its tiny model is its own (tests/qwen4_moe/make_tiny.py).
+# from its release in the official FP8 form, expert records and n-gram rows as released), qwen4_moe_ng4 (NGRAM4=1 C3_FIXTURE=1
+# TINY_VARIANTS_MAIN=1: the 4-bit n-gram rows and a store of codes not from the min/max rule as the folder's own files, and
+# the profile selections of them; tiny_check's check I). qwen4_moe (Qwen4-35B-A3B) runs on the qwen4_exp family's code; its
+# tiny model is its own (tests/qwen4_moe/make_tiny.py).
 #
 #   tests/tiny_all.sh [OUT]          (OUT default: build/tiny_all; configure and build the repo first)
 #   TORCH_PY   a python with torch, transformers, safetensors, numpy, tokenizers  (the 35B's, Flash-Next's and Qwen4's
 #              generators and references; default python3)
 #   MLX_PY     a python with mlx, mlx-lm with the Inkling 2 model (mlx-lm PR 2086), numpy  (Inkling's; default python3)
 #   BUILD      the build folder (default build/); FAMILIES a subset ("qwen3_5_moe qwen3_5_moe_aff8 qwen3_5_moe_fp8 inkling2_loop
-#              qwen4_exp qwen4_moe qwen4_moe_aff8 qwen4_moe_fp8")
+#              qwen4_exp qwen4_moe qwen4_moe_aff8 qwen4_moe_fp8 qwen4_moe_ng4")
 #   BASELINE   an earlier OUT: each family's fingerprint (tests/fingerprint.py, the logits and ids of eleven fixed runs)
 #              must be identical to the one there (a refactor that must not move a bit; one with no fingerprint there is
 #              recorded only)
@@ -31,13 +33,15 @@ mkdir -p $O
 typeset -A PY VFAM VENV VONLY
 PY=(qwen3_5_moe $TP inkling2_loop $MP qwen4_exp $TP qwen4_moe $TP)
 # variants: the family, the generator's environment, the checks run
-VFAM=(qwen3_5_moe_aff8 qwen3_5_moe qwen3_5_moe_fp8 qwen3_5_moe qwen4_moe_aff8 qwen4_moe qwen4_moe_fp8 qwen4_moe)
-VENV=(qwen3_5_moe_aff8 EXPERT_BITS=8 qwen3_5_moe_fp8 FP8=1 qwen4_moe_aff8 EXPERT_BITS=8 qwen4_moe_fp8 EXPERT_FORMAT=fp8)
+VFAM=(qwen3_5_moe_aff8 qwen3_5_moe qwen3_5_moe_fp8 qwen3_5_moe qwen4_moe_aff8 qwen4_moe qwen4_moe_fp8 qwen4_moe qwen4_moe_ng4 qwen4_moe)
+VENV=(qwen3_5_moe_aff8 EXPERT_BITS=8 qwen3_5_moe_fp8 FP8=1 qwen4_moe_aff8 EXPERT_BITS=8 qwen4_moe_fp8 EXPERT_FORMAT=fp8
+      qwen4_moe_ng4 "NGRAM4=1 C3_FIXTURE=1 TINY_VARIANTS_MAIN=1")
 VONLY=(qwen3_5_moe_aff8 reference,invariance,prefill,checkpoint,server,drafting,caps,background,counters
        qwen3_5_moe_fp8 reference,invariance,prefill,checkpoint,server,drafting,caps,background,counters,config
        qwen4_moe_aff8 reference,invariance,prefill,checkpoint,server,drafting,caps,background,counters
-       qwen4_moe_fp8 reference,invariance,prefill,checkpoint,server,drafting,caps,background,counters,config)
-ALL="qwen3_5_moe qwen3_5_moe_aff8 qwen3_5_moe_fp8 inkling2_loop qwen4_exp qwen4_moe qwen4_moe_aff8 qwen4_moe_fp8"
+       qwen4_moe_fp8 reference,invariance,prefill,checkpoint,server,drafting,caps,background,counters,config
+       qwen4_moe_ng4 reference,invariance,prefill,checkpoint,server,drafting,caps,background,counters,files)
+ALL="qwen3_5_moe qwen3_5_moe_aff8 qwen3_5_moe_fp8 inkling2_loop qwen4_exp qwen4_moe qwen4_moe_aff8 qwen4_moe_fp8 qwen4_moe_ng4"
 fail=0
 # the engine's fallback for keys a folder's manifest leaves out is generated from the published manifests: it must be current
 python3 $R/python/convert/published_defaults.py --check || fail=1

@@ -731,4 +731,18 @@ void fp8_rows_bf16(const uint8_t* codes, int n, float scale, float* out) {
   }
 }
 
+void aff4_row(const uint8_t* rec, int n, float* out) {
+  // (a 4-bit code times an fp16 scale needs at most 15 significant bits, so the product is exact in fp32: a fused
+  // multiply-add and the product rounded before the sum give the same value)
+  _Float16 sh, bh;
+  std::memcpy(&sh, rec, 2);
+  std::memcpy(&bh, rec + 2, 2);
+  const float s = (float)sh, b = (float)bh;
+  const uint8_t* q = rec + 4;
+  for (int j = 0; j < n / 2; j++) {
+    out[2 * j] = (float)(q[j] & 15) * s + b;
+    out[2 * j + 1] = (float)(q[j] >> 4) * s + b;
+  }
+}
+
 }  // namespace dm

@@ -8,6 +8,12 @@ script replaces what depends on the folder: the parts (every file, its size and 
 `experts` from config.json and store/meta.json), the routers the folder holds, `extras` and `derived`. A profile's own
 record files (Inkling's phone-small NVFP4 layers) and its part lists are left out: a tiny folder has neither.
 
+Declared variants (python/convert/variants.py): a folder with ngram4/meta.json (4-bit n-gram rows) or store_c3/meta.json
+(expert codes of another quantiser) declares them as extras.ngram.variants.aff4 / experts.variants.c3, and keeps the
+published profiles' selections of them (phone-small: the 4-bit rows); a folder whose _tiny_main.json (make_tiny.py
+TINY_VARIANTS_MAIN=1) names them makes them the folder's own files instead (extras.ngram and experts.layer_file), so every
+run reads them. Without the files, the published variants and the selections are left out.
+
 --derived-sha FILE: a `sha256sum` list of the engine-ready files (`ms_derive` output in MODEL_DIR/.dmeng/), written into
 `derived[].sha256` so the engine checks each file it uses against it. Without it the hashes are left null (the
 engine then derives without a check), as they are before the first derivation.
@@ -16,6 +22,8 @@ import argparse, hashlib, json, os, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
+sys.path.insert(0, os.path.join(REPO, "python", "convert"))
+import variants  # noqa: E402  (python/convert/variants.py)
 ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
 ap.add_argument("dir")
 ap.add_argument("--derived-sha", default=None)
@@ -38,7 +46,7 @@ def sha(path):
 
 ROLE = {"config.json": "config", "generation_config.json": "config", "hf_quant_config.json": "config", "tokenizer.json": "tokenizer",
         "tokenizer_config.json": "tokenizer", "vocab.json": "tokenizer", "merges.txt": "tokenizer", "chat_template.jinja": "chat_template",
-        "store/meta.json": "meta", "store_lite/meta.json": "meta", "ngram/meta.json": "meta", "resident.safetensors": "resident", "mtp.safetensors": "extra",
+        "store/meta.json": "meta", "store_lite/meta.json": "meta", "ngram/meta.json": "meta", "ngram4/meta.json": "meta", "store_c3/meta.json": "meta", "resident.safetensors": "resident", "mtp.safetensors": "extra",
         "vision.safetensors": "legacy", "sha256.txt": "checksums"}
 parts = []
 for root, dirs, files in os.walk(D):
@@ -47,7 +55,7 @@ for root, dirs, files in os.walk(D):
         rel = os.path.relpath(os.path.join(root, f), D)
         if rel == "moved-store.json" or f.startswith(("_", ".")):
             continue
-        role = ROLE.get(rel) or ("experts" if rel.startswith(("store/layer_", "store_lite/layer_")) else "extra" if rel.startswith("ngram/part_")
+        role = ROLE.get(rel) or ("experts" if rel.startswith(("store/layer_", "store_lite/layer_", "store_c3/layer_")) else "extra" if rel.startswith(("ngram/part_", "ngram4/part_"))
                                  else "router" if rel.startswith("routers") and rel.endswith((".safetensors", ".npz")) else "legacy")
         prec = {"experts": None, "resident": "bf16", "router": "f16+f32"}.get(role, "text")
         parts.append({"path": rel, "bytes": os.path.getsize(os.path.join(D, rel)), "sha256": sha(os.path.join(D, rel)), "role": role, "precision": prec})
@@ -154,6 +162,8 @@ m.pop("cross_token_routers", None)  # a tiny folder has none (the engine notes "
 for p in m["profiles"].values():
     for k in ("parts", "bytes", "bytes_rule", "optional", "bytes_with_optional", "optional_note", "experts", "status"):
         p.pop(k, None)
+    if fam not in ("qwen4_exp", "qwen4_moe"):
+        p.pop("ngram", None)
 
 # ---------------------------------------------------------------- extras
 if fam in ("qwen4_exp", "qwen4_moe"):
@@ -168,6 +178,38 @@ if fam in ("qwen4_exp", "qwen4_moe"):
     for p in parts:
         if p["role"] == "extra" and p["path"].startswith("ngram/"):
             p["precision"] = "fp8_e4m3_rows" if fp8_rows else "int8_row_ngram"
+    # variants: the 4-bit rows (ngram4/) and expert codes of another quantiser (store_c3/), declared, or the folder's own
+    m["extras"]["ngram"].pop("variants", None)
+    m["experts"].pop("variants", None)
+    m["experts"]["quantizer"] = str(meta.get("quantizer") or "minmax").lower()
+    main = json.load(open(os.path.join(D, "_tiny_main.json"))) if os.path.exists(os.path.join(D, "_tiny_main.json")) else {}
+    ve = ee = None
+    if os.path.exists(os.path.join(D, "ngram4", "meta.json")):
+        ve = variants.ngram_entry("aff4", "ngram4", json.load(open(os.path.join(D, "ngram4", "meta.json"))), ngm)
+    if os.path.exists(os.path.join(D, "store_c3", "meta.json")):
+        ee = variants.experts_entry("c3", "store_c3", json.load(open(os.path.join(D, "store_c3", "meta.json"))), meta, m["experts"]["layer_format"])
+    for p in parts:
+        if p["path"].startswith("ngram4/part_") and ve:
+            p.update({"precision": ve["precision"], "optional": not main.get("ngram")})
+        if p["path"].startswith("store_c3/") and ee:
+            p["optional"] = not main.get("experts")
+    if ve and main.get("ngram") == "aff4":  # the 4-bit rows are the folder's table (the int8 parts stay, unread)
+        m["extras"]["ngram"].update({k: ve[k] for k in ("files", "precision", "bytes_per_row", "layout", "meta") if k in ve})
+        for p in parts:
+            if p["path"].startswith("ngram/part_"):
+                p["optional"] = True
+    elif ve:
+        m["extras"]["ngram"]["variants"] = {"aff4": ve}
+    if ee and main.get("experts") == "c3":  # the c3 records are the folder's (store/ stays, unread)
+        m["experts"].update({"layer_file": ee["layer_file"], "quantizer": ee["quantizer"]})
+        for p in parts:
+            if p["path"].startswith("store/layer_"):
+                p["optional"] = True
+    elif ee:
+        m["experts"]["variants"] = {"c3": ee}
+    for pv in m["profiles"].values():  # a published selection of a variant this folder does not declare: left out
+        if pv.get("ngram") and pv["ngram"] not in (m["extras"]["ngram"].get("variants") or {}):
+            pv.pop("ngram")
 if fam == "inkling2_loop" and not os.path.exists(os.path.join(D, "mtp.safetensors")):
     m["extras"]["draft_head"] = None
 

@@ -47,6 +47,7 @@ struct FCfg {
   std::string lite_file;
   bool ng_fp8 = false;   // n-gram rows: E4M3 codes as released with one scale for the table (else int8 + fp16 scale per row)
   float ng_scale = 1.f;  // ... that scale (the release's bf16 weight_scale)
+  bool ng_aff4 = false;  // n-gram rows: 4-bit codes with an fp16 scale and bias per row (aff4_row_ngram)
   int NKH = 0, NVH = 0, DK = 0, DV = 0, CK = 0;     // Gated DeltaNet
   int NQ = 0, NKV = 0, HD = 0, ROT = 0;             // QSA attention (ROT: rotary dims, half-split)
   int IXH = 0, IXKV = 1, IXD = 0, budget = 0, ratio = 0;

@@ -558,6 +558,470 @@
    "precision": "int8_row_ngram"
   },
   {
+   "path": "store_c3/meta.json",
+   "bytes": null,
+   "sha256": null,
+   "role": "meta",
+   "precision": "text",
+   "optional": true
+  },
+  {
+   "path": "store_c3/layer_00.bin",
+   "bytes": 452984832,
+   "sha256": null,
+   "role": "experts",
+   "precision": "aff4_g64",
+   "optional": true
+  },
+  {
+   "path": "store_c3/layer_01.bin",
+   "bytes": 452984832,
+   "sha256": null,
+   "role": "experts",
+   "precision": "aff4_g64",
+   "optional": true
+  },
+  {
+   "path": "store_c3/layer_02.bin",
+   "bytes": 452984832,
+   "sha256": null,
+   "role": "experts",
+   "precision": "aff4_g64",
+   "optional": true
+  },
+  {
+   "path": "store_c3/layer_03.bin",
+   "bytes": 452984832,
+   "sha256": null,
+   "role": "experts",
+   "precision": "aff4_g64",
+   "optional": true
+  },
+  {
+   "path": "store_c3/layer_04.bin",
+   "bytes": 452984832,
+   "sha256": null,
+   "role": "experts",
+   "precision": "aff4_g64",
+   "optional": true
+  },
+  {
+   "path": "store_c3/layer_05.bin",
+   "bytes": 452984832,
+   "sha256": null,
+   "role": "experts",
+   "precision": "aff4_g64",
+   "optional": true
+  },
+  {
+   "path": "store_c3/layer_06.bin",
+   "bytes": 452984832,
+   "sha256": null,
+   "role": "experts",
+   "precision": "aff4_g64",
+   "optional": true
+  },
+  {
+   "path": "store_c3/layer_07.bin",
+   "bytes": 452984832,
+   "sha256": null,
+   "role": "experts",
+   "precision": "aff4_g64",
+   "optional": true
+  },
+  {
+   "path": "store_c3/layer_08.bin",
+   "bytes": 452984832,
+   "sha256": null,
+   "role": "experts",
+   "precision": "aff4_g64",
+   "optional": true
+  },
+  {
+   "path": "store_c3/layer_09.bin",
+   "bytes": 452984832,
+   "sha256": null,
+   "role": "experts",
+   "precision": "aff4_g64",
+   "optional": true
+  },
+  {
+   "path": "store_c3/layer_10.bin",
+   "bytes": 452984832,
+   "sha256": null,
+   "role": "experts",
+   "precision": "aff4_g64",
+   "optional": true
+  },
+  {
+   "path": "store_c3/layer_11.bin",
+   "bytes": 452984832,
+   "sha256": null,
+   "role": "experts",
+   "precision": "aff4_g64",
+   "optional": true
+  },
+  {
+   "path": "store_c3/layer_12.bin",
+   "bytes": 452984832,
+   "sha256": null,
+   "role": "experts",
+   "precision": "aff4_g64",
+   "optional": true
+  },
+  {
+   "path": "store_c3/layer_13.bin",
+   "bytes": 452984832,
+   "sha256": null,
+   "role": "experts",
+   "precision": "aff4_g64",
+   "optional": true
+  },
+  {
+   "path": "store_c3/layer_14.bin",
+   "bytes": 452984832,
+   "sha256": null,
+   "role": "experts",
+   "precision": "aff4_g64",
+   "optional": true
+  },
+  {
+   "path": "store_c3/layer_15.bin",
+   "bytes": 452984832,
+   "sha256": null,
+   "role": "experts",
+   "precision": "aff4_g64",
+   "optional": true
+  },
+  {
+   "path": "store_c3/layer_16.bin",
+   "bytes": 452984832,
+   "sha256": null,
+   "role": "experts",
+   "precision": "aff4_g64",
+   "optional": true
+  },
+  {
+   "path": "store_c3/layer_17.bin",
+   "bytes": 452984832,
+   "sha256": null,
+   "role": "experts",
+   "precision": "aff4_g64",
+   "optional": true
+  },
+  {
+   "path": "store_c3/layer_18.bin",
+   "bytes": 452984832,
+   "sha256": null,
+   "role": "experts",
+   "precision": "aff4_g64",
+   "optional": true
+  },
+  {
+   "path": "store_c3/layer_19.bin",
+   "bytes": 452984832,
+   "sha256": null,
+   "role": "experts",
+   "precision": "aff4_g64",
+   "optional": true
+  },
+  {
+   "path": "store_c3/layer_20.bin",
+   "bytes": 452984832,
+   "sha256": null,
+   "role": "experts",
+   "precision": "aff4_g64",
+   "optional": true
+  },
+  {
+   "path": "store_c3/layer_21.bin",
+   "bytes": 452984832,
+   "sha256": null,
+   "role": "experts",
+   "precision": "aff4_g64",
+   "optional": true
+  },
+  {
+   "path": "store_c3/layer_22.bin",
+   "bytes": 452984832,
+   "sha256": null,
+   "role": "experts",
+   "precision": "aff4_g64",
+   "optional": true
+  },
+  {
+   "path": "store_c3/layer_23.bin",
+   "bytes": 452984832,
+   "sha256": null,
+   "role": "experts",
+   "precision": "aff4_g64",
+   "optional": true
+  },
+  {
+   "path": "store_c3/layer_24.bin",
+   "bytes": 452984832,
+   "sha256": null,
+   "role": "experts",
+   "precision": "aff4_g64",
+   "optional": true
+  },
+  {
+   "path": "store_c3/layer_25.bin",
+   "bytes": 452984832,
+   "sha256": null,
+   "role": "experts",
+   "precision": "aff4_g64",
+   "optional": true
+  },
+  {
+   "path": "store_c3/layer_26.bin",
+   "bytes": 452984832,
+   "sha256": null,
+   "role": "experts",
+   "precision": "aff4_g64",
+   "optional": true
+  },
+  {
+   "path": "store_c3/layer_27.bin",
+   "bytes": 452984832,
+   "sha256": null,
+   "role": "experts",
+   "precision": "aff4_g64",
+   "optional": true
+  },
+  {
+   "path": "store_c3/layer_28.bin",
+   "bytes": 452984832,
+   "sha256": null,
+   "role": "experts",
+   "precision": "aff4_g64",
+   "optional": true
+  },
+  {
+   "path": "store_c3/layer_29.bin",
+   "bytes": 452984832,
+   "sha256": null,
+   "role": "experts",
+   "precision": "aff4_g64",
+   "optional": true
+  },
+  {
+   "path": "store_c3/layer_30.bin",
+   "bytes": 452984832,
+   "sha256": null,
+   "role": "experts",
+   "precision": "aff4_g64",
+   "optional": true
+  },
+  {
+   "path": "store_c3/layer_31.bin",
+   "bytes": 452984832,
+   "sha256": null,
+   "role": "experts",
+   "precision": "aff4_g64",
+   "optional": true
+  },
+  {
+   "path": "store_c3/layer_32.bin",
+   "bytes": 452984832,
+   "sha256": null,
+   "role": "experts",
+   "precision": "aff4_g64",
+   "optional": true
+  },
+  {
+   "path": "store_c3/layer_33.bin",
+   "bytes": 452984832,
+   "sha256": null,
+   "role": "experts",
+   "precision": "aff4_g64",
+   "optional": true
+  },
+  {
+   "path": "store_c3/layer_34.bin",
+   "bytes": 452984832,
+   "sha256": null,
+   "role": "experts",
+   "precision": "aff4_g64",
+   "optional": true
+  },
+  {
+   "path": "store_c3/layer_35.bin",
+   "bytes": 452984832,
+   "sha256": null,
+   "role": "experts",
+   "precision": "aff4_g64",
+   "optional": true
+  },
+  {
+   "path": "store_c3/layer_36.bin",
+   "bytes": 452984832,
+   "sha256": null,
+   "role": "experts",
+   "precision": "aff4_g64",
+   "optional": true
+  },
+  {
+   "path": "store_c3/layer_37.bin",
+   "bytes": 452984832,
+   "sha256": null,
+   "role": "experts",
+   "precision": "aff4_g64",
+   "optional": true
+  },
+  {
+   "path": "store_c3/layer_38.bin",
+   "bytes": 452984832,
+   "sha256": null,
+   "role": "experts",
+   "precision": "aff4_g64",
+   "optional": true
+  },
+  {
+   "path": "store_c3/layer_39.bin",
+   "bytes": 452984832,
+   "sha256": null,
+   "role": "experts",
+   "precision": "aff4_g64",
+   "optional": true
+  },
+  {
+   "path": "ngram4/meta.json",
+   "bytes": null,
+   "sha256": null,
+   "role": "meta",
+   "precision": "text",
+   "optional": true
+  },
+  {
+   "path": "ngram4/part_00.bin",
+   "bytes": 680015232,
+   "sha256": null,
+   "role": "extra",
+   "precision": "aff4_row_ngram",
+   "optional": true
+  },
+  {
+   "path": "ngram4/part_01.bin",
+   "bytes": 680015232,
+   "sha256": null,
+   "role": "extra",
+   "precision": "aff4_row_ngram",
+   "optional": true
+  },
+  {
+   "path": "ngram4/part_02.bin",
+   "bytes": 680015232,
+   "sha256": null,
+   "role": "extra",
+   "precision": "aff4_row_ngram",
+   "optional": true
+  },
+  {
+   "path": "ngram4/part_03.bin",
+   "bytes": 680015232,
+   "sha256": null,
+   "role": "extra",
+   "precision": "aff4_row_ngram",
+   "optional": true
+  },
+  {
+   "path": "ngram4/part_04.bin",
+   "bytes": 680015232,
+   "sha256": null,
+   "role": "extra",
+   "precision": "aff4_row_ngram",
+   "optional": true
+  },
+  {
+   "path": "ngram4/part_05.bin",
+   "bytes": 680015232,
+   "sha256": null,
+   "role": "extra",
+   "precision": "aff4_row_ngram",
+   "optional": true
+  },
+  {
+   "path": "ngram4/part_06.bin",
+   "bytes": 680015232,
+   "sha256": null,
+   "role": "extra",
+   "precision": "aff4_row_ngram",
+   "optional": true
+  },
+  {
+   "path": "ngram4/part_07.bin",
+   "bytes": 680015232,
+   "sha256": null,
+   "role": "extra",
+   "precision": "aff4_row_ngram",
+   "optional": true
+  },
+  {
+   "path": "ngram4/part_08.bin",
+   "bytes": 680015232,
+   "sha256": null,
+   "role": "extra",
+   "precision": "aff4_row_ngram",
+   "optional": true
+  },
+  {
+   "path": "ngram4/part_09.bin",
+   "bytes": 680015232,
+   "sha256": null,
+   "role": "extra",
+   "precision": "aff4_row_ngram",
+   "optional": true
+  },
+  {
+   "path": "ngram4/part_10.bin",
+   "bytes": 680015232,
+   "sha256": null,
+   "role": "extra",
+   "precision": "aff4_row_ngram",
+   "optional": true
+  },
+  {
+   "path": "ngram4/part_11.bin",
+   "bytes": 680015232,
+   "sha256": null,
+   "role": "extra",
+   "precision": "aff4_row_ngram",
+   "optional": true
+  },
+  {
+   "path": "ngram4/part_12.bin",
+   "bytes": 680015232,
+   "sha256": null,
+   "role": "extra",
+   "precision": "aff4_row_ngram",
+   "optional": true
+  },
+  {
+   "path": "ngram4/part_13.bin",
+   "bytes": 680015232,
+   "sha256": null,
+   "role": "extra",
+   "precision": "aff4_row_ngram",
+   "optional": true
+  },
+  {
+   "path": "ngram4/part_14.bin",
+   "bytes": 680015232,
+   "sha256": null,
+   "role": "extra",
+   "precision": "aff4_row_ngram",
+   "optional": true
+  },
+  {
+   "path": "ngram4/part_15.bin",
+   "bytes": 680015232,
+   "sha256": null,
+   "role": "extra",
+   "precision": "aff4_row_ngram",
+   "optional": true
+  },
+  {
    "path": "mtp.safetensors",
    "bytes": null,
    "sha256": null,
@@ -648,6 +1112,16 @@
     "bias_dtype": "f16",
     "dequant": "w = code * scale + bias per group of 64 along the input"
    }
+  },
+  "quantizer": "minmax",
+  "variants": {
+   "c3": {
+    "layer_file": "store_c3/layer_{L:02d}.bin",
+    "format": "aff4_g64",
+    "quantizer": "c3",
+    "meta": "store_c3/meta.json",
+    "check": "python/convert/qwen4_exp/check.py --out DIR --store store_c3 --quantizer c3 --release RELEASE (structural)"
+   }
   }
  },
  "resident": {
@@ -687,7 +1161,20 @@
    "layer": 1,
    "read": "by token id at the start of each step, ahead of the PLE layer (the rows depend on the ids only)",
    "hash_constants": "in resident.safetensors (.ple.ple_embedding. tensors); the engine recomputes them and compares",
-   "meta": "ngram/meta.json"
+   "meta": "ngram/meta.json",
+   "variants": {
+    "aff4": {
+     "files": "ngram4/part_{P:02d}.bin",
+     "precision": "aff4_row_ngram",
+     "parts": 16,
+     "rows": 160003584,
+     "rows_per_part": 10000224,
+     "dim": 128,
+     "bytes_per_row": 68,
+     "meta": "ngram4/meta.json",
+     "layout": "per row: fp16 scale (2 B) | fp16 bias (2 B) | 64 B codes, element 2j in the low nibble of byte j; x = code * scale + bias"
+    }
+   }
   },
   "draft_head": {
    "file": "mtp.safetensors",
@@ -2056,93 +2543,99 @@
      "sha256": null
     },
     {
-     "path": "ngram/part_00.bin",
-     "bytes": 1300029120,
+     "path": "ngram4/part_00.bin",
+     "bytes": 680015232,
      "sha256": null
     },
     {
-     "path": "ngram/part_01.bin",
-     "bytes": 1300029120,
+     "path": "ngram4/part_01.bin",
+     "bytes": 680015232,
      "sha256": null
     },
     {
-     "path": "ngram/part_02.bin",
-     "bytes": 1300029120,
+     "path": "ngram4/part_02.bin",
+     "bytes": 680015232,
      "sha256": null
     },
     {
-     "path": "ngram/part_03.bin",
-     "bytes": 1300029120,
+     "path": "ngram4/part_03.bin",
+     "bytes": 680015232,
      "sha256": null
     },
     {
-     "path": "ngram/part_04.bin",
-     "bytes": 1300029120,
+     "path": "ngram4/part_04.bin",
+     "bytes": 680015232,
      "sha256": null
     },
     {
-     "path": "ngram/part_05.bin",
-     "bytes": 1300029120,
+     "path": "ngram4/part_05.bin",
+     "bytes": 680015232,
      "sha256": null
     },
     {
-     "path": "ngram/part_06.bin",
-     "bytes": 1300029120,
+     "path": "ngram4/part_06.bin",
+     "bytes": 680015232,
      "sha256": null
     },
     {
-     "path": "ngram/part_07.bin",
-     "bytes": 1300029120,
+     "path": "ngram4/part_07.bin",
+     "bytes": 680015232,
      "sha256": null
     },
     {
-     "path": "ngram/part_08.bin",
-     "bytes": 1300029120,
+     "path": "ngram4/part_08.bin",
+     "bytes": 680015232,
      "sha256": null
     },
     {
-     "path": "ngram/part_09.bin",
-     "bytes": 1300029120,
+     "path": "ngram4/part_09.bin",
+     "bytes": 680015232,
      "sha256": null
     },
     {
-     "path": "ngram/part_10.bin",
-     "bytes": 1300029120,
+     "path": "ngram4/part_10.bin",
+     "bytes": 680015232,
      "sha256": null
     },
     {
-     "path": "ngram/part_11.bin",
-     "bytes": 1300029120,
+     "path": "ngram4/part_11.bin",
+     "bytes": 680015232,
      "sha256": null
     },
     {
-     "path": "ngram/part_12.bin",
-     "bytes": 1300029120,
+     "path": "ngram4/part_12.bin",
+     "bytes": 680015232,
      "sha256": null
     },
     {
-     "path": "ngram/part_13.bin",
-     "bytes": 1300029120,
+     "path": "ngram4/part_13.bin",
+     "bytes": 680015232,
      "sha256": null
     },
     {
-     "path": "ngram/part_14.bin",
-     "bytes": 1300029120,
+     "path": "ngram4/part_14.bin",
+     "bytes": 680015232,
      "sha256": null
     },
     {
-     "path": "ngram/part_15.bin",
-     "bytes": 1300029120,
+     "path": "ngram4/part_15.bin",
+     "bytes": 680015232,
      "sha256": null
     },
     {
      "path": "resident.safetensors",
      "bytes": null,
      "sha256": null
+    },
+    {
+     "path": "ngram4/meta.json",
+     "bytes": null,
+     "sha256": null
     }
    ],
    "bytes": null,
-   "bytes_rule": "sum of the listed parts' bytes; moved-store.json is fetched first and is not listed"
+   "bytes_rule": "sum of the listed parts' bytes; moved-store.json is fetched first and is not listed",
+   "ngram": "aff4"
   }
  },
  "defaults": {

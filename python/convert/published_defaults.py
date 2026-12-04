@@ -17,8 +17,8 @@ REPO = os.path.dirname(os.path.dirname(HERE))
 OUT = os.path.join(REPO, "src", "core", "published_defaults.inc")
 FAMILIES = sorted(d for d in os.listdir(HERE) if os.path.exists(os.path.join(HERE, d, "moved-store.json")))
 # what a profile says about files and measurements, not about a run's settings (a folder's own record formats, `experts`,
-# are read from that folder's manifest only)
-DROP = {"parts", "bytes", "bytes_rule", "optional", "bytes_with_optional", "optional_note", "experts", "status", "when", "cache_rule",
+# and n-gram rows, `ngram`, are read from that folder's manifest only)
+DROP = {"parts", "bytes", "bytes_rule", "optional", "bytes_with_optional", "optional_note", "experts", "ngram", "status", "when", "cache_rule",
         "precision", "precision_detail"}
 
 

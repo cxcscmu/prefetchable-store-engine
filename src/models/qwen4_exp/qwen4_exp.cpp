@@ -50,6 +50,7 @@ bool FCfg::from(const ResFile& R, std::string& err) {
   }
   ng_fp8 = R.has_cfg("ng_kind") && R.gets("ng_kind") == "fp8_e4m3";  // absent: int8 rows (every earlier store)
   if (ng_fp8) ng_scale = (float)R.getf("ng_scale");
+  ng_aff4 = R.has_cfg("ng_kind") && R.gets("ng_kind") == "aff4";
   if (R.has_cfg("model")) family = R.gets("model");
   NKH = R.geti("lin_nk");
   NVH = R.geti("lin_nv");
@@ -103,7 +104,7 @@ bool FCfg::from(const ResFile& R, std::string& err) {
   if (IXKV != 1 || NQ % NKV || NVH % NKH || ROT % 2 || ROT > HD || ROT > IXD || HD % 8 || HD > 512 || IXD % 4 || DK % 4 || NKH > 64)
     return (err = "qwen4_exp: unsupported head configuration"), false;
   if (ng_size != 3) return (err = "qwen4_exp: n-gram size 3 only (the release's)"), false;
-  if (ple < 0 || ple >= NL || ng_dim * heads() != ple_dim || ng_bpr != (ng_fp8 ? ng_dim : 2 + ng_dim))
+  if (ple < 0 || ple >= NL || ng_dim * heads() != ple_dim || ng_bpr != (ng_fp8 ? ng_dim : ng_aff4 ? 4 + ng_dim / 2 : 2 + ng_dim) || (ng_aff4 && ng_dim % 2))
     return (err = "qwen4_exp: inconsistent PLE / n-gram configuration"), false;
   if (H % 64 || LOW % 64 || ple_dim % 64 || I % 64 || SI % 64) return (err = "qwen4_exp: sizes must be multiples of 64"), false;
   if (H > 8192 || IXD > 1024 || HC > 64 || heads() > 64) return (err = "qwen4_exp: sizes above the scratch bounds (hidden 8192, indexer head 1024, 64 streams / n-gram heads)"), false;
@@ -541,6 +542,10 @@ void Flash::ng_row(const uint8_t* rec, float* out) const {
   if (c.ng_fp8) {  // the FP8 release's row as released: e4m3 x the table's bf16 scale, rounded to bf16 as transformers'
     // FP8Embedding computes it in the release's dtype (rows.to(bf16) * weight_scale)
     fp8_rows_bf16(rec, c.ng_dim, c.ng_scale, out);
+    return;
+  }
+  if (c.ng_aff4) {  // 4-bit row: code x scale + bias (fp16 scale and bias per row)
+    aff4_row(rec, c.ng_dim, out);
     return;
   }
   uint16_t sb;

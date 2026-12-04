@@ -2,30 +2,42 @@
 """Download a model for this machine from the Hugging Face Hub: the files its manifest (moved-store.json) lists for one
 profile, and nothing else.
 
-  python3 python/fetch.py MODEL [DIR] [--profile mac] [--list]
+  python3 python/fetch.py MODEL [DIR] [--profile mac] [--experts ID] [--ngram ID] [--list]
 
-MODEL    35b, inkling or 180b, or a weight repo id (owner/name)
+MODEL    35b, inkling, 180b or qwen4, or a weight repo id (owner/name)
 DIR      where the files go (default: model)
 --list   print the files and their total size, download nothing
+--experts ID, --ngram ID
+         read a variant the manifest declares instead of the folder's own files, for this profile (docs/FORMAT.md 2.1 and
+         5; python/convert/variants.py): e.g. --experts c3 (store_c3/, expert codes of an importance-weighted quantiser)
+         or --ngram aff4 (ngram4/, 4-bit n-gram rows). The variant's files are fetched in place of store/ or ngram/, and
+         the selection is written into DIR/moved-store.json (profiles.<profile>.experts.variant / .ngram), so the engine
+         reads them under that profile
 
 Needs huggingface_hub (pip install huggingface_hub). A download that stops can be run again: files already there are
 kept.
 """
 import argparse, json, os, sys
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "convert"))
+import variants  # noqa: E402  (python/convert/variants.py: the standard library only)
+
 REPOS = {
     "35b": "jalenluorion/Qwen3.6-35B-A3B-prefetchable-store",
     "inkling": "jalenluorion/Inkling-2-Mini-prefetchable-store",
     "180b": "jalenluorion/Qwen3.8-Flash-Next-prefetchable-store",
+    "qwen4": "jalenluorion/Qwen4-35B-A3B-prefetchable-store",
 }
 
 
 def main():
     ap = argparse.ArgumentParser(prog="python/fetch.py", description=__doc__.split("\n")[0])
-    ap.add_argument("model", help="35b | inkling | 180b, or a weight repo id (owner/name)")
+    ap.add_argument("model", help="35b | inkling | 180b | qwen4, or a weight repo id (owner/name)")
     ap.add_argument("dir", nargs="?", default="model", help="where the files go (default: model)")
     ap.add_argument("--profile", default="mac", help="the manifest profile whose files to fetch (default: mac)")
     ap.add_argument("--list", action="store_true", help="print the files and their total size, download nothing")
+    ap.add_argument("--experts", default=None, help="an experts variant the manifest declares (experts.variants), e.g. c3")
+    ap.add_argument("--ngram", default=None, help="an n-gram variant the manifest declares (extras.ngram.variants), e.g. aff4")
     a = ap.parse_args()
     try:
         from huggingface_hub import hf_hub_download, snapshot_download
@@ -38,6 +50,13 @@ def main():
     profiles = manifest.get("profiles") or {}
     if a.profile not in profiles:
         sys.exit(f"{repo} has no profile '{a.profile}' (it has: {', '.join(profiles) or 'none'})")
+    for kind, vid, have in (("experts", a.experts, (manifest.get("experts") or {}).get("variants") or {}),
+                            ("ngram", a.ngram, ((manifest.get("extras") or {}).get("ngram") or {}).get("variants") or {})):
+        if vid and vid not in have:
+            sys.exit(f"{repo}'s manifest declares no {kind} variant '{vid}' (it has: {', '.join(have) or 'none'}); a folder that holds the "
+                     f"files can declare it with python/convert/variants.py")
+    if a.experts or a.ngram:  # the profile reads the variants: their files in its list, the selection in the local manifest
+        variants.select(manifest, a.profile, experts=a.experts, ngram=a.ngram)
     parts = profiles[a.profile].get("parts") or []
     total = sum(p["bytes"] for p in parts)
     print(f"{repo}, profile {a.profile}: {len(parts)} files, {total / 1e9:.2f} GB")
@@ -49,6 +68,10 @@ def main():
     short = [p["path"] for p in parts if not os.path.exists(os.path.join(a.dir, p["path"])) or os.path.getsize(os.path.join(a.dir, p["path"])) != p["bytes"]]
     if short:
         sys.exit("incomplete: " + ", ".join(short[:8]) + (" ..." if len(short) > 8 else "") + "\nrun the same command again")
+    if a.experts or a.ngram:
+        json.dump(manifest, open(os.path.join(a.dir, "moved-store.json"), "w"), indent=1)
+        print(f"{a.dir}/moved-store.json: profile {a.profile} reads " + ", ".join(
+            x for x in (a.experts and f"experts variant {a.experts}", a.ngram and f"n-gram variant {a.ngram}") if x))
     print(f"done: {a.dir}\n  build/dmeng --model {a.dir} --chat --prompt \"Write a haiku about rivers.\" --n 200")
 
 
