@@ -303,9 +303,10 @@ if wanted("server"):
         verdict("server", "FAIL", str(e)[-400:])
 
 # ---------------------------------------------------------------------------------------------- drafting
-def declared(name, drafts=None, edit=None):
+def declared(name, drafts=None, edit=None, no_head=False):
     """The tiny folder (symlinks) with a manifest whose every profile declares `drafts` (the resolved-default path), or
-    edited by `edit` (a function of the manifest)."""
+    edited by `edit` (a function of the manifest); no_head: without the model's draft head (mtp.safetensors, its derived
+    file)."""
     F = os.path.join(T, name)
     shutil.rmtree(F, ignore_errors=True)
     os.makedirs(F)
@@ -313,8 +314,10 @@ def declared(name, drafts=None, edit=None):
         if e == ".dmeng":  # its own engine folder (the server writes its prefix cache and hot set there), the derived files linked
             os.makedirs(os.path.join(F, e))
             for d in os.listdir(os.path.join(M, e)):
-                if d.endswith(".bin"):
+                if d.endswith(".bin") and not (no_head and d.startswith("mtp_q8.")):
                     os.symlink(os.path.join(M, e, d), os.path.join(F, e, d))
+        elif e == "mtp.safetensors" and no_head:
+            continue
         elif e != "moved-store.json":
             os.symlink(os.path.join(M, e), os.path.join(F, e))
     m2 = json.loads(json.dumps(man))
@@ -467,13 +470,40 @@ if wanted("drafting"):
             rv = sl["lookup"]["slab_rule"].get("draft_reserve_gb", 0)
             ok = "draft_reserve_gb" not in sl["none"]["slab_rule"] and rv > 0 and abs(sl["none"]["slab_rule"]["gb"] - sl["lookup"]["slab_rule"]["gb"] - rv) < 1e-4
             (okd if ok else bad).append(f"C API on iOS: the slab gives drafting {rv * 1e3:.1f} MB")
+            # the model's own draft head where the folder has one (Qwen4's MTP layer, mtp.safetensors): drafts from it verified
+            # every step (--draft-fixed) give plain decoding's ids, greedy and sampled, with the lookup beside it, in dmeng, the
+            # server and the C API (a regenerated reply: the lookup's drafts kept, so passes keep several positions)
+            has_head = os.path.exists(os.path.join(M, "mtp.safetensors")) and run(
+                [DMENG, "--model", M, *BASE, "--prompt-ids", "11,12,13", "--n", "2", "--cache-gb", f"{ALL_GB:.6f}", "--draft", "head"]).returncode == 0
+            if has_head:
+                HF = ["--draft-thr", "0", "--head-backoff", "0,0", "--draft-fixed", "1"]
+                for sm, S in (("greedy", []), ("sampled", ["--temp", "1", "--top-k", "20", "--top-p", "0.95", "--seed", "7"])):
+                    for fh in ("0", "1"):
+                        plain, _ = greedy("hp", "--cache-gb", f"{FEW_GB:.6f}", "--fast-head", fh, *S, n=80, prompt=40)
+                        for d in ("head", "both"):
+                            out, js = greedy("hd", "--cache-gb", f"{FEW_GB:.6f}", "--fast-head", fh, *S, "--draft", d, *HF, n=80, prompt=40)
+                            dj, mj = js.get("draft", {}), js.get("model", {}).get("draft_head", {})
+                            ok = out == plain and dj.get("verifies", 0) > 0 and mj.get("calls", 0) > 0 and "by_depth" in dj
+                            (okd if ok else bad).append(f"{sm} --draft {d} (the MTP head, {'screened' if fh == '1' else 'full'} output head): "
+                                                        f"{dj.get('verifies')} passes, {dj.get('accepted')} kept, head calls {mj.get('calls')}")
+                r = run([DMENG, "--model", M, *BASE, "--prompt-ids", ",".join(P), "--n", "40", "--cache-gb", f"{FEW_GB:.6f}", "--draft", "head", *HF, "--state-check"])
+                sc = last_json(r).get("state_check", {}) if r.returncode == 0 else {}
+                (okd if sc.get("same_ids") else bad).append(f"--state-check with the draft head loaded (its state in the saved blobs): {sc}")
+                w = worker("whead", reqs, "--draft", "head")
+                ([okd, bad][not ([x["gen"] for x in w] == [x["gen"] for x in base])]).append("server --draft head = plain decoding")
+                for sm, S in (("greedy", []), ("sampled", ["--temp", "1", "--top-k", "20", "--top-p", "0.95", "--seed", "7"])):
+                    plain, _ = gate("chp", *CB, *S)
+                    out, js = gate("chd", *CB, *S, "--draft", "both", "--repeat", "2")
+                    rp = (js.get("repeats") or [{}])[0]
+                    ok = out == plain and js.get("repeats_identical") and rp.get("tokens_per_call", 0) > 1
+                    (okd if ok else bad).append(f"C API {sm} --draft both (lookup + the MTP head) on a regenerated reply ({rp.get('tokens_per_call', 0):.2f} tokens per step)")
             # what a value needs and the folder lacks fails at open: a declared draft head without the head's files
-            # (no tiny folder carries one; the 35B and Flash-Next have none at all)
-            FH = declared("dh", HEAD)
+            # (the folder without them: the 35B and Flash-Next have none at all; Qwen4's mtp.safetensors is left out here)
+            FH = declared("dh", HEAD, no_head=True)
             for nm, cmd in (("dmeng", [DMENG, "--model", FH, *PB, "--prompt-ids", "11,12,13", "--n", "4", "--cache-gb", f"{ALL_GB:.6f}"]),
                             ("dmserve", [DMSERVE, "--model", FH, "--profile", "mac", "--cache-gb", f"{ALL_GB:.6f}"]),
                             ("the C API", [DMGATE, "--model", FH, "--profile", "mac", "--prompt-ids", os.path.join(T, "ids40.txt"), "--n", "4", "--cache-gb", f"{ALL_GB:.6f}"]),
-                            ("the C API run:draft=head", [DMGATE, "--model", M, "--profile", "none", "--prompt-ids", os.path.join(T, "ids40.txt"), "--n", "4",
+                            ("the C API run:draft=head", [DMGATE, "--model", FH, "--profile", "none", "--prompt-ids", os.path.join(T, "ids40.txt"), "--n", "4",
                                                           "--cache-gb", f"{ALL_GB:.6f}", "--draft", "head"])):
                 r = run(cmd, inp="")
                 (okd if r.returncode != 0 and "draft head" in r.stderr else bad).append(f"{nm} refuses a declared head it cannot load (rc {r.returncode})")

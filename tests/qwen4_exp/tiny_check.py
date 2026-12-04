@@ -255,6 +255,126 @@ say("== A. the exact reference path vs transformers' model with the engine's wei
 m8, n8 = reference(True)
 say(f"      reference: transformers {REF_NAME}, float32; {n8} matrices at the engine's 8-bit codes, experts and n-gram rows from the store")
 r40, r300 = ref_logits(m8, ids40), ref_logits(m8, ids300)
+HAS_MTP = os.path.exists(os.path.join(MOD, "mtp.safetensors")) and any(d.get("id") == "mtp_q8" for d in MAN.get("derived", []))
+DEPTHS = 3
+
+
+def mtp_reference(m, ids, drafts):
+    """The MTP layer as sglang's qwen4_exp_mtp.py (Qwen4ExpForCausalLMMTP, main, 2026-12) computes it, from transformers'
+    own modules: at position p, x_s = fc_embedding(norm_e(embed(ids[p + 1]))) + fc_hidden(norm_h(h_p)_s), norm_h one
+    RMSNorm over every stream's values (GemmaRMSNorm(hc * hidden)), h_p the main model's streams before its final mixer;
+    one QSA decoder layer with hyper-connections and its MoE (the main layers' class, layer type full attention, no PLE),
+    the MTP's final mixer, the model's output head. A chain feeds the layer's own output streams with the drafted token
+    at the next position. Weights: the release's mtp.* (bf16), every matrix the engine holds at 8 or 4 bits replaced by
+    its codes dequantised (the engine's draft-head file), the model's head as the engine's 8-bit codes (m has them).
+    Returns logits [positions][DEPTHS][V] for the positions p < len(ids) - 1 (depth k chained on drafts[p][k - 1])."""
+    import copy
+    from safetensors.torch import load_file
+    _, Q, pre, _ = ref_model()
+    rel = load_file(os.path.join(MOD, "mtp.safetensors"))
+    tcfg = copy.deepcopy(m.config)
+    full = next(t for t in tcfg.layer_types if t != "linear_attention")
+    tcfg.num_hidden_layers, tcfg.layer_types, tcfg.ple_layer_ids = 1, [full], []
+    mt = getattr(Q, pre + "TextModel")(tcfg).float().eval()
+    mt.config.hc_count = 1  # (forward repeats its input to the streams: these inputs are the streams already)
+    H, N = cfg["hidden_size"], cfg["hidden_size"] * cfg["hc_count"]
+    RMS = getattr(Q, pre + "TextRMSNorm")
+    ne, nh = RMS(H, eps=cfg["rms_norm_eps"]), RMS(N, eps=cfg["rms_norm_eps"])
+    fce, fch = torch.nn.Linear(H, H, bias=False), torch.nn.Linear(H, H, bias=False)
+    sd = mt.state_dict()
+    with torch.no_grad():
+        for k, v in rel.items():
+            if k.startswith("mtp.layers.0.") or k.startswith("mtp.hyper_connection_mixer."):
+                sd[k[4:]].copy_(v.float())
+        ne.weight.copy_(rel["mtp.pre_fc_norm_embedding.weight"].float())
+        nh.weight.copy_(rel["mtp.pre_fc_norm_hidden.weight"].float())
+        fce.weight.copy_(rel["mtp.fc_embedding.weight"].float())
+        fch.weight.copy_(rel["mtp.fc_hidden.weight"].float())
+        mf = sorted(glob.glob(os.path.join(MOD, ".dmeng", "mtp_q8.dmres1.*.bin")))[-1]
+        mh, mtab = dmres(mf)
+        mraw = np.fromfile(mf, dtype=np.uint8)
+
+        def mtensor(n):
+            dt, off, nb, shp = mtab[n]
+            return mraw[mh + off: mh + off + nb].view({"u8": np.uint8, "f16": np.float16, "f32": np.float32, "bf16": np.uint16}[dt]).reshape(shp)
+
+        names = {"m.fce": fce.weight, "m.fch": fch.weight, "m.q": "layers.0.self_attn.q_proj.weight", "m.k": "layers.0.self_attn.k_proj.weight",
+                 "m.v": "layers.0.self_attn.v_proj.weight", "m.o": "layers.0.self_attn.o_proj.weight", "m.ix": "layers.0.self_attn.indexer.index_qk_proj.weight",
+                 "m.sg": "layers.0.mlp.shared_expert.gate_proj.weight", "m.su": "layers.0.mlp.shared_expert.up_proj.weight",
+                 "m.sd": "layers.0.mlp.shared_expert.down_proj.weight", "m.shgate": "layers.0.mlp.shared_expert_gate.weight"}
+        for a2, b2 in (("ahc", "layers.0.attn_hyper_connection"), ("mhc", "layers.0.mlp_hyper_connection"), ("fhc", "hyper_connection_mixer")):
+            names.update({f"m.{a2}_d": f"{b2}.input_mix_weight_down.weight", f"m.{a2}_u": f"{b2}.input_mix_weight_up.weight", f"m.{a2}_i": f"{b2}.block_inject_weight.weight"})
+        nq = 0
+        for n, tgt in names.items():
+            for sfx, bits in ((".q", 8), (".q4", 4)):
+                if n + sfx in mtab:
+                    w = torch.from_numpy(deq(mtensor(n + sfx), mtensor(n + ".s"), mtensor(n + ".b"), bits))
+                    (tgt if isinstance(tgt, torch.Tensor) else sd[tgt]).copy_(w)
+                    nq += 1
+        I = cfg["moe_intermediate_size"]
+        gu, dn = sd["layers.0.mlp.experts.gate_up_proj"], sd["layers.0.mlp.experts.down_proj"]
+        for e in range(gu.shape[0]):
+            g = [torch.from_numpy(deq(mtensor(f"m.e.{e}.{x}.q4"), mtensor(f"m.e.{e}.{x}.s"), mtensor(f"m.e.{e}.{x}.b"), 4)) for x in "gud"]
+            gu[e, :I].copy_(g[0])
+            gu[e, I:].copy_(g[1])
+            dn[e].copy_(g[2])
+            nq += 3
+        cap = {}
+        hk = m.model.hyper_connection_mixer.register_forward_pre_hook(lambda mod, args: cap.__setitem__("h", args[0].detach().clone()))
+        m(torch.tensor([ids]), use_cache=False)
+        hk.remove()
+        h = cap["h"][0]  # [T, N] the main model's streams before its final mixer
+        emb = m.model.embed_tokens.weight
+
+        def run(xs):  # xs [T, N] -> (layer output streams [T, N], logits [T, V])
+            got = {}
+            hk2 = mt.hyper_connection_mixer.register_forward_pre_hook(lambda mod, args: got.__setitem__("o", args[0].detach().clone()))
+            out = mt(inputs_embeds=xs[None], use_cache=False).last_hidden_state[0]
+            hk2.remove()
+            return got["o"][0], m.lm_head(out)
+
+        def fuse(tok, hh):
+            fe = fce(ne(emb[tok]))
+            return (fe[None] + fch(nh(hh).view(cfg["hc_count"], H))).reshape(N)
+
+        T = len(ids) - 1
+        xs = torch.stack([fuse(ids[p + 1], h[p]) for p in range(T)])
+        o1, l1 = run(xs)
+        out = np.zeros((T, DEPTHS, l1.shape[-1]), dtype=np.float32)
+        out[:, 0] = l1.numpy()
+        for p in range(T):
+            chain, o_prev = [x for x in xs[: p + 1]], o1[p]
+            for k in range(1, DEPTHS):
+                chain.append(fuse(int(drafts[p][k - 1]), o_prev))
+                ok, lk = run(torch.stack(chain))
+                out[p, k] = lk[-1].numpy()
+                o_prev = ok[-1]
+    return out, nq
+
+
+if HAS_MTP:  # the draft head (Qwen4's MTP layer) against the reference, on the main model's streams of the 40 ids
+    dd = os.path.join(TMP, "draft.bin")
+    _, _ = dmeng(ids40, "--prec", "f32", "--draft-dump", dd, "--draft-dump-depths", str(DEPTHS), name="fdd")
+    rec_sz = 4 + 4 * DEPTHS + 4 * DEPTHS * V
+    raw_d = np.fromfile(dd, dtype=np.uint8).reshape(-1, rec_sz)
+    eng_drafts = raw_d[:, 4: 4 + 4 * DEPTHS].copy().view(np.int32)
+    eng_lg = raw_d[:, 4 + 4 * DEPTHS:].copy().view(np.float32).reshape(-1, DEPTHS, V)
+    ref_mtp, nq_mtp = mtp_reference(m8, ids40, eng_drafts)
+    say(f"      the draft head's reference: sglang's qwen4_exp_mtp.py on transformers' modules, {nq_mtp} matrices at the engine's 8- or 4-bit codes")
+    for k in range(DEPTHS):
+        compare(f"A2 draft head (MTP) depth {k + 1}, f32 path, {len(eng_lg)} positions (chained on the engine's drafts)", eng_lg[:, k], ref_mtp[:, k], 1e-4, rel=True)
+
+    def every5(*extra):
+        f = os.path.join(TMP, "draft5.bin")
+        dmeng(ids40, "--prec", "f32", "--draft-dump", f, "--draft-dump-depths", str(DEPTHS), "--draft-dump-every", "5", *extra, name="fd5")
+        r = np.fromfile(f, dtype=np.uint8).reshape(-1, rec_sz)
+        return r[:, :4].copy().view(np.int32)[:, 0], r[:, 4 + 4 * DEPTHS:].copy().view(np.float32).reshape(-1, DEPTHS, V)
+    p5, l5 = every5()
+    compare(f"A2 draft head depth 1 every 5th position (the others fed as committed positions: K, V and indexer key only), {len(p5)} positions",
+            l5[:, 0], ref_mtp[p5, 0], 1e-4, rel=True)
+    p5f, l5f = every5("--model-opt", "mtp_kv_only=0")
+    compare("A2 draft head every 5th position: committed positions fed through the whole layer = K, V and indexer key only (every depth, bits)",
+            l5f.reshape(-1, V), l5.reshape(-1, V), 0.0)
 del m8
 say(f"      the indexer's block choice had a tie at its cut {TIES[0]} times (broken toward the earlier block on both sides)")
 f40, _ = dmeng(ids40, "--prec", "f32", name="f40")

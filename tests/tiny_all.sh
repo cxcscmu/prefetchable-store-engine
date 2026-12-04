@@ -51,6 +51,9 @@ for f in ${=FAMILIES:-$ALL}; do
   # the engine-ready files: derived once by the engine's own code, then listed with their sha256 in the manifest (the
   # engine checks every one it uses against it)
   $B/ms_derive resident $O/$f/model >> $log 2>&1 || { echo "FAIL ms_derive resident $f (see $log)"; fail=1; continue; }
+  if [ -f $O/$f/model/mtp.safetensors ] && grep -q '"mtp_q8"' $O/$f/model/moved-store.json; then  # a draft head file (Qwen4's MTP)
+    $B/ms_derive mtp $O/$f/model >> $log 2>&1 || { echo "FAIL ms_derive mtp $f (see $log)"; fail=1; continue; }
+  fi
   for id in $(python3 -c "import json, sys; print(' '.join(r['id'] for r in json.load(open(sys.argv[1]))['routers']))" $O/$f/model/moved-store.json); do
     $B/ms_derive router $O/$f/model $id >> $log 2>&1 || { echo "FAIL ms_derive router $id $f (see $log)"; fail=1; }
   done

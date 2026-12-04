@@ -5,8 +5,8 @@ speed. The steps are in the order they are done. Training the routers is one of 
 [train/README.md](README.md) and only linked here.
 
 The three supported families are the reference implementations: `qwen3_5_moe` (Qwen3.6-35B-A3B), `inkling2_loop`
-(Inkling 2 Mini) and `qwen4_exp` (Qwen3.8-Flash-Next). `qwen3_5_moe` is the smallest and is used as the worked example
-throughout.
+(Inkling 2 Mini) and `qwen4_exp` (Qwen3.8-Flash-Next); `qwen4_moe` (Qwen4-35B-A3B) runs on `qwen4_exp`'s code (section 1).
+`qwen3_5_moe` is the smallest and is used as the worked example throughout.
 
 | step | what it makes | where |
 |---|---|---|
@@ -134,7 +134,8 @@ No engine code changes. Everything below section 3 is for a new architecture.
 - `store/meta.json`: the record layout (record bytes, field offsets, shapes). The manifest's `experts.formats` is built
   from it, and `tests/family_check.py` reads its `record_bytes`, `experts` and `layers`.
 - `resident.safetensors`: every tensor that is not a routed expert, as released (bf16 for the Qwen families), minus
-  skipped keys (the MTP head and the vision tower in the Qwen converters, `SKIP_KEYS`). The engine derives its in-memory
+  skipped keys (the MTP head and the vision tower in the Qwen converters, `SKIP_KEYS`; the qwen4 converter writes the MTP
+  head to `mtp.safetensors` instead, `KEEP_MTP`, the default for Qwen4-35B-A3B). The engine derives its in-memory
   file from it (section 3, `resident.q8_rule`).
 - `config.json`, `generation_config.json`, the tokenizer files, `chat_template.jinja`, the license, `sha256.txt`.
 
@@ -152,7 +153,7 @@ The expert kernels are chosen by `Fmt` (`include/dmeng/kernels.h`) through `Expe
 | `Fmt` | manifest `kind` | codes | scales | used by | kernels |
 |---|---|---|---|---|---|
 | `AFF4` | `affine`, `bits` 4, `group` 64 | two per byte, element 2j in the low nibble | f16 scale and f16 bias per group of 64: `w = code * scale + bias` (MLX affine) | `qwen3_5_moe`, `qwen4_exp` | `mv_aff4`; packed `gemm_aff4_i16` in batched passes; GPU share in prefill; the half-precision `fast` prompt path |
-| `AFF8` | `affine`, `bits` 8, `group` 64 (format id `aff8_g64`) | one per byte, element j in byte j | as `AFF4` | `qwen3_5_moe` with `EXPERT_BITS=8` in the converter | `mv_aff8`; packed `gemm_aff8_i16` in batched passes; GPU share in prefill; the half-precision `fast` prompt path |
+| `AFF8` | `affine`, `bits` 8, `group` 64 (format id `aff8_g64`) | one per byte, element j in byte j | as `AFF4` | `qwen3_5_moe`, `qwen4_exp` / `qwen4_moe` with `EXPERT_BITS=8` in the converter | `mv_aff8`; packed `gemm_aff8_i16` in batched passes; GPU share in prefill; the half-precision `fast` prompt path |
 | `NVFP4` | `nvfp4`, `bits` 4, `group` 16 | E2M1, two per byte, low nibble first | E4M3 per 16 inputs, and a 16-byte f32 trailer (amax and denominator of each matrix) giving the global scale | `inkling2_loop` layers 0-19 | `mv_nvfp4`; packed i8mm kernel from 6 users (`moe_chunk.cpp` `PACK_MIN`); GPU share in prefill |
 | `MXFP8` | `mxfp8`, `bits` 8, `group` 32 | E4M3, one per byte | E8M0 per 32 inputs | `inkling2_loop` layers 20-23 | `mv_mxfp8` on the fp16 activation plane; no packed or GPU kernel |
 
@@ -339,7 +340,7 @@ Optional, each adding a capability:
 | `prefill(...)` | a batched prompt pass. The default (`Model::prefill`, `src/core/model_lm.cpp`) runs single steps and is exact, only slow | `Qwen35::prefill`, `Prefill::forward_chunk` (`prefill.cpp`) |
 | `verify`, `commit`, `logits_at` | up to 8 positions in one pass with rollback: drafting | `src/models/qwen3_5_moe/verify.cpp` |
 | `final_hidden`, `embed_row`, `head_argmax` | a light draft head trained outside the model (`dmeng --draft-light`) | `verify.cpp` |
-| `draft_head`, `draft_head_feed`, `draft_head_bytes`, `taps` | the model's own draft head (Inkling's MTP) | `src/models/inkling2_loop/ink_draft.cpp` |
+| `draft_head`, `draft_head_feed`, `draft_head_bytes`, `taps` | the model's own draft head (Inkling's MTP; Qwen4's MTP layer: `src/models/qwen4_exp/mtp.cpp`) | `src/models/inkling2_loop/ink_draft.cpp` |
 
 ### The MoE block goes through the core
 
@@ -567,7 +568,7 @@ The model's weight repository needs phone profiles in its manifest:
   measured on the device.
 - `resident_q4`, the 4-bit in-memory weights the built-in `phone-small` profile uses: `ms_derive resident DIR --bits 4`
   (plain), or with `--from-calibrated FILE --out FILE` from a calibrated export (`train/q4c_qwen3_5_moe.py`,
-  `train/q4c_inkling2_loop.py`). `derive_resident` has a 4-bit recipe for `qwen3_5_moe` and `inkling2_loop` only; a new
+  `train/q4c_inkling2_loop.py`). `derive_resident` has a 4-bit recipe for `qwen3_5_moe`, `inkling2_loop` and the qwen4 families only; a new
   family adds one.
 - `embeddings.safetensors`, the embedding table alone (`ms_derive embeddings DIR --out FILE`), so the phone does not
   hold the bf16 resident file.

@@ -198,10 +198,27 @@ shards[2].update({f"{p}.key_proj.weight": lin(HC * H, H), f"{p}.value_proj.weigh
                   f"{p}.ple_embedding.ngram_heads_offsets": torch.tensor(offs, dtype=torch.int64)})
 for K in range(PARTS):
     shards[2][f"{p}.ple_embedding.ngram_embedding.shard_{K}.weight"] = rnd(SHARD_ROWS, NGD)
-# dummies the converter and the engine must skip: an MTP layer with its own experts, a vision block
-shards[3].update({"mtp.fc_hidden.weight": lin(H, 2 * H), "mtp.layers.0.mlp.experts.gate_up_proj": rnd(NE, 2 * I, H),
-                  "mtp.layers.0.mlp.experts.down_proj": rnd(NE, H, I), "mtp.pre_fc_norm_hidden.weight": rnd(H, std=0.1),
-                  "model.visual.blocks.0.attn.qkv.weight": lin(96, 32), "model.visual.blocks.0.attn.qkv.bias": rnd(96),
+if FAM == "qwen4_moe":  # the release's MTP layer, every tensor (the engine's draft head reads them): the input fusion, one QSA
+    # decoder layer with hyper-connections and its own experts, the final mixer (names and shapes as Qwen/Qwen4-35B-A3B's)
+    m = "mtp.layers.0"
+    shards[3].update({"mtp.fc_embedding.weight": lin(H, H), "mtp.fc_hidden.weight": lin(H, H), "mtp.pre_fc_norm_embedding.weight": rnd(H, std=0.1),
+                      "mtp.pre_fc_norm_hidden.weight": rnd(HC * H, std=0.1)})
+    shards[3].update(gated_residual("mtp.hyper_connection_mixer", combine=False))
+    shards[3].update(gated_residual(f"{m}.attn_hyper_connection"))
+    shards[3].update(gated_residual(f"{m}.mlp_hyper_connection"))
+    shards[3].update({f"{m}.self_attn.q_proj.weight": lin(NH * HD * 2, H), f"{m}.self_attn.k_proj.weight": lin(NKV * HD, H),
+                      f"{m}.self_attn.v_proj.weight": lin(NKV * HD, H), f"{m}.self_attn.o_proj.weight": lin(H, NH * HD),
+                      f"{m}.self_attn.q_norm.weight": rnd(HD, std=0.1), f"{m}.self_attn.k_norm.weight": rnd(HD, std=0.1),
+                      f"{m}.self_attn.indexer.index_qk_proj.weight": lin((IXH + IXKV) * IXD, H),
+                      f"{m}.self_attn.indexer.q_layernorm.weight": rnd(IXD, std=0.1), f"{m}.self_attn.indexer.k_layernorm.weight": rnd(IXD, std=0.1),
+                      f"{m}.mlp.gate.weight": lin(NE, H, gain=2.0), f"{m}.mlp.shared_expert.gate_proj.weight": lin(SH, H),
+                      f"{m}.mlp.shared_expert.up_proj.weight": lin(SH, H), f"{m}.mlp.shared_expert.down_proj.weight": lin(H, SH),
+                      f"{m}.mlp.shared_expert_gate.weight": lin(1, H), f"{m}.mlp.experts.gate_up_proj": rnd(NE, 2 * I, H, std=1 / math.sqrt(H)),
+                      f"{m}.mlp.experts.down_proj": rnd(NE, H, I, std=1 / math.sqrt(I))})
+else:  # dummies the converter and the engine must skip: an MTP layer with its own experts
+    shards[3].update({"mtp.fc_hidden.weight": lin(H, 2 * H), "mtp.layers.0.mlp.experts.gate_up_proj": rnd(NE, 2 * I, H),
+                      "mtp.layers.0.mlp.experts.down_proj": rnd(NE, H, I), "mtp.pre_fc_norm_hidden.weight": rnd(H, std=0.1)})
+shards[3].update({"model.visual.blocks.0.attn.qkv.weight": lin(96, 32), "model.visual.blocks.0.attn.qkv.bias": rnd(96),
                   "model.visual.merger.linear_fc2.weight": lin(H, 64)})
 if os.environ.get("TINY_FP8_OUT"):  # the FP8 release's experts: blockwise amax / 448 scales, codes rounded to e4m3
     F8 = os.environ["TINY_FP8_OUT"]

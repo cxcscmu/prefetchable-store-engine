@@ -199,6 +199,9 @@ derived = [{"id": "resident_q8", "from": ["resident.safetensors"], "engine_forma
             "optional": True, "for": "memory-limited iPhones (the phone-small profile) only; tokens differ from the 8-bit set",
             "made_by": "ms_derive resident DIR --bits 4 --from-calibrated FILE (a calibrated 4-bit export: not made yet); until then "
                        "ms_derive resident DIR --bits 4 (the plain 4-bit set, the same tensors, size and layout)"}]
+if mtp_part:  # the draft head's engine file (ms_derive mtp DIR; the engine derives it on first use)
+    derived.append({"id": "mtp_q8", "from": ["mtp.safetensors"], "engine_format": "dmres1", "sha256": None,
+                    "note": "the MTP layer: dense matrices by q8_rule, its experts 4-bit affine in memory (derive.cpp derive_mtp)"})
 for r in routers:
     derived.append({"id": f"router.{r['id']}.q8", "from": [r["path"]], "engine_format": "dmr1", "sha256": None,
                     "note": f"made by the engine (or ms_derive router DIR {r['id']}) from {r['path']} on first use"})
@@ -244,7 +247,8 @@ prefill = strip(q36["prefill"])
 prefill["notes"] = CARRIED + "; the batched prompt pass is the qwen4_exp family's (src/models/qwen4_exp/prefill.cpp)"
 drafting = {"cost_prior": None,
             "note": "no measured pass costs declared: the draft controller starts from the neutral prior (a pass of n positions costs n steps) until a session's measured costs (DIR/.dmeng/draft_cost.txt) replace it",
-            "default_note": "profiles.<p>.drafts = {lookup, head}: off on every profile until measured on this model; the family has a multi-position verify pass, so --draft lookup / fixed run"}
+            "default_note": "profiles.<p>.drafts = {lookup, head}: off on every profile until measured on this model (head: the MTP layer, "
+                            "mac only when on: the phones leave it off); the family has a multi-position verify pass"}
 PROF_KEYS = ("when", "mode", "drafts", "resident", "precision", "precision_detail", "names", "modes", "cache", "cache_rule", "min_available_gb",
              "readers", "prefill_gpu", "prefill", "ctx", "run_ahead", "spare_memory")
 profiles = {}
@@ -327,7 +331,9 @@ m = {
                    "layout": "the release's mtp.* tensors as released (bf16): fc_embedding, fc_hidden, pre_fc_norm_embedding [H], pre_fc_norm_hidden "
                              "[HC H], one QSA decoder layer with hyper-connections and its own MoE (256 experts, fused as the main layers'), the "
                              "final hyper-connection mixer; the output head is the model's",
-                   "engine": "not read by this engine yet: no profile declares drafts.head"},
+                   "engine": "the draft head (--draft head, profiles.<p>.drafts.head): src/models/qwen4_exp/mtp.cpp, its engine file mtp_q8 "
+                             "(dense matrices by q8_rule, the layer's experts 4-bit affine in memory, about 0.5 GB)",
+                   "derived": "mtp_q8"},
                "vision": None},
     "derived": derived,
     "legacy": [p["path"] for p in parts if p["role"] == "legacy"],

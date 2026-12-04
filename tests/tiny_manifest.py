@@ -157,6 +157,8 @@ derived = []
 for d in m["derived"]:
     if d["id"] == "resident_q8":
         derived.append({k: d[k] for k in ("id", "from", "engine_format") if k in d})
+if fam == "qwen4_moe" and "mtp.safetensors" in {p["path"] for p in parts}:  # the MTP layer's draft-head file
+    derived.append({"id": "mtp_q8", "from": ["mtp.safetensors"], "engine_format": "dmres1"})
 for r in rt:
     derived.append({"id": f"router.{r['id']}.q8", "from": [r["path"]], "engine_format": "dmr1"})
 for d in derived:
