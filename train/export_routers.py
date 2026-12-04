@@ -17,9 +17,9 @@ container  An "in-token" router set (feature set "full": router_qwen3_5_moe.py f
            "full" feature set). An existing file is never overwritten. The engine derives its 8-bit router file from the
            container (tools/ms_derive router DIR ID, or on first use; python/derive/qwen3_5_moe.py router and
            python/derive/inkling2_loop_routers.py are the Python references).
-xtok       A cross-token router (router_inkling2_loop.py XTOK_SOURCES, variant xtok_s<S>) -> routers/xtok_s<S>_h<hidden>
-           .safetensors, the same container rules; the engine file is made from it by python/derive/inkling2_loop_xtok.py
-           --from.
+xtok       A cross-token router (router_inkling2_loop.py XTOK_SOURCES, variant xtok_s<S>; router_qwen4_moe.py with
+           --family qwen4_moe --steps 40) -> routers/xtok_s<S>_h<hidden>.safetensors, the same container rules; the engine
+           file is made from it by python/derive/inkling2_loop_xtok.py --from (kind ink_xtok, read by Xtok for any family).
 flash-npz  A router set written by router_qwen4_exp.py (<stem>_mlp_k4.pt) -> the npz the Qwen3.8-Flash-Next weight
            repository publishes (routers_k4.npz: float32, keys L.emb_norm.weight, L.lin.*, L.mlp.*, and __lag__), read by
            the engine as it is.
@@ -258,14 +258,19 @@ def sources(src):
 
 
 # ---------------------------------------------------------------- xtok
-def convert_xtok(npz, out, run=None):
+def convert_xtok(npz, out, run=None, family="inkling2_loop", steps=None):
     zf = zipfile.ZipFile(npz)
     z = np.load(npz)
     keys = [n[:-4] for n in zf.namelist()]
     meta_src = {k: scalar(z[k]) for k in keys if k.startswith("__")}
     assert int(meta_src["__lag__"]) == -1 and meta_src["__feats__"] == "xtok", meta_src
+    if family != "inkling2_loop":  # a layer family (router_qwen4_moe.py): the engine's steps are the layers
+        assert steps, "--steps (the model's layer count) is needed for a layer family"
+        meta_src.setdefault("__source_app__", meta_src.get("__source_layer__"))  # the key python/derive/inkling2_loop_xtok.py reads
+        meta_src.setdefault("__n_apps__", int(steps))
+        assert meta_src["__source_app__"] is not None and max(meta_src["__targets__"]) < meta_src["__source_app__"] < int(steps), meta_src
     n_t = 1 + max(int(k.split(".")[0]) for k in keys if not k.startswith("__"))
-    assert meta_src["__targets__"] == list(range(n_t)), meta_src["__targets__"]
+    assert list(meta_src["__targets__"]) == list(range(n_t)), meta_src["__targets__"]
     S, hid = int(meta_src["__source_app__"]), int(meta_src["__hidden__"])
     rid = f"xtok_s{S}_h{hid}"
     run = run or os.path.basename(os.path.dirname(os.path.abspath(npz)))
@@ -280,17 +285,17 @@ def convert_xtok(npz, out, run=None):
     meta = {
         "format": "moved-store-router",
         "format_version": FORMAT_VERSION,
-        "family": "inkling2_loop",
+        "family": family,
         "id": rid,
         "form": "xtok",
         "lag": "-1",
         "hidden": str(hid),
-        "index": "application",
+        "index": INDEX[family],
         "source_app": str(S),
         "targets": json.dumps(list(range(n_t))),
         "features": json.dumps({
             "inputs": ["h_src", "h_target"],
-            "layout": "x = [h_t@S, h_t@a]: token t's MoE-block inputs at the source application S and at the target a",
+            "layout": f"x = [h_t@S, h_t@a]: token t's MoE-block inputs at the source {INDEX[family]} S and at the target a",
             "output": "z = lin.weight @ x + lin.bias + mlp.2.weight @ gelu(mlp.0.weight @ x + mlp.0.bias) + mlp.2.bias; the top "
                       "m of z name token t+1's experts at application a",
             "activation": "gelu_erf"}, separators=(",", ":")),
@@ -337,6 +342,8 @@ if __name__ == "__main__":
     a3 = sub.add_parser("xtok", help="cross-token router npz -> routers/xtok_s<S>_h<H>.safetensors")
     a3.add_argument("npz")
     a3.add_argument("out")
+    a3.add_argument("--family", default="inkling2_loop", choices=sorted(FEATURES))
+    a3.add_argument("--steps", type=int, default=None, help="layer families: the model's layer count (the engine's steps)")
     a3.add_argument("--run", default=None, help="training run (default: the npz's folder name)")
     a4 = sub.add_parser("flash-npz", help="router_qwen4_exp.py's .pt -> routers_k<lag>.npz")
     a4.add_argument("pt")
@@ -351,7 +358,7 @@ if __name__ == "__main__":
         for f in sources(a.source):
             print(json.dumps(convert(a.family, os.path.abspath(a.model_dir), f, a.suffix, a.run, a.dry)), flush=True)
     elif a.cmd == "xtok":
-        print(json.dumps(convert_xtok(a.npz, a.out, a.run)), flush=True)
+        print(json.dumps(convert_xtok(a.npz, a.out, a.run, a.family, a.steps)), flush=True)
     else:
         print(json.dumps(flash_npz(a.pt, a.out)), flush=True)
     sys.exit(0)
