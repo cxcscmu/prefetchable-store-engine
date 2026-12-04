@@ -4,6 +4,7 @@
 #include <unistd.h>
 
 #include <cerrno>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
@@ -65,6 +66,7 @@ bool Manifest::load(const std::string& model_dir, std::string& err) {
   layer_file = ex["layer_file"].s();
   lite_format = ex["lite"]["format"].str_or("");
   lite_layer_file = ex["lite"]["layer_file"].str_or("");
+  quantizer = ex["quantizer"].str_or("minmax");
   experts = ex["experts_per_layer"].i();
   top_k = ex["top_k"].i();
   page = ex["page"].i();
@@ -210,10 +212,61 @@ static bool emb_offset(const Manifest& m, int64_t& off, std::string& err) {
 
 static std::string I(int64_t v) { return std::to_string(v); }
 
+// A declared alternative's files (a printf pattern with one %02d, n files) in the folder: how many are there; `first`
+// names the first one missing, `one` the first file
+static int files_present(const std::string& dir, const std::string& pattern, int n, std::string& first_missing, std::string& one) {
+  int k = 0;
+  for (int i = 0; i < n; i++) {
+    char b[512];
+    snprintf(b, sizeof b, pattern.c_str(), i);
+    if (i == 0) one = b;
+    struct stat st;
+    if (stat(join(dir, b).c_str(), &st) == 0) k++;
+    else if (first_missing.empty()) first_missing = b;
+  }
+  return k;
+}
+static std::string printf_pattern(std::string s, const char* key) {  // "x/part_{P:02d}.bin" -> "x/part_%02d.bin"
+  const size_t q = s.find(key);
+  if (q != std::string::npos) s.replace(q, 7, "%02d");
+  return s;
+}
+static Json* member(Json& j, const std::string& k) {
+  for (auto& kv : j.obj)
+    if (kv.first == k) return &kv.second;
+  return nullptr;
+}
+
 bool Manifest::apply_profile_experts(const std::string& profile, std::string& err) {
   if (profile.empty()) return true;
   const Json& ex = raw["profiles"][profile]["experts"];
   if (ex.is_null()) return true;
+  if (const std::string vid = ex["variant"].str_or(""); !vid.empty()) {  // another layer folder for every layer
+    const Json* v = raw["experts"]["variants"].get(vid);
+    const std::string lf = v ? (*v)["layer_file"].str_or("") : "";
+    const std::string fid = v ? (*v)["format"].str_or(layer_format.empty() ? "" : layer_format[0]) : "";
+    if (!v || lf.empty() || !format(fid)) {
+      err = "profiles." + profile + ".experts.variant: " + vid + " is not an experts.variants entry with a layer_file and a known format";
+      return false;
+    }
+    std::string miss, one;
+    const int k = files_present(dir, printf_pattern(lf, "{L:02d}"), (int)physical_layers, miss, one);
+    if (k == 0) {
+      fprintf(stderr, "dmeng: profile %s: experts variant %s absent (%s): the folder's own records (%s)\n", profile.c_str(), vid.c_str(),
+              one.c_str(), layer_file.c_str());
+    } else if (k < physical_layers) {
+      err = "profiles." + profile + ".experts.variant " + vid + ": " + std::to_string(k) + " of " + std::to_string(physical_layers) +
+            " layer files present (" + miss + " missing)";
+      return false;
+    } else {
+      layer_file = lf;
+      layer_format.assign(physical_layers, fid);
+      quantizer = (*v)["quantizer"].str_or(quantizer);
+      experts_variant = vid;
+      fprintf(stderr, "dmeng: profile %s: experts from %s (variant %s, format %s, quantizer %s)\n", profile.c_str(), lf.c_str(), vid.c_str(),
+              fid.c_str(), quantizer.c_str());
+    }
+  }
   if (!ex["layer_format"].is_null()) {
     if ((int64_t)ex["layer_format"].size() != physical_layers) {
       err = "profiles." + profile + ".experts.layer_format: one id per physical layer";
@@ -244,6 +297,41 @@ bool Manifest::apply_profile_experts(const std::string& profile, std::string& er
       layer_paths[L] = kv.second.s();
     }
   }
+  return true;
+}
+
+bool Manifest::apply_profile_ngram(const std::string& profile, std::string& err) {
+  if (profile.empty()) return true;
+  const std::string vid = raw["profiles"][profile]["ngram"].str_or("");
+  if (vid.empty()) return true;
+  Json* ex = member(raw, "extras");
+  Json* ng = ex ? member(*ex, "ngram") : nullptr;
+  Json* vs = ng ? member(*ng, "variants") : nullptr;
+  const Json* v = vs ? vs->get(vid) : nullptr;
+  if (!v || (*v)["files"].kind != Json::STR) {
+    err = "profiles." + profile + ".ngram: " + vid + " is not an extras.ngram.variants entry with files";
+    return false;
+  }
+  const int parts_n = (int)((*v)["parts"].is_null() ? (*ng)["parts"] : (*v)["parts"]).i();
+  std::string miss, one;
+  const int k = files_present(dir, printf_pattern((*v)["files"].s(), "{P:02d}"), parts_n, miss, one);
+  if (k == 0) {
+    fprintf(stderr, "dmeng: profile %s: n-gram variant %s absent (%s): the folder's own rows (%s)\n", profile.c_str(), vid.c_str(), one.c_str(),
+            (*ng)["files"].str_or("").c_str());
+    return true;
+  }
+  if (k < parts_n) {
+    err = "profiles." + profile + ".ngram " + vid + ": " + std::to_string(k) + " of " + std::to_string(parts_n) + " parts present (" + miss + " missing)";
+    return false;
+  }
+  const Json var = *v;  // (a copy: the merge below may move the variants member)
+  for (auto& kv : var.obj) {
+    if (Json* t = member(*ng, kv.first)) *t = kv.second;
+    else ng->obj.push_back(kv);
+  }
+  ngram_variant = vid;
+  fprintf(stderr, "dmeng: profile %s: n-gram rows from %s (variant %s, %s)\n", profile.c_str(), var["files"].s().c_str(), vid.c_str(),
+          (*ng)["precision"].str_or("").c_str());
   return true;
 }
 
@@ -634,13 +722,24 @@ bool Manifest::engine_cfg(Cfg& out, std::string& err) const {
     else if (f->bits == 8) out.push_back({"rec_bits", "8"});  // absent: 4 (so a 4-bit folder's cfg lines are as before)
     // the n-gram rows of the FP8 release, as released: E4M3 codes with one scale for the whole table (extras.ngram
     // precision fp8_e4m3_rows, scale); absent: int8 rows with their own fp16 scale (every earlier store)
-    if (ng["precision"].str_or("") == "fp8_e4m3_rows") {
+    // aff4_row_ngram: 4-bit rows, an fp16 scale and an fp16 bias per row (absent: as before, no cfg line)
+    const std::string ngp = ng["precision"].str_or("");
+    if (ngp == "fp8_e4m3_rows") {
       if (ng["bytes_per_row"].i() != ng["dim"].i() || ng["scale"].kind != Json::NUM) {
         err = family + ": extras.ngram fp8_e4m3_rows needs bytes_per_row = dim and a scale";
         return false;
       }
       out.push_back({"ng_kind", "fp8_e4m3"});
       out.push_back({"ng_scale", ng["scale"].text});
+    } else if (ngp == "aff4_row_ngram") {
+      if (ng["dim"].i() % 2 || ng["bytes_per_row"].i() != 4 + ng["dim"].i() / 2) {
+        err = family + ": extras.ngram aff4_row_ngram needs an even dim and bytes_per_row = 4 + dim / 2";
+        return false;
+      }
+      out.push_back({"ng_kind", "aff4"});
+    } else if (!ngp.empty() && ngp != "int8_row_ngram") {
+      err = family + ": extras.ngram precision " + ngp + " (int8_row_ngram, fp8_e4m3_rows or aff4_row_ngram)";
+      return false;
     }
     return err.empty();
   }
@@ -727,6 +826,53 @@ bool manifest_validate(const Manifest& m, std::vector<std::string>& problems) {
     const RecordFormat* f = L < (int)m.layer_format.size() ? m.format(m.layer_format[L]) : nullptr;
     if (!p) problems.push_back(std::string(b) + " is not a part");
     else if (f && p->bytes >= 0 && p->bytes != f->record_bytes * m.experts) problems.push_back(std::string(b) + ": bytes != experts x record_bytes");
+  }
+  // declared alternatives: experts.variants (layer folders of a known format, every layer file a part of the right size),
+  // extras.ngram.variants (every part file a part of rows x bytes_per_row), and the profiles' selections name them
+  for (auto& kv : m.raw["experts"]["variants"].obj) {
+    const Json& v = kv.second;
+    const std::string fid = v["format"].str_or(m.layer_format.empty() ? "" : m.layer_format[0]);
+    const RecordFormat* f = m.format(fid);
+    if (!f) problems.push_back("experts.variants." + kv.first + ": unknown format " + fid);
+    if (v["layer_file"].kind != Json::STR) {
+      problems.push_back("experts.variants." + kv.first + ": no layer_file");
+      continue;
+    }
+    const std::string lp = printf_pattern(v["layer_file"].s(), "{L:02d}");
+    for (int L = 0; L < m.physical_layers; L++) {
+      char b[512];
+      snprintf(b, sizeof b, lp.c_str(), L);
+      const Part* p = m.part(b);
+      if (!p) problems.push_back(std::string(b) + " (experts.variants." + kv.first + ") is not a part");
+      else if (f && p->bytes >= 0 && p->bytes != f->record_bytes * m.experts) problems.push_back(std::string(b) + ": bytes != experts x record_bytes");
+    }
+  }
+  const Json& ng = m.raw["extras"]["ngram"];
+  for (auto& kv : ng["variants"].obj) {
+    const Json& v = kv.second;
+    auto key = [&](const char* k) -> const Json& { return v[k].is_null() ? ng[k] : v[k]; };
+    const std::string prec = key("precision").str_or("");
+    if (prec != "int8_row_ngram" && prec != "fp8_e4m3_rows" && prec != "aff4_row_ngram")
+      problems.push_back("extras.ngram.variants." + kv.first + ": precision " + prec);
+    if (v["files"].kind != Json::STR) {
+      problems.push_back("extras.ngram.variants." + kv.first + ": no files");
+      continue;
+    }
+    const std::string fp = printf_pattern(v["files"].s(), "{P:02d}");
+    const int64_t np = key("parts").i(), rpp = key("rows_per_part").i(), rows = key("rows").i(), bpr = key("bytes_per_row").i();
+    for (int64_t P = 0; P < np; P++) {
+      char b[512];
+      snprintf(b, sizeof b, fp.c_str(), (int)P);
+      const Part* p = m.part(b);
+      const int64_t nr = P + 1 < np ? rpp : rows - (np - 1) * rpp;
+      if (!p) problems.push_back(std::string(b) + " (extras.ngram.variants." + kv.first + ") is not a part");
+      else if (p->bytes >= 0 && p->bytes != nr * bpr) problems.push_back(std::string(b) + ": bytes != rows x bytes_per_row");
+    }
+  }
+  for (auto& kv : m.raw["profiles"].obj) {
+    const std::string ev = kv.second["experts"]["variant"].str_or(""), nv = kv.second["ngram"].str_or("");
+    if (!ev.empty() && !m.raw["experts"]["variants"].get(ev)) problems.push_back("profiles." + kv.first + ".experts.variant names no experts.variants entry " + ev);
+    if (!nv.empty() && !ng["variants"].get(nv)) problems.push_back("profiles." + kv.first + ".ngram names no extras.ngram.variants entry " + nv);
   }
   if (!m.lite_format.empty()) {  // the light copies' files (experts.lite)
     const RecordFormat* f = m.format(m.lite_format);

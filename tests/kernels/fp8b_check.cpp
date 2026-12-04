@@ -14,6 +14,11 @@
 //   fp8b_check --ngram PART_FILE DIM SCALE OUT.f32
 //     every row of an FP8 n-gram part file (one scale for the table: Qwen4's FP8 release) as the engine reads it
 //     (fp8_rows_bf16), [rows, DIM] fp32 (the tiny check compares it with transformers' FP8Embedding, bit for bit)
+//   fp8b_check --ngram4 PART_FILE DIM OUT.f32
+//     every row of a 4-bit n-gram part file (aff4_row_ngram: fp16 scale | fp16 bias | DIM / 2 code bytes) as the engine
+//     reads it (aff4_row), [rows, DIM] fp32 (the tiny check compares it with numpy's code * scale + bias, bit for bit)
+//   (no arguments, also) (d) aff4_row on random rows (random codes, fp16 scales and biases over a wide range, zero scales)
+//     against its definition: fl(fl(code x scale) + bias), the product rounded before the sum, computed exactly in double
 // Exit 0 only when every check passes.
 #include <cmath>
 #include <cstdint>
@@ -113,9 +118,68 @@ static int ngram(int argc, char** argv) {
   return 0;
 }
 
+// fp8b_check --ngram4 PART_FILE DIM OUT.f32: every row of a 4-bit n-gram part file as the engine reads it (aff4_row)
+static int ngram4(int argc, char** argv) {
+  if (argc != 5) {
+    fprintf(stderr, "fp8b_check --ngram4 PART_FILE DIM OUT.f32\n");
+    return 2;
+  }
+  const int D = atoi(argv[3]), B = 4 + D / 2;
+  FILE* f = fopen(argv[2], "rb");
+  if (!f || D <= 0 || D % 2) return fprintf(stderr, "cannot open %s (or DIM %d not even)\n", argv[2], D), 1;
+  std::vector<uint8_t> c;
+  uint8_t buf[1 << 16];
+  for (size_t n; (n = fread(buf, 1, sizeof buf, f)) > 0;) c.insert(c.end(), buf, buf + n);
+  fclose(f);
+  if (c.size() % B) return fprintf(stderr, "%s: %zu bytes is not whole rows of %d\n", argv[2], c.size(), B), 1;
+  const size_t rows = c.size() / B;
+  std::vector<float> w(rows * D);
+  for (size_t r = 0; r < rows; r++) aff4_row(c.data() + r * B, D, w.data() + r * D);
+  FILE* o = fopen(argv[4], "wb");
+  if (!o || fwrite(w.data(), 4, w.size(), o) != w.size()) return fprintf(stderr, "cannot write %s\n", argv[4]), 1;
+  fclose(o);
+  return 0;
+}
+
+// (d) aff4_row against fl(fl(code x scale) + bias): the product of a 4-bit code and a float is exact in double, so is the
+// sum of two floats within 28 binary orders of each other (a farther one leaves the larger unchanged either way)
+static int aff4_self(std::mt19937& rng) {
+  long bad = 0, n = 0;
+  std::vector<uint8_t> rec(4 + 64);
+  std::vector<float> got(128);
+  for (int t = 0; t < 20000; t++) {
+    auto h = [&](int lo, int hi) {  // a random finite fp16 with exponent field in [lo, hi] (0: subnormal / zero)
+      const uint16_t e = (uint16_t)(lo + rng() % (hi - lo + 1)), m = (uint16_t)(rng() & 0x3ff), sg = (uint16_t)(rng() & 1);
+      return (uint16_t)(sg << 15 | e << 10 | m);
+    };
+    uint16_t sb = t % 50 == 0 ? 0 : (uint16_t)(h(0, 24) & 0x7fff), bb = h(0, 26);  // scale >= 0 (zero in 2%), bias any sign
+    std::memcpy(rec.data(), &sb, 2);
+    std::memcpy(rec.data() + 2, &bb, 2);
+    for (int j = 0; j < 64; j++) rec[4 + j] = (uint8_t)(rng() & 0xff);
+    aff4_row(rec.data(), 128, got.data());
+    _Float16 sh, bh;
+    std::memcpy(&sh, &sb, 2);
+    std::memcpy(&bh, &bb, 2);
+    const float s = (float)sh, b = (float)bh;
+    for (int i = 0; i < 128; i++) {
+      const int code = i % 2 ? rec[4 + i / 2] >> 4 : rec[4 + i / 2] & 15;
+      const float p = (float)((double)code * (double)s);
+      const float want = (float)((double)p + (double)b);
+      uint32_t a, w;
+      std::memcpy(&a, &got[i], 4);
+      std::memcpy(&w, &want, 4);
+      bad += a != w && !(got[i] == 0 && want == 0);
+      n++;
+    }
+  }
+  printf("%s  (d) aff4_row (4-bit n-gram rows) vs fl(fl(code x scale) + bias): %ld of %ld values differ\n", bad ? "FAIL" : "PASS", bad, n);
+  return bad != 0;
+}
+
 int main(int argc, char** argv) {
   if (argc > 1 && !strcmp(argv[1], "--dump")) return dump(argc, argv);
   if (argc > 1 && !strcmp(argv[1], "--ngram")) return ngram(argc, argv);
+  if (argc > 1 && !strcmp(argv[1], "--ngram4")) return ngram4(argc, argv);
   std::mt19937 rng(7);
   int fails = 0;
   for (int f32 = 0; f32 < 2; f32++)
@@ -198,6 +262,7 @@ int main(int argc, char** argv) {
     printf("%s  %s K %4d (c) mv_fp8b vs kref_fp8b (fp32): max |diff| / max |y| %.2e (bound 1e-5)\n", worst <= 1e-5 ? "PASS" : "FAIL", tag, K, worst);
     fails += worst > 1e-5;
   }
+  fails += aff4_self(rng);
   printf("fp8b_check: %s\n", fails ? "FAIL" : "PASS");
   return fails ? 1 : 0;
 }

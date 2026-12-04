@@ -57,7 +57,11 @@ bool resolve_model(const std::string& dir, const std::string& resident, Mem res_
   ms::Manifest m;
   if (!m.load(dir, err)) return false;
   m.cache_override = derived_dir;
+  // the derived resident file is the folder's, whatever a profile selects (its cfg lines are the manifest's without the
+  // profile's files; the engine reads those from lo.cfg below)
+  const ms::Manifest base = m;
   if (!m.apply_profile_experts(profile, err)) return false;  // a profile's own record formats / files (phone-small)
+  if (!m.apply_profile_ngram(profile, err)) return false;    // a profile's own n-gram rows (phone-small: 4-bit rows)
   if (!emb_file.empty()) {
     m.emb_file = emb_file;
   } else if (!exists(dir + "/" + m.emb_file) && exists(dir + "/embeddings.safetensors")) {
@@ -110,7 +114,9 @@ bool resolve_model(const std::string& dir, const std::string& resident, Mem res_
   fprintf(stderr, "deriving the 8-bit resident file into %s (first run)\n", lo.resident.c_str());
   ms::DeriveStats st;
   const std::string tmp = lo.resident + ".part";
-  if (!ms::derive_resident(m, tmp, st, err)) return false;
+  ms::Manifest bm = base;
+  bm.emb_file = m.emb_file;
+  if (!ms::derive_resident(bm, tmp, st, err)) return false;
   if (!d->sha256.empty()) {
     std::string e2;
     if (ms::sha256_file(tmp, e2, false) != d->sha256) {

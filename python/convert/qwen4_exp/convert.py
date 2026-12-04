@@ -35,6 +35,12 @@ once), with a 4-bit record (MLX affine 4-bit, group 64). Downloads the release o
                        10,000,224 rows per part (16 parts either way). R and D follow from config.json (the n-gram heads'
                        prime vocabulary sizes, padded, over split_ngram_parts; ple_embed_dim over the heads); every tensor's
                        shape is asserted. ngram/meta.json describes it.
+  ngram4/part_PP.bin   NGRAM4=1 (bf16 releases): the same table, rows in the same order and parts, also as 4-bit affine rows
+                       (precision aff4_row_ngram): fp16 scale = fp16((max - min) / 15) and fp16 bias = fp16(min) of the
+                       row, then D / 2 bytes of codes, element 2j in the low nibble of byte j (4 + D / 2 B/row: 68 for
+                       Qwen4-35B-A3B); code = clamp(round_half_even((x - bias) / scale), 0, 15), 0 where the scale is 0,
+                       in float32 on the bf16 row; x = code * scale + bias. ngram4/meta.json describes it (the keys of the
+                       evaluation job's ngram4/meta.json, plus precision).
   resident.safetensors everything else in bf16 as released, minus SKIP_KEYS (mtp.*, model.visual.*); from the FP8 release,
                        any other FP8 matrix dequantised to bf16 (w = e4m3 x scale, fp32, rounded), its scale dropped (none
                        in Qwen4-35B-A3B-FP8: every other tensor is bf16 there, as in the bf16 release).
@@ -49,7 +55,8 @@ once), with a 4-bit record (MLX affine 4-bit, group 64). Downloads the release o
 
 Env: REPO (a hub id, or a local directory holding a release: files are copied from it, e.g. make_tiny.py's), OUT (large files; node-local disk), STATE_DIR (small state, resident parts and check references; shared disk so
 a requeued job resumes), HF_REPO (upload each finished layer / n-gram part), SKIP_KEYS, CHECK_EXPERT (default 7),
-KEEP_MTP (1: write mtp.safetensors; default 1 for qwen4_moe, 0 for qwen4_exp), EXPERT_BITS (4, the default, or 8; a resumed conversion must keep the value it started with), NG_PART_ROWS (rows per
+KEEP_MTP (1: write mtp.safetensors; default 1 for qwen4_moe, 0 for qwen4_exp), NGRAM4 (1: also ngram4/, the 4-bit rows; a
+resumed conversion must keep the value it started with), EXPERT_BITS (4, the default, or 8; a resumed conversion must keep the value it started with), NG_PART_ROWS (rows per
 n-gram part; default the rows of 8 shards), NG_SHARD_ROWS / NG_DIM (tests only: override what config.json gives).
 Gate: once layer 0 and n-gram part 0 are written, check.py dequantises them against bf16 copies saved during conversion;
 nothing but layer 0 is uploaded before it passes, and a failure stops the job.
@@ -66,8 +73,9 @@ from safetensors.torch import load_file, save_file
 REPO = os.environ.get("REPO", "Qwen/Qwen3.8-Flash-Next")
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.environ.get("OUT", HERE)
-WORK, STORE, NGDIR = os.path.join(OUT, "_download"), os.path.join(OUT, "store"), os.path.join(OUT, "ngram")
-for d in (WORK, STORE, NGDIR):
+WORK, STORE, NGDIR, NG4DIR = os.path.join(OUT, "_download"), os.path.join(OUT, "store"), os.path.join(OUT, "ngram"), os.path.join(OUT, "ngram4")
+NGRAM4 = os.environ.get("NGRAM4", "0") == "1"  # also the 4-bit rows (ngram4/)
+for d in (WORK, STORE, NGDIR) + ((NG4DIR,) if NGRAM4 else ()):
     os.makedirs(d, exist_ok=True)
 STATE_DIR = os.environ.get("STATE_DIR", OUT)
 REF_DIR = os.path.join(STATE_DIR, "_ref")
@@ -215,14 +223,30 @@ ng_meta = {"repo": REPO, "rows": NG_ROWS, "dim": NG_DIM, "bytes_per_row": NG_BPR
 if NG_FP8:
     ng_meta.update({"dtype": "float8_e4m3fn", "scale_dtype": "bfloat16", "precision": "fp8_e4m3_rows", "scale": None, "scale_bf16_bits": None,
                     "layout": "per row: E4M3 codes [dim] as released; x = bf16(e4m3 x scale), the table's one bf16 scale (ngram_embedding.weight_scale)"})
+assert not (NGRAM4 and NG_FP8), "NGRAM4: the 4-bit rows are made from a bf16 table (this release stores it in FP8)"
+assert NG_DIM % 2 == 0, NG_DIM
+NG4_BPR = 4 + NG_DIM // 2
+ng4_meta = {"repo": REPO, "rows": NG_ROWS, "dim": NG_DIM, "bytes_per_row": NG4_BPR, "rows_per_part": NG_PART_ROWS, "parts": NG_PARTS,
+            "part_rows": part_rows, "files": [f"ngram4/part_{p:02d}.bin" for p in range(NG_PARTS)], "dtype": "uint4", "scale_dtype": "float16",
+            "bias_dtype": "float16", "precision": "aff4_row_ngram",
+            "layout": "per row: fp16 scale (2 B) | fp16 bias (2 B) | 64 B codes, element 2j in the low nibble of byte j; x = code * scale + bias"
+                      if NG_DIM == 128 else f"per row: fp16 scale (2 B) | fp16 bias (2 B) | {NG_DIM // 2} B codes, element 2j in the low nibble of byte j; x = code * scale + bias",
+            "quantizer": "affine 4-bit per row from the row's min and max: scale = fp16((max - min) / 15), bias = fp16(min), code = clamp(round((x - bias) "
+                         "/ scale), 0, 15) (round half to even, scale 0 -> code 0), computed in float32 on the bf16 release",
+            "row_of": "global row r is row r % rows_per_part of part r // rows_per_part, at byte (r % rows_per_part) * bytes_per_row",
+            "source": ng_meta["source"], "shard_rows": NG_SHARD_ROWS, "total_bytes": NG_ROWS * NG4_BPR}
 json.dump(meta, open(os.path.join(STORE, "meta.json"), "w"), indent=1)
 json.dump(ng_meta, open(os.path.join(NGDIR, "meta.json"), "w"), indent=1)
+if NGRAM4:
+    json.dump(ng4_meta, open(os.path.join(NG4DIR, "meta.json"), "w"), indent=1)
 
 state_path = os.path.join(STATE_DIR, "_convert_state.json")
 state = json.load(open(state_path)) if os.path.exists(state_path) else {}
 for k, v in {"done": [], "mats": {}, "uploaded": [], "shard_layers": {}, "shard_parts": {}, "ng_rows": {}, "ng_uploaded": [],
-             "res_parts": [], "mtp_parts": [], "scale_dtype": None, "ng_scale_bits": None, "sha": {}, "check_ok": False, "marker": None, "meta_uploaded": False}.items():
+             "res_parts": [], "mtp_parts": [], "scale_dtype": None, "ng_scale_bits": None, "sha": {}, "check_ok": False, "marker": None, "meta_uploaded": False,
+             "ngram4": NGRAM4, "ng4_uploaded": []}.items():
     state.setdefault(k, v)
+assert state["ngram4"] == NGRAM4, f"NGRAM4={int(NGRAM4)}, but this conversion started with NGRAM4={int(state['ngram4'])}"
 PER_LAYER = 6 * NE if FP8 else 3 * NE  # tensors written per layer (FP8: codes and scales of 3 matrices per expert)
 if FP8 and state["scale_dtype"]:  # (a resumed conversion: what the earlier shards established)
     meta["scale_dtype"] = state["scale_dtype"]
@@ -247,12 +271,14 @@ marker_path = os.path.join(OUT, "_marker")
 local_marker = open(marker_path).read().strip() if os.path.exists(marker_path) else None
 if state["marker"] is not None and local_marker != state["marker"]:
     keep_L = {L for L in state["uploaded"] if state["check_ok"] or L != 0}
-    keep_P = set(state["ng_uploaded"])
+    keep_P = set(state["ng_uploaded"]) & (set(state["ng4_uploaded"]) if NGRAM4 else set(range(NG_PARTS)))  # (both tables' part)
     redo = {sh for sh in state["done"] if any(L not in keep_L for L in state["shard_layers"].get(sh, []))
             or any(p not in keep_P for p in state["shard_parts"].get(sh, []))}
     state["uploaded"] = sorted(keep_L)
     state["mats"] = {L: n for L, n in state["mats"].items() if int(L) in keep_L}
     state["ng_rows"] = {p: n for p, n in state["ng_rows"].items() if int(p) in keep_P}
+    state["ng_uploaded"] = sorted(set(state["ng_uploaded"]) & keep_P)
+    state["ng4_uploaded"] = sorted(set(state["ng4_uploaded"]) & keep_P)
     state["done"] = [sh for sh in state["done"] if sh not in redo]
     log(f"local files gone (new node {os.uname().nodename}): {len(keep_L)} layers + {len(keep_P)} parts uploaded, {len(redo)} shards to redo")
 if local_marker is None or local_marker != state["marker"]:
@@ -275,6 +301,13 @@ for p in range(NG_PARTS):
         with open(path, "wb") as fh:
             fh.truncate(part_rows[p] * NG_BPR)
     ng_fds.append(os.open(path, os.O_RDWR))
+ng4_fds = []
+for p in range(NG_PARTS if NGRAM4 else 0):  # the 4-bit rows: the same parts, rows and order
+    path = os.path.join(NG4DIR, f"part_{p:02d}.bin")
+    if not os.path.exists(path) or os.path.getsize(path) != part_rows[p] * NG4_BPR:
+        with open(path, "wb") as fh:
+            fh.truncate(part_rows[p] * NG4_BPR)
+    ng4_fds.append(os.open(path, os.O_RDWR))
 # 1,000 random rows of n-gram part 0 (fixed seed): their bf16 originals are saved for the check.
 NG_REF = np.sort(np.random.default_rng(0).choice(part_rows[0], min(1000, part_rows[0]), replace=False)).astype(np.int64)
 
@@ -398,9 +431,26 @@ def ngram_rows_fp8(t, r0, n):
     return t[r0:r0 + n].contiguous().view(torch.uint8).numpy()
 
 
+def ngram_rows_aff4(w):
+    """w [n, D] float32 (the bf16 rows widened) -> 4-bit affine rows [n, 4 + D / 2] uint8: fp16 scale = (max - min) / 15 and
+    fp16 bias = min of the row (each rounded to fp16 first), codes round_half_even((w - bias) / scale) clamped to 0..15 (0
+    where the scale is 0), element 2j in the low nibble of byte j (the evaluation job's ngram4/ rule)"""
+    lo, hi = w.amin(dim=1), w.amax(dim=1)
+    s16, b16 = ((hi - lo) / 15.0).to(torch.float16), lo.to(torch.float16)
+    s, b = s16.float(), b16.float()
+    q = ((w - b[:, None]) / torch.where(s > 0, s, torch.ones_like(s))[:, None]).round().clamp_(0, 15)
+    q = torch.where((s > 0)[:, None], q, torch.zeros_like(q)).to(torch.uint8)
+    rec = np.empty((w.shape[0], NG4_BPR), dtype=np.uint8)
+    rec[:, 0:2] = s16.numpy().view(np.uint8).reshape(-1, 2)
+    rec[:, 2:4] = b16.numpy().view(np.uint8).reshape(-1, 2)
+    rec[:, 4:] = (q[:, 0::2] | (q[:, 1::2] << 4)).numpy()
+    return rec
+
+
 def write_ngram(K, t):
     """t: ngram_embedding.shard_K.weight [NG_SHARD_ROWS, NG_DIM] bf16 -> int8 rows with one fp16 scale, at global row
-    K * NG_SHARD_ROWS; from the FP8 release (F8_E4M3) the rows' bytes as released."""
+    K * NG_SHARD_ROWS (NGRAM4: and the 4-bit rows at the same row of ngram4/); from the FP8 release (F8_E4M3) the rows'
+    bytes as released."""
     assert tuple(t.shape) == (NG_SHARD_ROWS, NG_DIM), (K, tuple(t.shape))
     assert t.dtype == (torch.float8_e4m3fn if NG_FP8 else torch.bfloat16), (K, t.dtype)
     g0 = K * NG_SHARD_ROWS
@@ -423,18 +473,23 @@ def write_ngram(K, t):
         rec = np.empty((w.shape[0], NG_BPR), dtype=np.uint8)
         rec[:, :2] = s16.numpy().view(np.uint8).reshape(-1, 2)
         rec[:, 2:] = q.numpy().view(np.uint8)
+        if NGRAM4:
+            write_ngram_rows(g0 + r0, ngram_rows_aff4(w), ng4_fds, NG4_BPR, count=False)
         touched |= write_ngram_rows(g0 + r0, rec)
     return touched
 
 
-def write_ngram_rows(g, rec):
-    """rows rec [n, NG_BPR] uint8 at global row g, split at part boundaries"""
+def write_ngram_rows(g, rec, fds=None, bpr=None, count=True):
+    """rows rec [n, bpr] uint8 at global row g, split at part boundaries (default: the n-gram table's parts, ngram/;
+    count: the rows count toward the parts' completion, which the 4-bit rows, written with them, share)"""
+    fds, bpr = fds or ng_fds, bpr or NG_BPR
     touched, i = set(), 0
     while i < len(rec):
         p = g // NG_PART_ROWS
         n = min(len(rec) - i, (p + 1) * NG_PART_ROWS - g)
-        os.pwrite(ng_fds[p], rec[i:i + n].tobytes(), (g - p * NG_PART_ROWS) * NG_BPR)
-        state["ng_rows"][str(p)] = state["ng_rows"].get(str(p), 0) + n
+        os.pwrite(fds[p], rec[i:i + n].tobytes(), (g - p * NG_PART_ROWS) * bpr)
+        if count:
+            state["ng_rows"][str(p)] = state["ng_rows"].get(str(p), 0) + n
         touched.add(p)
         g, i = g + n, i + n
     return touched
@@ -477,6 +532,8 @@ def maybe_check():
         return
     os.fsync(fds[0])
     os.fsync(ng_fds[0])
+    if NGRAM4:
+        os.fsync(ng4_fds[0])
     r = subprocess.run([sys.executable, os.path.join(HERE, "check.py"), "--out", OUT, "--ref", REF_DIR, "--expert", str(CHECK_E)],
                        capture_output=True, text=True)
     text = r.stdout + r.stderr
@@ -506,7 +563,7 @@ def upload_complete():
     if not state["check_ok"]:
         return
     if not state["meta_uploaded"]:  # early copies so the runner track can start; resident_params is filled in at the end
-        for rel in ("store/meta.json", "ngram/meta.json"):
+        for rel in ("store/meta.json", "ngram/meta.json") + (("ngram4/meta.json",) if NGRAM4 else ()):
             upload(os.path.join(OUT, rel), rel, f"{rel} (preliminary)")
         state["meta_uploaded"] = True
         save_state()
@@ -517,13 +574,19 @@ def upload_complete():
             state["ng_uploaded"].append(p)
             save_state()
             log("uploaded", f"ngram/part_{p:02d}.bin")
+        if NGRAM4 and part_done(p) and p not in state["ng4_uploaded"]:
+            os.fsync(ng4_fds[p])
+            upload(os.path.join(NG4DIR, f"part_{p:02d}.bin"), f"ngram4/part_{p:02d}.bin", f"ngram4 part {p}")
+            state["ng4_uploaded"].append(p)
+            save_state()
+            log("uploaded", f"ngram4/part_{p:02d}.bin")
 
 
 part_path = os.path.join(STATE_DIR, "_resident_part_{}")  # {} = shard file name
 mtp_path = os.path.join(STATE_DIR, "_mtp_part_{}")
 todo = [s for s in shards if s not in state["done"]]
 log(f"{len(shards)} shards, {len(todo)} to convert | {'fp8_b128 (as released)' if FP8 else f'{BITS}-bit'} experts | "
-    f"{'fp8 n-gram rows (as released)' if NG_FP8 else 'int8 n-gram rows'} | record {REC} B ({REC_USED} used) | layer {NE * REC / 2**30:.2f} GiB | "
+    f"{'fp8 n-gram rows (as released)' if NG_FP8 else 'int8 n-gram rows'}{' + 4-bit rows (ngram4/)' if NGRAM4 else ''} | record {REC} B ({REC_USED} used) | layer {NE * REC / 2**30:.2f} GiB | "
     f"ngram {NG_ROWS} rows x {NG_BPR} B in {NG_PARTS} parts | OUT {OUT} | STATE_DIR {STATE_DIR}")
 pool = ThreadPoolExecutor(max_workers=2)
 futs = {}
@@ -584,7 +647,7 @@ for i, shard in enumerate(todo):
         save_file(mtp_part, mtp_path.format(shard))
         if shard not in state["mtp_parts"]:
             state["mtp_parts"].append(shard)
-    for fd in fds + ng_fds:
+    for fd in fds + ng_fds + ng4_fds:
         os.fsync(fd)
     os.remove(path)
     state["done"].append(shard)
@@ -597,7 +660,7 @@ for i, shard in enumerate(todo):
         f"(up {len(state['uploaded'])}) | parts {sum(part_done(p) for p in range(NG_PARTS))}/{NG_PARTS} (up {len(state['ng_uploaded'])}) "
         f"| free GB {shutil.disk_usage(OUT).free / 2**30:.0f}")
 pool.shutdown()
-for fd in fds + ng_fds:
+for fd in fds + ng_fds + ng4_fds:
     os.close(fd)
 bad_L = [L for L in range(NL) if not layer_done(L)]
 bad_P = [p for p in range(NG_PARTS) if not part_done(p)]
@@ -606,6 +669,7 @@ assert not NG_FP8 or state["ng_scale_bits"] is not None, "the FP8 n-gram table's
 assert state["check_ok"], "check never ran"
 if HF_REPO_UP:
     assert len(state["uploaded"]) == NL and len(state["ng_uploaded"]) == NG_PARTS, "not every layer/part uploaded"
+    assert not NGRAM4 or len(state["ng4_uploaded"]) == NG_PARTS, "not every ngram4 part uploaded"
 
 resident = {}
 for sh in state["res_parts"]:
@@ -633,7 +697,7 @@ if KEEP_MTP:
     del mtp
 for f in ("convert.py", "check.py"):
     shutil.copy(os.path.join(HERE, f), os.path.join(OUT, f))
-FINAL = ["resident.safetensors", "mtp.safetensors", "store/meta.json", "ngram/meta.json", "convert.py", "check.py", "check_output.txt"] + \
+FINAL = ["resident.safetensors", "mtp.safetensors", "store/meta.json", "ngram/meta.json", "ngram4/meta.json", "convert.py", "check.py", "check_output.txt"] + \
     [f for f in SMALL if f != "model.safetensors.index.json"]
 FINAL = [f for f in FINAL if os.path.exists(os.path.join(OUT, f))]
 for f in FINAL:
@@ -656,4 +720,5 @@ for sh in state["mtp_parts"]:
 shutil.rmtree(WORK, ignore_errors=True)
 os.replace(state_path, os.path.join(STATE_DIR, "_convert_state.done.json"))
 log("CONVERT_DONE resident params", meta["resident_params"], "expert params", meta["expert_params"],
-    "store GiB", round(NL * NE * REC / 2**30, 2), "ngram GiB", round(NG_ROWS * NG_BPR / 2**30, 2))
+    "store GiB", round(NL * NE * REC / 2**30, 2), "ngram GiB", round(NG_ROWS * NG_BPR / 2**30, 2),
+    *(("ngram4 GiB", round(NG_ROWS * NG4_BPR / 2**30, 2)) if NGRAM4 else ()))

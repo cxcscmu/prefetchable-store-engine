@@ -122,7 +122,7 @@ No engine code changes. Everything below section 3 is for a new architecture.
 | family | converter | what it does to the experts |
 |---|---|---|
 | `qwen3_5_moe` | `convert.py`, `check.py` | quantises the bf16 experts to 4-bit affine records (8-bit with `EXPERT_BITS=8`) |
-| `qwen4_exp` | `convert.py`, `check.py`, `manifest.py` | the same, plus the n-gram table as 8-bit rows (`ngram/part_PP.bin`) |
+| `qwen4_exp` | `convert.py`, `check.py`, `manifest.py` | the same, plus the n-gram table as 8-bit rows (`ngram/part_PP.bin`), or with `NGRAM4=1` also as 4-bit affine rows (`ngram4/part_PP.bin`, a declared variant); `check.py --store DIR --quantizer Q` checks another quantiser's layer folder (e.g. `store_c3/`) structurally, and `python/convert/variants.py` declares such folders in a manifest and selects them per profile |
 | `inkling2_loop` | `convert.py`, `store.py`, `check.py` | copies the released NVFP4 / MXFP8 bytes into records, nothing re-quantised |
 
 ### The layout every converter writes

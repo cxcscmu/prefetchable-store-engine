@@ -35,6 +35,16 @@ EOS inside (the hash's EOS rule), 40 tokens (the QSA budget of 16 crossed: the i
   H. the light copies (store_lite/, fast mode's mix rule) only: approx:mix with every missing pick read in full
      bit-identical to exact; at the check's 0.05 GB cache the counters add up (full + light + left out = top-k per layer) and the light
      copies are read and computed (as tests/qwen3_5_moe/tiny_check.py D)
+  I. a folder with the 4-bit n-gram rows (ngram4/, convert.py NGRAM4=1) and a store of codes not from the min/max rule
+     (store_c3/: make_tiny.py C3_FIXTURE=1, the min/max codes moved by one step at random, as a calibrated quantiser's
+     differ) only, both the folder's own files (make_tiny.py TINY_VARIANTS_MAIN=1, so A-F above ran on them):
+     I1 every 4-bit row as the engine reads it (fp8b_check --ngram4: aff4_row, the code ng_row runs) equal to numpy's
+        code * scale + bias, bit for bit; I2 the rows equal numpy's own min/max quantisation of the release's bf16 table
+        (scale, bias and codes); I3 the profile selections: a copy of the folder whose own files are the int8 rows and
+        store/, declaring ngram4/ and store_c3/ as variants the mac profile selects: --profile mac gives logits identical
+        to the folder's (A-F's), --profile none the int8 / min-max ones (different), and with the variants' files absent
+        --profile mac falls back to the copy's own files (identical to --profile none); I4 check.py validates store_c3/
+        structurally (--quantizer c3) and its min/max mode rejects it (by design), and passes store/ either way
 """
 import glob, json, os, subprocess, sys, tempfile
 
@@ -129,6 +139,18 @@ META = json.load(open(os.path.join(MOD, "store", "meta.json")))
 FP8 = META.get("format") == "fp8_b128"  # a model from the FP8 release (records and n-gram rows as released)
 NGM = json.load(open(os.path.join(MOD, "ngram", "meta.json")))
 NG_FP8 = NGM.get("precision") == "fp8_e4m3_rows"
+NGX = MAN["extras"]["ngram"]  # the rows the engine reads (the manifest's table: ngram/, or ngram4/ in a variants folder)
+NG_FILES = [NGX["files"].format(P=q) for q in range(NGX["parts"])]
+NG_AFF4 = NGX.get("precision") == "aff4_row_ngram"
+LAYER_FILE = MAN["experts"]["layer_file"]  # the records the engine reads (store/, or store_c3/ in a variants folder)
+
+
+def aff4_rows(rows):
+    """4-bit n-gram rows [n, 4 + dim / 2] (uint8) -> fp32 [n, dim]: code * scale + bias (fp16 scale and bias per row)"""
+    s4, b4 = rows[:, 0:2].copy().view(np.float16).astype(np.float32), rows[:, 2:4].copy().view(np.float16).astype(np.float32)
+    c = np.empty((rows.shape[0], (rows.shape[1] - 4) * 2), dtype=np.uint8)
+    c[:, 0::2], c[:, 1::2] = rows[:, 4:] & 15, rows[:, 4:] >> 4
+    return c.astype(np.float32) * s4 + b4
 SW, SDT = (4, np.float32) if META.get("scale_dtype") == "float32" else (2, np.uint16)
 E4M3 = np.zeros(256, dtype=np.float32)  # E4M3 (e4m3fn) by its definition: sign, 4 exponent bits (bias 7), 3 mantissa bits
 for _b in range(256):
@@ -260,7 +282,7 @@ def reference(q8):
     REC, (I, H), BITS = meta["record_bytes"], meta["shapes"]["gate_proj"], meta.get("bits", 4)
     with torch.no_grad():
         for L in range(NL):  # the store's expert records
-            recs = np.fromfile(os.path.join(MOD, "store", f"layer_{L:02d}.bin"), dtype=np.uint8).reshape(NE, REC)
+            recs = np.fromfile(os.path.join(MOD, LAYER_FILE.format(L=L)), dtype=np.uint8).reshape(NE, REC)
             mats = {}
             for kind in ("gate_proj", "up_proj", "down_proj"):
                 r, c = meta["shapes"][kind]
@@ -276,8 +298,10 @@ def reference(q8):
             sd[f"model.layers.{L}.mlp.experts.gate_up_proj"].copy_(torch.from_numpy(np.concatenate([mats["gate_proj"], mats["up_proj"]], axis=1)))
             sd[f"model.layers.{L}.mlp.experts.down_proj"].copy_(torch.from_numpy(mats["down_proj"]))
         ngm = json.load(open(os.path.join(MOD, "ngram", "meta.json")))  # the n-gram rows as stored
-        rows = np.concatenate([np.fromfile(os.path.join(MOD, f), dtype=np.uint8).reshape(-1, ngm["bytes_per_row"]) for f in ngm["files"]])
-        if NG_FP8:  # bf16(e4m3 x the table's bf16 scale): transformers' FP8Embedding in the release's dtype
+        rows = np.concatenate([np.fromfile(os.path.join(MOD, f), dtype=np.uint8).reshape(-1, NGX["bytes_per_row"]) for f in NG_FILES])
+        if NG_AFF4:  # code * scale + bias
+            table = aff4_rows(rows)
+        elif NG_FP8:  # bf16(e4m3 x the table's bf16 scale): transformers' FP8Embedding in the release's dtype
             table = fp8_embedding(rows, ngm["scale"])
         else:
             table = rows[:, 2:].view(np.int8).astype(np.float32) * rows[:, :2].copy().view(np.float16).astype(np.float32)
@@ -662,6 +686,126 @@ if os.path.exists(os.path.join(MOD, "store_lite", "meta.json")):
             f"NLL delta {gj.get('nll_delta', float('nan')):+.4f}")
         if not ok:
             fails.append("H2 " + name)
+
+if NG_AFF4 or os.path.exists(os.path.join(MOD, "store_c3", "meta.json")):
+    say("== I. the 4-bit n-gram rows (ngram4/) and a store of codes not from the min/max rule (store_c3/)")
+    from safetensors import safe_open
+
+    chk = os.path.join(os.path.dirname(BIN), "fp8b_check")
+    N4 = json.load(open(os.path.join(MOD, "ngram4", "meta.json")))
+    want4 = np.concatenate([np.fromfile(os.path.join(MOD, f), dtype=np.uint8).reshape(-1, N4["bytes_per_row"]) for f in N4["files"]])
+    got, err1 = [], None
+    for f in N4["files"]:  # I1: the engine's reading of every row
+        out = os.path.join(TMP, "ng4.f32")
+        rr = subprocess.run([chk, "--ngram4", os.path.join(MOD, f), str(N4["dim"]), out], capture_output=True, text=True)
+        if rr.returncode:
+            err1 = (rr.stdout + rr.stderr)[-300:]
+            break
+        got.append(np.fromfile(out, dtype=np.float32).reshape(-1, N4["dim"]))
+    ref4 = aff4_rows(want4)
+    got = np.concatenate(got) if got and not err1 else np.zeros((0, N4["dim"]), np.float32)
+    nb = int((got.view(np.uint32) != ref4.view(np.uint32)).sum()) if got.shape == ref4.shape else -1
+    ok = nb == 0 and got.size > 0
+    res["I1 4-bit n-gram rows, engine vs numpy"] = {"differ": nb, "rows": int(got.shape[0]), "pass": ok}
+    say(f"{'PASS' if ok else 'FAIL'}  I1 4-bit n-gram rows, all {got.shape[0]} as the engine reads them (aff4_row) vs numpy's code * scale + bias: "
+        f"{nb} of {got.size} values differ{'; ' + err1 if err1 else ''}")
+    if not ok:
+        fails.append("I1")
+    relh = {}  # I2: numpy's own quantisation of the release's bf16 table
+    for f in sorted(glob.glob(os.path.join(REL, "*.safetensors"))):
+        h = safe_open(f, framework="pt")
+        relh.update({k: h for k in h.keys()})
+    shards = sorted((k for k in relh if ".ngram_embedding.shard_" in k), key=lambda k: int(k.rsplit("shard_", 1)[1].split(".")[0]))
+    x = torch.cat([relh[k].get_tensor(k) for k in shards]).float().numpy()
+    lo, hi = x.min(1), x.max(1)
+    s16, b16 = ((hi - lo) / np.float32(15)).astype(np.float16), lo.astype(np.float16)
+    sf, bf = s16.astype(np.float32), b16.astype(np.float32)
+    q = np.clip(np.round((x - bf[:, None]) / np.where(sf > 0, sf, 1)[:, None]), 0, 15)
+    q = np.where((sf > 0)[:, None], q, 0).astype(np.uint8)
+    mine = np.empty_like(want4)
+    mine[:, 0:2], mine[:, 2:4] = s16.view(np.uint8).reshape(-1, 2), b16.view(np.uint8).reshape(-1, 2)
+    mine[:, 4:] = q[:, 0::2] | (q[:, 1::2] << 4)
+    nb2 = int((mine != want4).sum()) if mine.shape == want4.shape else -1
+    rel4 = float(np.sqrt(((ref4 - x) ** 2).sum() / (x ** 2).sum()))
+    ok = nb2 == 0
+    res["I2 4-bit rows vs numpy's quantisation of the release"] = {"bytes_differ": nb2, "rel_rms_vs_bf16": rel4, "pass": ok}
+    say(f"{'PASS' if ok else 'FAIL'}  I2 the 4-bit rows vs numpy's min/max quantisation of the release's bf16 table ({x.shape[0]} rows): {nb2} bytes differ; "
+        f"rel RMS against bf16 {rel4 * 100:.2f}%")
+    if not ok:
+        fails.append("I2")
+
+    # I3: the profile selections, on a copy whose own files are the int8 rows and store/ (the derived files made anew there)
+    def folder_copy(name, with_variants):
+        F = os.path.join(TMP, name)
+        os.makedirs(F)
+        for e in os.listdir(MOD):
+            if e in ("moved-store.json", ".dmeng") or (not with_variants and e in ("ngram4", "store_c3")):
+                continue
+            os.symlink(os.path.abspath(os.path.join(MOD, e)), os.path.join(F, e))
+        m2 = json.loads(json.dumps(MAN))
+        for k in ("variants", "quantizer"):
+            m2["experts"].pop(k, None)
+        m2["experts"].update({"layer_file": "store/layer_{L:02d}.bin", "quantizer": "minmax", "variants": {
+            "c3": {"layer_file": "store_c3/layer_{L:02d}.bin", "format": m2["experts"]["layer_format"], "quantizer": "c3", "meta": "store_c3/meta.json"}}})
+        v4 = {k: NGX[k] for k in ("files", "precision", "bytes_per_row", "parts", "rows", "rows_per_part", "dim")}
+        m2["extras"]["ngram"].update({"files": "ngram/part_{P:02d}.bin", "precision": "int8_row_ngram", "bytes_per_row": NGM["bytes_per_row"], "variants": {"aff4": v4}})
+        m2["profiles"]["mac"]["ngram"] = "aff4"
+        m2["profiles"]["mac"].setdefault("experts", {})["variant"] = "c3"
+        for p in MAN["parts"]:  # the copy's variant files: parts like the others (the copy without them: parts absent from the folder)
+            if p["path"].startswith(("ngram4/", "store_c3/")):
+                p2 = next(q for q in m2["parts"] if q["path"] == p["path"])
+                p2["optional"] = True
+        for d in m2["derived"]:
+            d["sha256"] = None  # (the copy's in-memory file has the int8 table's cfg lines: derived again, unchecked)
+        json.dump(m2, open(os.path.join(F, "moved-store.json"), "w"), indent=1)
+        return F
+
+    def run_logits(model, profile, name, extra=()):
+        ip, lp = os.path.join(TMP, name + ".ids"), os.path.join(TMP, name + ".f32")
+        open(ip, "w").write(",".join(map(str, ids40)))
+        r = subprocess.run([BIN, "--model", model, "--profile", profile, "--teacher", ip, "--dump-logits", lp, "--threads", "4", "--readers", "2",
+                            "--mem", "plain", "--res-mem", "plain", "--cache-gb", "0.05", "--mode", "exact", *extra], capture_output=True, text=True)
+        if r.returncode:
+            return None, (r.stdout + r.stderr)[-600:]
+        return np.fromfile(lp, dtype=np.float32).reshape(len(ids40), V), r.stderr
+
+    CP, CN = folder_copy("variants_copy", True), folder_copy("variants_absent", False)
+    own, _ = run_logits(MOD, "none", "i3_own")
+    sel, e_sel = run_logits(CP, "mac", "i3_mac")
+    nosel, e_no = run_logits(CP, "none", "i3_none")
+    fb, e_fb = run_logits(CN, "mac", "i3_fallback")
+    same = lambda u, w: u is not None and w is not None and bool((u.view(np.uint32) == w.view(np.uint32)).all())
+    ok_sel = same(sel, own) and "experts from store_c3/" in (e_sel or "") and "n-gram rows from ngram4/" in (e_sel or "")
+    ok_diff = nosel is not None and own is not None and not same(nosel, own)
+    ok_fb = same(fb, nosel) and "absent" in (e_fb or "")
+    for name, ok, why in (("I3 --profile mac selecting ngram4/ and store_c3/ == the folder's own (logits bit for bit)", ok_sel, e_sel),
+                          ("I3 --profile none on the copy (int8 rows, min/max store) differs from them", ok_diff, e_no),
+                          ("I3 the variants' files absent: --profile mac falls back to the copy's own files (== --profile none)", ok_fb, e_fb)):
+        res[name] = {"pass": ok}
+        say(f"{'PASS' if ok else 'FAIL'}  {name}" + ("" if ok else f": {(why or '')[-400:]}"))
+        if not ok:
+            fails.append(name.split(" ")[0] + " " + name.split(" ")[1])
+    cp = os.path.join(REPO, "python", "convert", "qwen4_exp", "check.py")  # I4: the store checks
+
+    def check_py(*args):
+        r = subprocess.run([sys.executable, cp, "--out", MOD, "--release", REL, *args], capture_output=True, text=True)
+        return r.returncode, r.stdout + r.stderr
+
+    rc_c3, o_c3 = check_py("--store", "store_c3", "--expert", "3", "--layer", str(NL - 1), "--all-layers")
+    rc_mm, o_mm = check_py("--store", "store_c3", "--quantizer", "minmax", "--expert", "3", "--layer", str(NL - 1))
+    rc_s, o_s = check_py("--store", "store", "--expert", "3", "--layer", str(NL - 1))
+    rc_ss, o_ss = check_py("--store", "store", "--quantizer", "c3", "--expert", "3", "--layer", str(NL - 1))
+    for name, ok, out in (("I4 check.py store_c3/, its meta.json's quantizer (c3): the structural check passes", rc_c3 == 0, o_c3),
+                          ("I4 check.py store_c3/ --quantizer minmax: rejected (codes differ from min/max, by design)", rc_mm == 1 and "differs from the independent quantisation" in o_mm, o_mm),
+                          ("I4 check.py store/ (min/max, codes re-derived) passes", rc_s == 0, o_s),
+                          ("I4 check.py store/ --quantizer c3 (structural) passes", rc_ss == 0, o_ss)):
+        res[name] = {"pass": ok}
+        say(f"{'PASS' if ok else 'FAIL'}  {name}" + ("" if ok else ": " + out[-600:]))
+        if not ok:
+            fails.append(name[:2] + " " + name.split(" ")[2])
+    for line in o_c3.splitlines():
+        if "rel RMS err vs bf16" in line:
+            say("      " + line.strip())
 
 say("TINY CHECK FAILED: " + ", ".join(fails) if fails else "TINY CHECK PASSED")
 open(os.path.join(OUT, "tiny_check.txt"), "w").write("\n".join(lines) + "\n")

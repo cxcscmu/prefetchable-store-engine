@@ -68,6 +68,15 @@ struct Manifest {
   // per physical layer, relative to the folder: a profile's own record files (profiles.<name>.experts.layer_files);
   // empty = layer_file for every layer
   std::vector<std::string> layer_paths;
+  // the quantiser that made the expert codes the engine reads (experts.quantizer, or the selected variant's): "minmax"
+  // (absent: the converters' min/max affine rule, which check.py re-derives bit for bit) or another rule whose codes
+  // decode the same way (e.g. "c3": importance-weighted, error feedback). Descriptive: the engine decodes every affine
+  // record as w = code x scale + bias whatever made it.
+  std::string quantizer = "minmax";
+  // a profile's selections among the folder's declared alternatives (apply_profile_experts / apply_profile_ngram):
+  // experts.variants.<id> (another layer folder of byte-compatible records) and extras.ngram.variants.<id> (the n-gram
+  // table in another row format); "" = the folder's own
+  std::string experts_variant, ngram_variant;
   std::vector<RecordFormat> formats;      // manifest order
   std::vector<RouterEntry> routers;
   std::vector<Derived> derived;
@@ -76,7 +85,13 @@ struct Manifest {
   // profiles.<name>.experts, when present: its layer_format (one id per physical layer) replaces the folder's, and its
   // layer_files ({"20": "store_nv4/layer_20.bin", ...}) name that profile's own files for those layers (e.g. Inkling's
   // phone-small: layers 20-23 rewritten as NVFP4, the originals untouched). No experts entry: nothing changes.
+  // Also profiles.<name>.experts.variant: the id of an experts.variants entry ({layer_file, format, quantizer}) whose
+  // layer files replace the folder's for every layer. A variant none of whose files is in the folder is not applied (one
+  // line on stderr; the folder's own records are read); some but not all of them present is an error.
   bool apply_profile_experts(const std::string& profile, std::string& err);
+  // profiles.<name>.ngram: the id of an extras.ngram.variants entry (FORMAT.md section 5) whose keys (files,
+  // bytes_per_row, precision, ...) replace extras.ngram's in `raw` for that profile; the same presence rule as above.
+  bool apply_profile_ngram(const std::string& profile, std::string& err);
   const Part* part(const std::string& path) const;
   const RecordFormat* format(const std::string& id) const;
   const RouterEntry* router(const std::string& id) const;  // "" = the default router

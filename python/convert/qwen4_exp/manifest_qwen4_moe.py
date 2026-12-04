@@ -20,11 +20,20 @@ Routers: the planned sets (linear and MLP, lags 1 to 4, as the 35B's) are listed
 present in DIR/routers/ (<id>.safetensors, train/export_routers.py container) is listed in `routers`, and its engine file
 under `derived`. The 4-bit in-memory file for phone-small (resident_q4) is a derived entry: the calibrated export when it
 exists (ms_derive resident DIR --bits 4 --from-calibrated FILE), else the plain 4-bit set (ms_derive resident DIR --bits 4).
+
+Variants (python/convert/variants.py, docs/FORMAT.md sections 2.1 and 5): with DIR/ngram4/meta.json (convert.py NGRAM4=1,
+or the evaluation job's files) the 4-bit n-gram rows are declared as extras.ngram.variants.aff4 and the phone-small profile
+reads them (--ngram4-profiles, default phone-small; mac and phone keep the int8 rows); with DIR/store_c3/meta.json the
+c3-quantised experts are declared as experts.variants.c3 and the profiles in --c3-profiles read them (default none). A
+variant's files are optional parts, and a selecting profile's `parts` list them in place of store/ or ngram/. --template
+declares them with --ngram4 / --c3 (layout computed, sha256 null).
 """
 import argparse, hashlib, json, math, os, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
+sys.path.insert(0, os.path.dirname(HERE))
+import variants  # noqa: E402  (python/convert/variants.py)
 ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
 ap.add_argument("dir")
 ap.add_argument("--out", default=None, help="default: DIR/moved-store.json")
@@ -37,6 +46,10 @@ ap.add_argument("--template", action="store_true", help="no converted files: lay
 ap.add_argument("--expert-bits", type=int, default=4, help="--template: the converter's EXPERT_BITS")
 ap.add_argument("--fp8", action="store_true", help="--template: the store converted from the FP8 release (Qwen/Qwen4-35B-A3B-FP8): "
                 "fp8_b128 records and FP8 n-gram rows as released")
+ap.add_argument("--ngram4", action="store_true", help="--template: declare the 4-bit n-gram rows (ngram4/, extras.ngram.variants.aff4)")
+ap.add_argument("--c3", action="store_true", help="--template: declare the c3-quantised experts (store_c3/, experts.variants.c3)")
+ap.add_argument("--ngram4-profiles", default="phone-small", help="profiles that read the 4-bit n-gram rows when declared (comma-separated; '' none)")
+ap.add_argument("--c3-profiles", default="", help="profiles that read the c3 experts when declared (comma-separated; default none)")
 a = ap.parse_args()
 D = os.path.abspath(a.dir)
 cfg_full = json.load(open(os.path.join(D, "config.json")))
@@ -103,6 +116,21 @@ else:
         assert meta[k] == m0[k], f"store/meta.json {k} differs from the layout of this config"
     for k in ("rows", "dim", "bytes_per_row"):
         assert ngm[k] == n0[k], f"ngram/meta.json {k} differs from the table of this config"
+# variants: the 4-bit n-gram rows (ngram4/) and the c3-quantised experts (store_c3/), from their meta.json in DIR (--template:
+# their layout as convert.py NGRAM4=1 and the evaluation job write it)
+NG4 = C3 = None
+if a.template:
+    if a.ngram4:
+        NG4 = dict(ngm, bytes_per_row=4 + ngm["dim"] // 2, files=[f"ngram4/part_{q:02d}.bin" for q in range(ngm["parts"])], precision="aff4_row_ngram",
+                   dtype="uint4", layout=f"per row: fp16 scale (2 B) | fp16 bias (2 B) | {ngm['dim'] // 2} B codes, element 2j in the low nibble of byte j; "
+                                         "x = code * scale + bias")
+    if a.c3:
+        C3 = dict(meta, layer_file="store_c3/layer_{L:02d}.bin", quantizer="c3")
+else:
+    if os.path.exists(os.path.join(D, "ngram4", "meta.json")):
+        NG4 = json.load(open(os.path.join(D, "ngram4", "meta.json")))
+    if os.path.exists(os.path.join(D, "store_c3", "meta.json")):
+        C3 = json.load(open(os.path.join(D, "store_c3", "meta.json")))
 BITS = meta.get("bits", 4)
 FP8 = meta.get("format") == "fp8_b128"  # the FP8 release's experts as released (convert.py on Qwen/Qwen4-35B-A3B-FP8)
 NG_FP8 = ngm.get("precision") == "fp8_e4m3_rows"  # its n-gram rows as released, one bf16 scale for the table
@@ -130,6 +158,10 @@ for f in ngm["files"]:
     sizes.setdefault(f, ngm["part_rows"][ngm["files"].index(f)] * ngm["bytes_per_row"])
 for L in range(NL):
     sizes.setdefault(f"store/layer_{L:02d}.bin", NE * REC)
+    sizes.setdefault(f"store_c3/layer_{L:02d}.bin", NE * REC)
+if NG4:
+    for q, f in enumerate(NG4["files"]):
+        sizes.setdefault(f, NG4["part_rows"][q] * NG4["bytes_per_row"])
 
 
 def sha(path):
@@ -146,7 +178,7 @@ ROLE = {"config.json": "config", "generation_config.json": "config", "tokenizer.
         "tokenizer-compat/tokenizer_config.json": "tokenizer", "tokenizer-compat/vocab.json": "tokenizer",
         "tokenizer-compat/merges.txt": "tokenizer", "tokenizer-compat/chat_template.jinja": "chat_template",
         "chat_template.jinja": "chat_template", "LICENSE": "license", "README.md": "card", "store/meta.json": "meta",
-        "ngram/meta.json": "meta", "resident.safetensors": "resident", "embeddings.safetensors": "embedding", "sha256.txt": "checksums",
+        "ngram/meta.json": "meta", "ngram4/meta.json": "meta", "store_c3/meta.json": "meta", "resident.safetensors": "resident", "embeddings.safetensors": "embedding", "sha256.txt": "checksums",
         "convert.py": "legacy", "check.py": "legacy", "check_output.txt": "legacy"}
 
 
@@ -180,6 +212,25 @@ for L in range(NL):
     parts.append(part(f"store/layer_{L:02d}.bin", role="experts", precision=FID))
 for f in ngm["files"]:
     parts.append(part(f, role="extra", precision=NG_PREC))
+VARIANT_PARTS = set()  # a variant's files: optional parts, listed in a profile's parts only when it selects the variant
+VAR_EX, VAR_NG = {}, {}
+if C3:
+    VAR_EX["c3"] = variants.experts_entry("c3", "store_c3", C3, meta, FID)
+    for f in ["store_c3/meta.json"] + [VAR_EX["c3"]["layer_file"].format(L=L) for L in range(NL)]:
+        q = part(f, role="experts" if f.endswith(".bin") else "meta", precision=FID if f.endswith(".bin") else "text", optional=True)
+        assert q or a.template, f"{f}: no size or sha256 (a declared variant's files must all be known)"
+        if q:
+            parts.append(q)
+            VARIANT_PARTS.add(f)
+if NG4:
+    assert not NG_FP8, "the 4-bit n-gram rows beside an FP8 table: not a combination convert.py writes"
+    VAR_NG["aff4"] = variants.ngram_entry("aff4", "ngram4", NG4, ngm)
+    for f in ["ngram4/meta.json"] + list(NG4["files"]):
+        q = part(f, role="extra" if f.endswith(".bin") else "meta", precision=VAR_NG["aff4"]["precision"] if f.endswith(".bin") else "text", optional=True)
+        assert q or a.template, f"{f}: no size or sha256 (a declared variant's files must all be known)"
+        if q:
+            parts.append(q)
+            VARIANT_PARTS.add(f)
 if LITE:  # light copies for fast mode's mix rule (python/convert/qwen3_5_moe/lite.py): optional parts
     for f in [LITE["layer_file"].format(L=L) for L in range(NL)] + ["store_lite/meta.json"]:
         parts.append(part(f, role="experts" if f.endswith(".bin") else "meta", precision=LITE["format"] if f.endswith(".bin") else "text",
@@ -293,7 +344,8 @@ profiles["phone-small"]["precision_detail"] = "4-bit affine, groups of 64 (calib
 def plist(resident_id):
     """the files a device of the profile reads: the small files, the store, the n-gram parts, the engine-ready files"""
     keep = [p for p in parts if p["role"] in ("config", "tokenizer", "chat_template", "license", "meta", "experts", "extra")
-            and p["path"] not in ("vocab.json", "merges.txt") and not p["path"].startswith(("tokenizer-compat/", "store_lite/"))]
+            and p["path"] not in ("vocab.json", "merges.txt") and not p["path"].startswith(("tokenizer-compat/", "store_lite/"))
+            and p["path"] not in VARIANT_PARTS]
     rid = next((d for d in derived if d["id"] == resident_id), None)
     if rid and rid.get("path"):
         keep.append(next(p for p in parts if p["path"] == rid["path"]))
@@ -394,6 +446,15 @@ m = {
     "layout": dict(q36["layout"]),
     "generated": {"by": "python/convert/qwen4_exp/manifest.py" + (" --template" if a.template else ""), "date": None},
 }
+if VAR_EX:  # the declared variants, and the profiles that read them (their parts swapped in: variants.select)
+    m["experts"]["quantizer"] = str(meta.get("quantizer") or "minmax").lower()
+    m["experts"]["variants"] = VAR_EX
+if VAR_NG:
+    m["extras"]["ngram"]["variants"] = VAR_NG
+for pn in [x for x in a.ngram4_profiles.split(",") if x] if VAR_NG else []:
+    variants.select(m, pn, ngram="aff4")
+for pn in [x for x in a.c3_profiles.split(",") if x] if VAR_EX else []:
+    variants.select(m, pn, experts="c3")
 if LITE:  # the light copies' format and where they are (the engine reads them only in approx:mix)
     m["experts"]["formats"][LITE["format"]] = {
         "kind": "affine", "bits": 4, "group": 64, "code_packing": "two per byte, element 2j in the low nibble of byte j", "scale_dtype": "f16",

@@ -12,6 +12,12 @@ moved-store.json).
   it: experts per expert in E4M3 with fp32 block scales, FP8_SCALE=bf16 for bf16 ones; the n-gram table in E4M3 with one
   bf16 scale): fp8_b128 expert records and FP8 n-gram rows, both as released, plus the 4-bit light copies of fast mode's
   mix rule (python/convert/qwen3_5_moe/lite.py, store_lite/; LITE=0 leaves them out)
+  NGRAM4=1: the converter also writes the 4-bit n-gram rows (ngram4/, aff4_row_ngram)
+  C3_FIXTURE=1: store_c3/, a store whose codes are not the min/max rule's (a test fixture for the engine's and check.py's
+  handling of such stores, not a quantiser: store/'s codes, 3% of them moved by one step at random, clamped to 0..15, the
+  scales and biases unchanged; store_c3/meta.json as the evaluation job writes it, quantizer "C3")
+  TINY_VARIANTS_MAIN=1: ngram4/ and store_c3/ are the folder's own files (_tiny_main.json, read by tests/tiny_manifest.py),
+  so every check reads them; otherwise they are declared as variants
 
 Sizes: Qwen4-35B-A3B's head layout at hidden 256 (the batched kernels' 256-input blocks run): 16 query heads x 256 and
 2 KV heads, partial RoPE 64; Gated DeltaNet 16 key heads x 128, 32 value heads x 128, conv 4; the indexer's 4 heads x 128;
@@ -105,6 +111,29 @@ for rid, RH in (("linear_k2", 0), ("mlp_k2_h512", 64)):
             blob[f"{L}.mlp.2.bias"] = (0.1 * rng.standard_normal(NE)).astype(np.float32)
     save_st(blob, os.path.join(MOD, "routers", f"{rid}.safetensors"),
             {"family": "qwen4_moe", "lag": str(LAG), "targets": str(NL), "hidden": str(RH), "run": "tiny", "variant": rid, "source": "synthetic"})
+if os.environ.get("C3_FIXTURE") == "1":  # store_c3/: codes not from the min/max rule (moved by one step at random)
+    sm = json.load(open(os.path.join(MOD, "store", "meta.json")))
+    assert sm.get("bits") == 4 and sm.get("format") == "aff4", "C3_FIXTURE: a 4-bit affine store"
+    os.makedirs(os.path.join(MOD, "store_c3"))
+    frng = np.random.default_rng(int(os.environ.get("SEED", 0)) + 3)
+    for L in range(NL):
+        recs = np.fromfile(os.path.join(MOD, "store", f"layer_{L:02d}.bin"), dtype=np.uint8).reshape(NE, sm["record_bytes"])
+        for kind, (r, c) in sm["shapes"].items():
+            o = sm["offsets"][kind]
+            b = recs[:, o: o + r * c // 2]
+            q = np.stack([b & 15, b >> 4], axis=-1).astype(np.int16)
+            move = (frng.random(q.shape) < 0.03) * frng.choice(np.array([-1, 1], dtype=np.int16), q.shape)
+            q = np.clip(q + move, 0, 15).astype(np.uint8)
+            recs[:, o: o + r * c // 2] = q[..., 0] | (q[..., 1] << 4)
+        recs.tofile(os.path.join(MOD, "store_c3", f"layer_{L:02d}.bin"))
+    json.dump(dict(sm, layer_file="store_c3/layer_{L:02d}.bin", quantizer="C3",
+                   quantizer_rule="test fixture (tests/qwen4_moe/make_tiny.py C3_FIXTURE=1): store/'s min/max codes, 3% of them moved by one "
+                                  "step at random (clamped to 0..15), the same scales and biases; w = code * scale + bias (the same decode as store/)"),
+              open(os.path.join(MOD, "store_c3", "meta.json"), "w"), indent=1)
+if os.environ.get("TINY_VARIANTS_MAIN") == "1":  # the variants as the folder's own files (tests/tiny_manifest.py)
+    json.dump({k: v for k, v in (("ngram", "aff4" if os.path.exists(os.path.join(MOD, "ngram4", "meta.json")) else None),
+                                 ("experts", "c3" if os.path.exists(os.path.join(MOD, "store_c3", "meta.json")) else None)) if v},
+              open(os.path.join(MOD, "_tiny_main.json"), "w"))
 if FP8 and os.environ.get("LITE", "1") == "1":  # the light copies (mix rule), from the FP8 records
     run([sys.executable, os.path.join(REPO, "python/convert/qwen3_5_moe/lite.py"), "--model", MOD])
 run([sys.executable, os.path.join(REPO, "tests/tiny_manifest.py"), MOD])

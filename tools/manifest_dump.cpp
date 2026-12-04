@@ -9,6 +9,8 @@
 //   manifest_dump DIR --check --profile NAME [--sha]   a profile-only download: the parts the profile lists (its
 //                                        `parts` objects or `files` paths) are present with their sizes (and sha256);
 //                                        parts outside the profile may be absent
+//   manifest_dump DIR --profile NAME     (with any of the above) the profile's selections applied first, as the engine
+//                                        applies them: its experts variant or layer files, its n-gram variant
 //   manifest_dump --config-rules FAMILY  what the family does with each config.json field (src/format/config_check.cpp),
 //                                        one JSON object per line: path, use (read | fixed | free), the fixed value, why
 #include <cmath>
@@ -65,13 +67,21 @@ int main(int argc, char** argv) {
       m.emb_file = "embeddings.safetensors";
     }
   }
+  if (!profile.empty() && (!m.apply_profile_experts(profile, err) || !m.apply_profile_ngram(profile, err))) {
+    fprintf(stderr, "%s\n", err.c_str());
+    return 1;
+  }
   int bad = 0;
   printf("%s: format %s, family %s, %zu parts, %zu record formats, %zu routers, %zu derived\n", m.name.c_str(),
          m.format_version.c_str(), m.family.c_str(), m.parts.size(), m.formats.size(), m.routers.size(), m.derived.size());
   printf("model: hidden %lld, vocab %lld, physical layers %lld, steps %lld, layer types %s\n", (long long)m.hidden,
          (long long)m.vocab, (long long)m.physical_layers, (long long)m.steps, m.layer_types.c_str());
-  printf("experts: %lld per layer, top %lld, router %s x %g, activation %s, layer file %s\n", (long long)m.experts,
-         (long long)m.top_k, m.router_rule.c_str(), m.route_scale, m.activation.c_str(), m.layer_file.c_str());
+  printf("experts: %lld per layer, top %lld, router %s x %g, activation %s, layer file %s, quantizer %s%s\n", (long long)m.experts,
+         (long long)m.top_k, m.router_rule.c_str(), m.route_scale, m.activation.c_str(), m.layer_file.c_str(), m.quantizer.c_str(),
+         m.experts_variant.empty() ? "" : (" (variant " + m.experts_variant + ")").c_str());
+  if (const Json* ng = m.raw["extras"].get("ngram"))
+    printf("ngram: %s, %s, %lld B per row%s\n", (*ng)["files"].str_or("-").c_str(), (*ng)["precision"].str_or("int8_row_ngram").c_str(),
+           (long long)(*ng)["bytes_per_row"].i(), m.ngram_variant.empty() ? "" : (" (variant " + m.ngram_variant + ")").c_str());
   for (auto& f : m.formats) {
     printf("  format %s: %s %d-bit g%d, record %lld B (%lld used)", f.id.c_str(), f.kind.c_str(), f.bits, f.group,
            (long long)f.record_bytes, (long long)f.record_bytes_used);

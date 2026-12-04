@@ -66,5 +66,9 @@ void mv_f32(const float* W, int K, int r0, int r1, const float* x, float* y);
 // out[i] = bf16(e4m3(codes[i]) x scale), the product rounded to bf16 (ties to even) as transformers' FP8Embedding computes
 // it in the release's dtype (rows.to(bf16) * weight_scale; exact in fp32 before the rounding), widened back to fp32
 void fp8_rows_bf16(const uint8_t* codes, int n, float scale, float* out);
+// One 4-bit affine row of n values (n even; the n-gram table's aff4_row_ngram rows): rec = fp16 scale | fp16 bias | n / 2
+// bytes of codes, element 2j in the low nibble of byte j; out[i] = code_i x scale + bias in float32 (the product is exact,
+// so this is the value numpy and torch give for code * scale + bias, fused or not)
+void aff4_row(const uint8_t* rec, int n, float* out);
 
 }  // namespace dm
