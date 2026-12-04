@@ -234,6 +234,7 @@
 			inputPaths = (
 				"$(SRCROOT)/../../python/convert/qwen3_5_moe/moved-store.json",
 				"$(SRCROOT)/../../python/convert/inkling2_loop/moved-store.json",
+				"$(SRCROOT)/../../python/convert/qwen4_moe/moved-store.json",
 			);
 			name = "Bundle the line's manifests";
 			outputFileListPaths = (
@@ -241,10 +242,11 @@
 			outputPaths = (
 				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/manifests/qwen3_5_moe.json",
 				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/manifests/inkling2_loop.json",
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/manifests/qwen4_moe.json",
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "set -e\n# the release line's manifests, from the repo (python/convert/<family>/moved-store.json), into the app at build time (ManifestChoice in DmengChatEngine.swift decides at open whether to use them)\nD=\"${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/manifests\"\nmkdir -p \"$D\"\nfor f in qwen3_5_moe inkling2_loop; do cp \"${SRCROOT}/../../python/convert/$f/moved-store.json\" \"$D/$f.json\"; done\n";
+			shellScript = "set -e\n# the release line's manifests, from the repo (python/convert/<family>/moved-store.json), into the app at build time (ManifestChoice in DmengChatEngine.swift decides at open whether to use them)\nD=\"${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/manifests\"\nmkdir -p \"$D\"\nfor f in qwen3_5_moe inkling2_loop qwen4_moe; do cp \"${SRCROOT}/../../python/convert/$f/moved-store.json\" \"$D/$f.json\"; done\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 

@@ -298,7 +298,7 @@ enum UITest {
         var ink = Conversation(system: AppSettings.systemPrompt, thinking: false)
         ink.id = inklingID
         ink.title = "Packing list for a trip"
-        ink.model = .inkling
+        ink.model = ModelKind.selected.others[0]  // a model other than the selected one: the chat opens read-only
         let iu = ChatMessage(role: .user, content: "What should I pack for three days of hiking?")
         let ia = ChatMessage(role: .assistant, content: "- Layers: a base layer, a fleece and a rain shell\n- Two pairs of socks per day\n- A map, a headlamp and a first-aid kit")
         ink.messages += [iu, ia]

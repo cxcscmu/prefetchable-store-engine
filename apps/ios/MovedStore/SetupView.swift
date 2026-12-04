@@ -13,7 +13,7 @@ final class SetupGate: ObservableObject {
     @Published var needsRestart = false
 
     private init() {
-        ModelKind.resolveAtLaunch()  // a selected model whose files are gone gives way to the other one when it is complete
+        ModelKind.resolveAtLaunch()  // a selected model whose files are gone gives way to another one whose files are complete
         showSetup = Self.needsSetup()
         #if UITEST
         if UITest.active { showSetup = false }
@@ -29,7 +29,7 @@ final class SetupGate: ObservableObject {
     private var pendingOpen = false
 
     func downloadFinished() {
-        if DownloadConfig.kind != ModelKind.selected {  // the other model, from Model files
+        if DownloadConfig.kind != ModelKind.selected {  // another model, from Model files
             log("SETUP \(DownloadConfig.kind.displayName) downloaded: it can be chosen in Settings › Model")
             return
         }
@@ -135,7 +135,7 @@ struct SetupView: View {
                     .accessibilityHidden(true)
                 Text("An AI assistant that lives on your iPhone").font(.title2.bold())
                 if !lowMemory { VStack(alignment: .leading, spacing: 8) {
-                    Text("Download the model once, \(gbs(d.totalBytes)) over Wi-Fi.")
+                    Text(d.totalBytes > 0 ? "Download the model once, \(gbs(d.totalBytes)) over Wi-Fi." : "Download the model once over Wi-Fi.")
                     Text("Keep your iPhone plugged in. You can leave the app while it downloads.")
                     Text("After that, it works without a connection.")
                 }
@@ -249,7 +249,7 @@ struct SetupView: View {
         .listRowInsets(EdgeInsets())
     }
 
-    /// First run: which model to download (the other one can be added later in Settings › Model files).
+    /// First run: which model to download (the others can be added later in Settings › Model files).
     @State private var firstChoice = ModelKind.selected
     var firstRunPicker: some View {
         Section {
@@ -263,7 +263,7 @@ struct SetupView: View {
             }
             .pickerStyle(.segmented)
         } footer: {
-            Text("You can add the other model later in Settings › Model files.")
+            Text("You can add the other models later in Settings › Model files.")
         }
     }
 
@@ -276,7 +276,7 @@ struct SetupView: View {
             }
             .pickerStyle(.segmented)
             .disabled(d.active || d.verifying)
-            LabeledContent(shown.isComplete ? "Downloaded" : "Not downloaded", value: gbs(d.totalBytes))
+            LabeledContent(shown.isComplete ? "Downloaded" : "Not downloaded", value: d.totalBytes > 0 ? gbs(d.totalBytes) : "Size not known yet")
         } footer: {
             if shown != ModelKind.selected && shown.isComplete {
                 Text("To use it, choose it under Settings › Model.")
@@ -324,7 +324,7 @@ struct SetupView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text(ModelKind.selected.other.isComplete || shown != ModelKind.selected
+            Text(ModelKind.selected.completeOther != nil || shown != ModelKind.selected
                  ? "This frees about \(gbs(d.totalBytes)). Your chats are kept."
                  : "This frees about \(gbs(d.totalBytes)). Your chats are kept. To use the app again, you'll need to download the model again.")
         }

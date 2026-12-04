@@ -294,9 +294,9 @@ normal reply, one with tool rounds, one with the app in the background about 10 
 | `tools/testflight.sh` | archive, sign and upload to App Store Connect for TestFlight |
 | `MovedStore/Assets.xcassets` | the app icon, 1024 × 1024 |
 | `MovedStore/DmengChatEngine.swift` | the engine behind the chat: profile, mode and options per model, prefill and decode, type-ahead, saved states |
-| `MovedStore/TextCodec.swift`, `ChatTemplate.swift`, `InklingChatTemplate.swift` | tokenizer, Qwen's chat template, Inkling 2 Mini's front end |
+| `MovedStore/TextCodec.swift`, `ChatTemplate.swift`, `InklingChatTemplate.swift`, `Qwen4ChatTemplate.swift` | tokenizer, Qwen's chat template, Inkling 2 Mini's and Qwen4-35B-A3B's front ends |
 | `MovedStore/ModelDownloader.swift`, `DownloadConfig.swift`, `SetupView.swift` | the download from the Hub by profile, checks, the first-run and Model files screens |
-| `MovedStore/ModelKind.swift` | the two models: folders, repos, defaults per profile |
+| `MovedStore/ModelKind.swift` | the models (Qwen3.6-35B-A3B, Inkling 2 Mini, Qwen4-35B-A3B): folders, repos, defaults per profile |
 | `MovedStore/ChatModel.swift`, `ChatView.swift`, `SettingsView.swift`, ... | the chat app |
 | `DmengKit/` | the Swift wrapper over the engine's C API (`bindings/c/dmeng_c.h`) |
 

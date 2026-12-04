@@ -110,7 +110,7 @@ struct SettingsView: View {
         Binding(get: { modeShown ?? "" }, set: { DmengLaunch.modeChoice = $0; modeShown = $0 })
     }
     /// Settings › Model: the models whose files are present (ModelKind); a choice closes the open model and opens the
-    /// other one (a new chat starts with it).
+    /// chosen one (a new chat starts with it).
     @State private var modelShown = ModelKind.selected
     @State private var switching = false
     var modelChoice: Binding<ModelKind> {
@@ -164,9 +164,8 @@ struct SettingsView: View {
                     }
                     Button("Cancel", role: .cancel) {}
                 } message: {
-                    Text(ModelKind.selected.other.isComplete
-                         ? "This frees \(gbs(presentBytes)). Your chats are kept. The app switches to \(ModelKind.selected.other.displayName)."
-                         : "This frees \(gbs(presentBytes)). Your chats are kept. To use the app again, you'll need to download the model again.")
+                    Text(ModelKind.selected.completeOther.map { "This frees \(gbs(presentBytes)). Your chats are kept. The app switches to \($0.displayName)." }
+                         ?? "This frees \(gbs(presentBytes)). Your chats are kept. To use the app again, you'll need to download the model again.")
                 }
         } header: {
             Text("Model")
@@ -178,10 +177,9 @@ struct SettingsView: View {
         }
     }
 
-    /// The selected model's files were deleted: the other model when its files are here, else the set-up screen.
+    /// The selected model's files were deleted: another model whose files are here, else the set-up screen.
     func afterDeletingSelected() {
-        let other = ModelKind.selected.other
-        if other.isComplete {
+        if let other = ModelKind.selected.completeOther {
             Task { await m.switchModel(to: other); modelShown = ModelKind.selected; modeShown = DmengLaunch.shownMode; modeDefault = DmengLaunch.declaredMode }
         } else {
             SetupGate.shared.modelDeleted()
@@ -212,9 +210,12 @@ struct SettingsView: View {
         } header: {
             Text("Chat")
         } footer: {
-            Text(ModelKind.selected == .inkling
-                 ? "The brain button turns thinking on or off for each chat. With it off, Inkling 2 Mini answers without reasoning first."
-                 : "The brain button turns thinking on or off for each chat.")
+            switch ModelKind.selected {
+            case .inkling:
+                Text("The brain button turns thinking on or off for each chat. With it off, Inkling 2 Mini answers without reasoning first.")
+            case .qwen36, .qwen4:
+                Text("The brain button turns thinking on or off for each chat.")
+            }
         }
     }
 

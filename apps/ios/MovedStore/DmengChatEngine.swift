@@ -20,9 +20,13 @@ enum DmengLaunch {
     static var kind: ModelKind { ModelKind.selected }
     static var modelDir: URL { kind.folder }
     /// What is missing in a model folder for this device's profile (empty: complete): manifest, the 40 store layers, the
-    /// profile's in-memory weights, the embedding table, tokenizer and template. Inkling: inklingCompleteness.
+    /// profile's in-memory weights, the embedding table, tokenizer and template. Inkling and Qwen4: partsCompleteness.
     static func completeness(_ d: URL, kind: ModelKind = .qwen36) -> [String] {
-        if kind == .inkling { return inklingCompleteness(d) }
+        switch kind {
+        case .qwen36: break
+        case .inkling: return partsCompleteness(d, fallback: inklingFiles)
+        case .qwen4: return partsCompleteness(d, fallback: bundledParts(.qwen4))
+        }
         let fm = FileManager.default
         func sz(_ p: String) -> Int64 { ((try? fm.attributesOfItem(atPath: d.appendingPathComponent(p).path))?[.size] as? NSNumber)?.int64Value ?? -1 }
         var miss: [String] = []
@@ -39,23 +43,20 @@ enum DmengLaunch {
         if !found { miss.append("derived/\(pre) (\(bytes) B)") }
         return miss
     }
-    /// Inkling: every part of the profile's list (the downloaded manifest's) at its size (a derived file also counts in
-    /// .dmeng/), documentation files and moved-store.json's size aside; without a manifest, the files the engine needs
-    /// by name.
-    static func inklingCompleteness(_ d: URL) -> [String] {
+    /// Inkling and Qwen4: every part of the profile's list (the downloaded manifest's) at its size (a derived file also
+    /// counts in .dmeng/), documentation files and moved-store.json's size aside; without a manifest, `fallback` (size 0:
+    /// present is enough). Qwen4's list holds the n-gram row parts (ngram/part_NN.bin) beside the store layers.
+    static func partsCompleteness(_ d: URL, fallback: [(String, Int64)]) -> [String] {
         func sz(_ p: String) -> Int64 { ModelDownloader.resolvedSize(d.appendingPathComponent(p).path) ?? -1 }
         var want: [(String, Int64)] = []
         for f in [".download/manifest.json", "moved-store.json"] {
             if let data = try? Data(contentsOf: d.appendingPathComponent(f)),
-               let m = try? MovedStoreManifest.manifest(from: data, profile: profile) {
+               let m = try? MovedStoreManifest.manifest(from: data, profile: profile), !m.files.isEmpty {
                 want = m.files.map { ($0.local, $0.size) }
                 break
             }
         }
-        if want.isEmpty {
-            want = ["moved-store.json", "config.json", "tokenizer.json", "tokenizer_config.json", "generation_config.json",
-                    "embeddings.safetensors"].map { ($0, 0) } + (0..<24).map { (String(format: "store/layer_%02d.bin", $0), 0) }
-        }
+        if want.isEmpty { want = fallback }
         let docs: Set<String> = ["LICENSE", "NOTICE.md", "README.md", "sha256.txt"]
         var miss: [String] = []
         for (p, n) in want where !docs.contains(p) {
@@ -64,6 +65,20 @@ enum DmengLaunch {
             if got <= 0 || (n > 0 && p != "moved-store.json" && got != n) { miss.append(p) }
         }
         return miss
+    }
+    /// Inkling without a manifest: the files the engine needs by name.
+    static let inklingFiles: [(String, Int64)] = ["moved-store.json", "config.json", "tokenizer.json", "tokenizer_config.json",
+        "generation_config.json", "embeddings.safetensors"].map { ($0, 0) } + (0..<24).map { (String(format: "store/layer_%02d.bin", $0), 0) }
+    /// The parts the bundled manifest's profile lists for this device (ManifestChoice.bundledURL), their bytes where it
+    /// states them (0: not stated, present is enough), moved-store.json first; empty without a bundled manifest.
+    static func bundledParts(_ k: ModelKind) -> [(String, Int64)] {
+        guard let u = ManifestChoice.bundledURL(k), let d = try? Data(contentsOf: u),
+              let j = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any],
+              let p = ((j["profiles"] as? [String: Any])?[profile] ?? (j["profiles"] as? [String: Any])?["phone-small"]) as? [String: Any],
+              let parts = p["parts"] as? [[String: Any]] else { return [] }
+        return [("moved-store.json", 0)] + parts.compactMap { x in
+            (x["path"] as? String).map { ($0, (x["bytes"] as? NSNumber)?.int64Value ?? 0) }
+        }
     }
     /// The expert cache: 0 on iOS, the profile's slab rule decides (phone-small: profiles.phone-small.cache_slab, the
     /// footprint target less the model's measured non-cache footprint; phone: what iOS makes available); on the Mac 3.3 GB.
@@ -161,7 +176,13 @@ enum DmengLaunch {
 /// No setting is copied into Swift: the engine reads the whole manifest as it would from the Hub.
 enum ManifestChoice {
     struct Pick { var dir: String; var bundled: Bool; var label: String }
-    static func family(_ k: ModelKind) -> String { k == .qwen36 ? "qwen3_5_moe" : "inkling2_loop" }
+    static func family(_ k: ModelKind) -> String {
+        switch k {
+        case .qwen36: return "qwen3_5_moe"
+        case .inkling: return "inkling2_loop"
+        case .qwen4: return "qwen4_moe"
+        }
+    }
     static func bundledURL(_ k: ModelKind) -> URL? {
         Bundle.main.url(forResource: family(k), withExtension: "json", subdirectory: "manifests")
     }
@@ -448,8 +469,11 @@ final class DmengChatEngine: ChatEngine, @unchecked Sendable {
         #endif
         o.ctx = 0  // the profile's positions (Inkling's phone-small: 4096), else the engine's 16384
         // Inkling: the profile named explicitly (its phone-small set's NVFP4 layers 20-23 come from the profile's experts
-        // override); the 35B: the C API's own choice from the memory available at open
-        if kind == .inkling { o.profile = DmengLaunch.profile }
+        // override); the 35B and Qwen4: the C API's own choice from the memory available at open
+        switch kind {
+        case .inkling: o.profile = DmengLaunch.profile
+        case .qwen36, .qwen4: break
+        }
         o.fileMinBytes = 0
         o.fileCoreBytes = 0
         o.fileEvictHint = 0

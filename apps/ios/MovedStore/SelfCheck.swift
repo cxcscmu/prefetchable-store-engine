@@ -88,8 +88,21 @@ enum SelfCheck {
         let v = s.split { $0 == "," || $0.isWhitespace }.compactMap { Int($0) }
         return v.isEmpty ? nil : v
     }
-    static var pittIds: [Int] { ModelKind.selected == .inkling ? (idsFile("p2/ink_pitt_ids.txt") ?? inkPittBuiltIn) : builtInIds }
-    static var codeRowIds: [Int]? { ModelKind.selected == .inkling ? idsFile("p2/ink_code_ids.txt") : codeIds }
+    /// Qwen4: the Pittsburgh prompt built in (the same ids by its tokenizer); the coding row's ids (Qwen3.6's chat format)
+    /// are not its prompt: Documents/p2/q4_code_ids.txt, else the row is left out.
+    static var pittIds: [Int] {
+        switch ModelKind.selected {
+        case .qwen36, .qwen4: return builtInIds
+        case .inkling: return idsFile("p2/ink_pitt_ids.txt") ?? inkPittBuiltIn
+        }
+    }
+    static var codeRowIds: [Int]? {
+        switch ModelKind.selected {
+        case .qwen36: return codeIds
+        case .inkling: return idsFile("p2/ink_code_ids.txt")
+        case .qwen4: return idsFile("p2/q4_code_ids.txt")
+        }
+    }
     static func thermal() -> String { thermalName(ProcessInfo.processInfo.thermalState) }
     static func mem(_ label: String) -> Any {
         let m = MemProbe.read(label)

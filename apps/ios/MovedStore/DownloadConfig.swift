@@ -30,8 +30,8 @@ enum DownloadConfig {
     static var baseURL: URL { manifestURL.deletingLastPathComponent() }
     static var repoPageURL: URL { URL(string: "https://huggingface.co/\(repo)")! }
 
-    /// Shown before the manifest has been fetched: the profile's bytes.
-    static var approxRequiredBytes: Int64 { kind.approxBytes(profile: profile) }
+    /// Shown before the manifest has been fetched: the profile's bytes (nil: not known before the manifest).
+    static var approxRequiredBytes: Int64? { kind.approxBytes(profile: profile) }
     /// Free space the volume must keep after the download: remaining bytes + this, or the start is refused.
     static let headroomBytes: Int64 = 1_000_000_000
     /// Files transferred at once (URLSessionConfiguration.httpMaximumConnectionsPerHost; the hub's CDN is one host).

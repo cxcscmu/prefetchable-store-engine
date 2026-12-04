@@ -150,7 +150,8 @@ final class ModelDownloader: ObservableObject {
     // MARK: derived figures
 
     var selected: [FileProgress] { files }
-    var totalBytes: Int64 { files.isEmpty ? DownloadConfig.approxRequiredBytes : files.reduce(0) { $0 + $1.file.size } }
+    /// 0 before the manifest when the model states no size yet (ModelKind.approxBytes).
+    var totalBytes: Int64 { files.isEmpty ? DownloadConfig.approxRequiredBytes ?? 0 : files.reduce(0) { $0 + $1.file.size } }
     var doneBytes: Int64 {
         files.reduce(0) { a, f in a + (f.state == .done ? f.file.size : (f.state == .verifying ? 0 : f.bytes)) }
     }
