@@ -406,8 +406,8 @@ def write_ngram(K, t):
     g0 = K * NG_SHARD_ROWS
     sel = NG_REF[(NG_REF >= g0) & (NG_REF < g0 + NG_SHARD_ROWS)]
     if len(sel):  # (FP8: the rows' bytes, uint8)
-        ref = t[torch.from_numpy(sel - g0)].clone()
-        save_file({"idx": torch.from_numpy(sel), "rows": ref.view(torch.uint8) if NG_FP8 else ref}, os.path.join(REF_DIR, f"ng_{K:03d}.safetensors"))
+        ref = (t.view(torch.uint8) if NG_FP8 else t)[torch.from_numpy(sel - g0)].clone()  # (torch cannot index F8_E4M3)
+        save_file({"idx": torch.from_numpy(sel), "rows": ref}, os.path.join(REF_DIR, f"ng_{K:03d}.safetensors"))
     touched = set()
     CH = 500000
     for r0 in range(0, NG_SHARD_ROWS, CH):
