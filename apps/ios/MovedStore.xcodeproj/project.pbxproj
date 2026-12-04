@@ -18,6 +18,7 @@
 		B10000000000000000000009 /* DownloadConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000000000000000000009 /* DownloadConfig.swift */; };
 		B1000000000000000000000A /* Extras.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2000000000000000000000A /* Extras.swift */; };
 		B1000000000000000000000B /* InklingChatTemplate.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2000000000000000000000B /* InklingChatTemplate.swift */; };
+		B10000000000000000000016 /* Qwen4ChatTemplate.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000000000000000000016 /* Qwen4ChatTemplate.swift */; };
 		B1000000000000000000000C /* MarkdownView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2000000000000000000000C /* MarkdownView.swift */; };
 		B1000000000000000000000D /* ModelDownloader.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2000000000000000000000D /* ModelDownloader.swift */; };
 		B1000000000000000000000E /* ModelKind.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2000000000000000000000E /* ModelKind.swift */; };
@@ -49,6 +50,7 @@
 		B20000000000000000000009 /* DownloadConfig.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DownloadConfig.swift; sourceTree = "<group>"; };
 		B2000000000000000000000A /* Extras.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Extras.swift; sourceTree = "<group>"; };
 		B2000000000000000000000B /* InklingChatTemplate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InklingChatTemplate.swift; sourceTree = "<group>"; };
+		B20000000000000000000016 /* Qwen4ChatTemplate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Qwen4ChatTemplate.swift; sourceTree = "<group>"; };
 		B2000000000000000000000C /* MarkdownView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownView.swift; sourceTree = "<group>"; };
 		B2000000000000000000000D /* ModelDownloader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelDownloader.swift; sourceTree = "<group>"; };
 		B2000000000000000000000E /* ModelKind.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelKind.swift; sourceTree = "<group>"; };
@@ -110,6 +112,7 @@
 				B2000000000000000000000C /* MarkdownView.swift */,
 				B2000000000000000000000D /* ModelDownloader.swift */,
 				B2000000000000000000000E /* ModelKind.swift */,
+				B20000000000000000000016 /* Qwen4ChatTemplate.swift */,
 				B2000000000000000000000F /* SamplingParams.swift */,
 				B20000000000000000000010 /* SettingsView.swift */,
 				B20000000000000000000011 /* SetupView.swift */,
@@ -264,6 +267,7 @@
 				B1000000000000000000000C /* MarkdownView.swift in Sources */,
 				B1000000000000000000000D /* ModelDownloader.swift in Sources */,
 				B1000000000000000000000E /* ModelKind.swift in Sources */,
+				B10000000000000000000016 /* Qwen4ChatTemplate.swift in Sources */,
 				B1000000000000000000000F /* SamplingParams.swift in Sources */,
 				B10000000000000000000010 /* SettingsView.swift in Sources */,
 				B10000000000000000000011 /* SetupView.swift in Sources */,

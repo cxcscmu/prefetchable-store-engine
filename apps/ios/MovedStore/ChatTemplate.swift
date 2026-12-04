@@ -77,11 +77,12 @@ public struct ThinkTokens: Sendable {
     }
 
     /// A model whose reasoning segment has other ids (Inkling 2 Mini: opened by `<|content_thinking|>`, closed by
-    /// `<|end_message|>`, a forced close continues with the answer's header).
-    public init(open: Int, close: Int, forcedClose: [Int]) {
+    /// `<|end_message|>`, a forced close continues with the answer's header), or another forced close (Qwen4: `</think>`
+    /// alone).
+    public init(open: Int, close: Int, forcedClose: [Int], imStart: Int? = nil) {
         self.open = open
         self.close = close
-        imStart = nil
+        self.imStart = imStart
         closeAfterText = forcedClose
         closeAfterNewline = forcedClose
     }

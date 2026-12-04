@@ -235,6 +235,11 @@ drafting's memory (`dm_stats_json` `policy.slab_rule.draft_reserve_gb`; Inkling 
 Run `bash apps/ios/tests/search_check.sh` from the repository root to check page extraction, device budgets and dates,
 and a fixture-backed search through the numbered cache read.
 
+Run `bash apps/ios/tests/qwen4_chat_check.sh FOLDER` (FOLDER: Qwen4-35B-A3B's small files with `tokenizer-compat/`) to
+check the app's Qwen4 text front end: the tokenizer's ids and the hand-written chat template's (`Qwen4ChatTemplate.swift`)
+against the server's (`python/serve/qwen4_moe/chat_format.py`), recorded in `apps/ios/tests/qwen4_chat_fixture.json` by
+`qwen4_chat_fixture.py FOLDER`, for the server's checked conversations at every effort and the app's own messages.
+
 For the self-check on the device, add `'SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) SELFCHECK'` to the
 `xcodebuild` command (normal builds contain none of this), install, then run
 `xcrun devicectl device process launch --console --device <id> <bundle id> -- -selfcheck`. It hashes the selected

@@ -8,8 +8,8 @@ import UIKit
 /// The engine (DmengKit, the engine's C API) behind the app's ChatEngine protocol.
 ///
 /// The engine takes token ids and returns logits; the app keeps the text side: the model folder's tokenizer and chat
-/// template (TextCodec: swift-transformers for Qwen3.6, InklingChat for Inkling 2 Mini), the history rendering
-/// (templateMessages), sampling (GenSettings mapped onto the engine's C sampler, so the Mac and the phone draw
+/// template (TextCodec: swift-transformers for Qwen3.6, InklingChat for Inkling 2 Mini, Qwen4Chat for Qwen4-35B-A3B), the
+/// history rendering (templateMessages), sampling (GenSettings mapped onto the engine's C sampler, so the Mac and the phone draw
 /// identically), the think-block tracker and budget, and the tool loop (ChatModel). The engine's prefix cache brings every
 /// prompt in with the least recomputation (live state, checkpoint, disk copy of the system prompt or of a chat), lossless.
 ///
@@ -392,7 +392,7 @@ final class DmengChatEngine: ChatEngine, @unchecked Sendable {
         AppClock.start()
         progress("tokenizer + chat template from \(DmengLaunch.modelDir.lastPathComponent)/ (\(kind.displayName))")
         let c = try await TextCodec.load(dir: dir)
-        log("DMENG model \(kind.rawValue) (\(kind.displayName)): family \(c.family.isEmpty ? "unknown" : c.family), front end \(c.isInkling ? "InklingChat (stop ids \(c.stopIds.sorted()))" : "the chat template (Jinja)")")
+        log("DMENG model \(kind.rawValue) (\(kind.displayName)): family \(c.family.isEmpty ? "unknown" : c.family), front end \(c.isInkling ? "InklingChat (stop ids \(c.stopIds.sorted()))" : c.isQwen4 ? "Qwen4Chat (stop ids \(c.stopIds.sorted()))" : "the chat template (Jinja)")")
         var o = DmengOptions()
         o.cacheBytes = Int64(DmengLaunch.cacheGB * 1e9)
         // both models take their profile's routers (naming one here would turn the profile's names rule, cross-token router
@@ -910,7 +910,7 @@ final class DmengChatEngine: ChatEngine, @unchecked Sendable {
         var prev = 0, done = 0
         var held = ""
         var first = true, openShown = false
-        let ink = c.isInkling
+        let mapped = c.mapsTurn
         let lead = c.inklingLead(thinking: thinking)
         var stopId: Int? = nil
         var shownScalars: [Unicode.Scalar] = []
@@ -932,12 +932,13 @@ final class DmengChatEngine: ChatEngine, @unchecked Sendable {
                 // the token is shown as soon as it is drawn; its step (the logits for the next one) runs after
                 // incremental detokenisation: only the tokens since the last emitted piece
                 var piece = ""
-                if ink {
-                    // Inkling: the turn so far, decoded with its special tokens and parsed (InklingChat.parseTurn), in the
-                    // app's conventions (TextCodec.inklingAppText); the part past what is shown is the piece
+                if mapped {
+                    // Inkling and Qwen4: the turn so far, decoded with its special tokens and parsed (InklingChat.parseTurn,
+                    // Qwen4Chat.parseTurn), in the app's conventions (TextCodec.appText); the part past what is shown is
+                    // the piece
                     let raw = lead + c.decode(new)
                     if !raw.hasSuffix("\u{FFFD}") {
-                        let ds = Array(TextCodec.inklingAppText(raw).unicodeScalars)
+                        let ds = Array(c.appText(raw, thinking: thinking).unicodeScalars)
                         if ds.count > shownScalars.count && Array(ds[..<shownScalars.count]) == shownScalars {
                             piece = String(String.UnicodeScalarView(ds[shownScalars.count...]))
                             shownScalars = ds
@@ -1019,7 +1020,7 @@ final class DmengChatEngine: ChatEngine, @unchecked Sendable {
                                   bigMemory: spareMemoryOffered)
         lock.withLock { _last = d; _replyRows = rows }
         log("DMENG REPLY ids " + new.map(String.init).joined(separator: ","))
-        if ink { log("DMENG REPLY raw " + (lead + c.decode(new)).debugDescription + " (stop: \(reason.rawValue)\(stopId.map { ", token \($0)" } ?? ""))") }
+        if mapped { log("DMENG REPLY raw " + (lead + c.decode(new)).debugDescription + " (stop: \(reason.rawValue)\(stopId.map { ", token \($0)" } ?? ""))") }
         log(String(format: "DMENG REPLY done: %d tokens (%@), %.2f tok/s, %.1f MB read/token, hit %.3f, refaults %.0f, budget %.2f GB", new.count,
                    reason.rawValue, sp.rate, mbTok, d.releasedTop8InMemory, split["file_refaults"] ?? 0,
                    Double(cEnd.budget_bytes) / 1e9))
