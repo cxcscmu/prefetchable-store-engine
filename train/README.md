@@ -15,6 +15,7 @@ covers the training step.
 |---|---|
 | `router_qwen3_5_moe.py` | Qwen3.6-35B-A3B routers: `mlp_k1_h512` .. `mlp_k4_h512`, `linear_k1` .. `linear_k4` |
 | `router_inkling2_loop.py` | Inkling 2 Mini routers: `mlp_k1_h512` .. `mlp_k16_h512`, `linear_k2`, and the cross-token routers `xtok_s47_h512`, `xtok_s41_h512` |
+| `router_qwen4_moe.py` | Qwen4-35B-A3B routers: `mlp_k1_h512` .. `mlp_k4_h512`, `mlp_k2_h1024`, `mlp_k4_h1024`, `linear_k1` .. `linear_k4` (experimental, off by default: `fullple_*`, `xtok_s*`) |
 | `router_qwen4_exp.py` | Qwen3.8-Flash-Next routers (`mlp_k4`, published as `routers_k4.npz`); with `QUANT=1` the loss of the model as the store ships it (`results/flash_next/quantization_loss.json`) |
 | `q4c_qwen3_5_moe.py` | Qwen3.6-35B-A3B's calibrated 4-bit in-memory weights (source of `derived/resident_q4...bin`) |
 | `q4c_inkling2_loop.py` | Inkling 2 Mini's calibrated 4-bit in-memory weights (source of `derived/resident_q4...bin`) |
@@ -56,6 +57,8 @@ tokenized windows (1024 tokens) in `RUN_DIR/data/<part>.pt`:
   NousResearch/hermes-function-calling-v1, nebius/SWE-rebench-openhands-trajectories and SWE-bench/SWE-smith-trajectories
   in the model's chat template with native tool calls (held out by a hash of the task id). The streamed sources are read
   in their stream order, so the same configuration gives the same windows as long as the datasets are unchanged.
+- `router_qwen4_moe.py`: the same five parts and 120M tokens, tokenized as a transformers-based server does (the release's
+  `tokenizer-compat/`), chats and agent transcripts rendered with a mix of reasoning efforts (`EFFORT_MIX`).
 - `router_qwen4_exp.py`: wikitext-103, FineWeb-Edu and UltraChat, a third each (`DATA=mixchat`), built at the start of
   every run.
 - The 4-bit exporters and the draft heads read the data cache of the router run of their model (`--data-dir
@@ -135,6 +138,23 @@ current revision). GPU memory and times below are those of the published runs.
 - The 4-bit export ran on two 48 GB GPUs (under 2 hours); the draft head on three 48 GB GPUs (6,400 training windows,
   800 steps, under 2 hours).
 
+### Qwen4-35B-A3B
+
+`python train/router_qwen4_moe.py --run-dir runs/q4m_r_main` trains the ten routers of the recipe in one pass (lags 1-4
+at hidden 512 and linear, lags 2 and 4 at hidden 1024; 120M tokens, 8 x 1024 tokens per step, LR 1e-3 with 200 warmup
+steps and a cosine to 0.1), writes float16 snapshots with held-out metrics at 15M, 30M and 60M tokens, then exports and
+evaluates. The router input is the MoE block's input, the first output of each layer's `mlp_hyper_connection` (the
+tensor the released router reads and the engine family passes to `moe_step`). The model goes over the visible GPUs with
+at most `MAX_GPU_GB` each; the 41 GB n-gram table stays in host memory. `export_routers.py fp16` and `container
+qwen4_moe` make the router containers. A CPU check on a tiny model:
+
+```bash
+python tests/qwen4_moe/make_tiny.py RELEASE_FILES /tmp/q4tiny     # config + tokenizer files of the release
+DATA_SYNTH=1 SEQ=64 BATCH=4 TRAIN_TOKENS=12800 N_HELD=8 RECALL_WINDOWS=4 GRID_WINDOWS=4 EVAL_BATCH=4 EVAL_EVERY=20 \
+  CKPT_EVERY=20 KNOWN_CHECK=0 HIDDEN=32 EXTRA="full:2:64" GRID_VARS=none \
+  python train/router_qwen4_moe.py --model-dir /tmp/q4tiny --run-dir /tmp/q4tiny_run
+```
+
 ### Qwen3.8-Flash-Next
 
 | file | command |
@@ -161,6 +181,7 @@ current revision). GPU memory and times below are those of the published runs.
 | `RUN_DIR/export/q36_router_<variant>.npz` | `export_routers.py fp16`, then `export_routers.py container qwen3_5_moe MODEL_DIR FILE_fp16.npz` | `routers/<id>.safetensors` | `ms_derive router MODEL_DIR <id>` (or on first use); `python/derive/qwen3_5_moe.py router` is the Python reference |
 | `RUN_DIR/export/ink_router_<variant>.npz` (in-token) | the same with `inkling2_loop` | `routers/<id>.safetensors` | `ms_derive router MODEL_DIR <id>`; reference `python/derive/inkling2_loop_routers.py` |
 | `RUN_DIR/export/ink_router_xtok_s<S>.npz` | `export_routers.py fp16`, then `export_routers.py xtok FILE_fp16.npz MODEL_DIR/routers/xtok_s<S>_h512.safetensors` | `routers/xtok_s<S>_h512.safetensors` | `python/derive/inkling2_loop_xtok.py --from ... --targets 0-5 --bits 8` |
+| `RUN_DIR/export/q4m_router_<variant>_fp16.npz` | `export_routers.py container qwen4_moe MODEL_DIR FILE` | `routers/<id>.safetensors` | `ms_derive router MODEL_DIR <id>` |
 | `<ckpt dir>/flash_router3_mlp_k4.pt` | `export_routers.py flash-npz` | `routers_k4.npz` | `ms_derive router MODEL_DIR mlp_k4` |
 | `q36_resident_q4c_g64.safetensors`, `ink_resident_q4c_g64.safetensors` | none | none | `ms_derive resident MODEL_DIR --bits 4 --from-calibrated FILE --out derived/resident_q4...bin` |
 | `heads_lr_h2048.safetensors` | none | `draft/heads_lr_h2048.safetensors` | `dmeng --draft-light FILE` (converted to 8 bits on load) |
