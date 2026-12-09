@@ -24,12 +24,12 @@ enum ModelKind: String, CaseIterable, Identifiable, Codable {
         case .qwen4: return "Qwen4 35B"
         }
     }
-    /// The Model files footer: who made it, the license (Qwen4: left out until the release's own LICENSE is checked).
+    /// The Model files footer: who made it, the license.
     var credit: String {
         switch self {
         case .qwen36: return "Qwen3.6-35B-A3B by the Qwen team, Apache 2.0."
         case .inkling: return "Inkling 2 Mini by Thinking Machines, Apache 2.0."
-        case .qwen4: return "Qwen4-35B-A3B by the Qwen team."
+        case .qwen4: return "Qwen4-35B-A3B by the Qwen team, Apache 2.0."
         }
     }
     /// Documents/<folder>: the Hub layout (moved-store.json, store/, ngram/ (Qwen4), derived/, the small files).
