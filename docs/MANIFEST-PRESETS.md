@@ -81,7 +81,7 @@ prior). Its n-gram rows are read as Qwen3.8-Flash-Next's (`extras.ngram`). Its `
 mixed in-memory file `resident_q4m` when the folder holds it (`profiles.mac.modes.fast.resident`; `resident.mixed_rule`:
 the hyper-connection mixers, attention out and the output head at 8 bits, the rest at 4; on the base M4 with drafting on,
 fast 34.6 / 35.8 against 28.5 / 32.6 tokens/s on prose / code with the 8-bit file, loss change against exact
-+0.008 / +0.006 nats); `exact` keeps `resident_q8`.
++0.007 / -0.001 nats with calibrated 4-bit codes); `exact` keeps `resident_q8`.
 
 The same for all three (each declared in its manifest's `prefill` or `defaults`): router names for spans of one
 sub-chunk (`short_names: router`), the GPU's share from sub-chunks of 64 (`gpu_min`), the prompt's scratch bound of

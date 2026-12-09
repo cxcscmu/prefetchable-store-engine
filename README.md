@@ -265,7 +265,7 @@ and its change in loss, on `exact`'s own continuation of a prose prompt and of a
 | model, machine | prose | code or agent text | loss change, prose / code or agent text (nats) |
 |---|---|---|---|
 | Qwen3.6-35B-A3B, Mac (6.6 GB cache, 1,100 positions) | 0.987 | 0.976 | +0.005 / +0.006 |
-| Qwen4-35B-A3B, Mac (6.6 GB cache, 1,100 positions; `fast` with its 4-bit and 8-bit in-memory copy) | 0.945 | 0.975 | +0.008 / +0.006 |
+| Qwen4-35B-A3B, Mac (6.6 GB cache, 1,100 positions; `fast` with its 4-bit and 8-bit in-memory copy) | 0.949 | 0.974 | +0.007 / -0.001 |
 | Inkling 2 Mini, Mac (7.8 GB cache, 1,100 positions) | 0.985 | 0.975 | +0.005 / +0.007 |
 | Qwen3.8-Flash-Next, Mac (3.0 GB cache, 600 positions) | 0.964 | 0.992 | +0.016 / +0.008 |
 
