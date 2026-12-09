@@ -414,7 +414,32 @@ static const char* PUBLISHED_DEFAULTS = R"JSON({
    ]
   },
   "drafting": {
-   "cost_prior": null
+   "cost_prior": {
+    "measured": "base M4 MacBook Pro 16 GB, exact mode, 6.6 GB expert cache, 200-token greedy runs on a prose, a code and a chat prompt: compute of a verify pass of n positions over a plain step's (dmeng --verify-bench, warm cache: 1.04/1.33/1.72/2.11/2.76 at n = 1..5; 6..8 extrapolated), and a pass's wait for reads over a plain step's (dmeng --draft head --draft-fixed 1, verify names none: 4.9/4.5/4.6 at n = 2, 6.2/5.5/5.9 at n = 3; 4..8 extrapolated)",
+    "pass_ms_over_step_ms": [
+     0,
+     1.0,
+     1.33,
+     1.72,
+     2.11,
+     2.6,
+     3.05,
+     3.5,
+     3.95
+    ],
+    "wait_over_step_wait": [
+     0,
+     1.0,
+     4.6,
+     5.9,
+     7.2,
+     8.5,
+     9.8,
+     11.1,
+     12.4
+    ]
+   },
+   "head_rule": "cost"
   },
   "modes": {
    "exact": {
@@ -445,8 +470,9 @@ static const char* PUBLISHED_DEFAULTS = R"JSON({
     "cache": "auto",
     "carried": "carried from Qwen3.6-35B-A3B's published manifest (python/convert/qwen3_5_moe/moved-store.json, where its measurements are); not measured on this model",
     "drafts": {
-     "head": false,
-     "lookup": false
+     "head": true,
+     "lookup": false,
+     "max": 3
     },
     "mode": "exact",
     "names": {

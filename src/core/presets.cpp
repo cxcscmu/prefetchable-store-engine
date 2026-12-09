@@ -575,16 +575,29 @@ std::vector<double> draft_cost_prior(const std::string& dir) {
   ms::Manifest m;
   std::string err;
   const bool has = exists(dir + "/moved-store.json") && m.load(dir, err);
-  // the folder's manifest, else the family's published one (a manifest without the key: the published prior)
+  // the folder's manifest, else the family's published one (a manifest without the key, or with null there, "none
+  // measured": the published prior, which a later engine may carry)
   const Json* pub = published(has ? m.family : config_family(dir));
   const Json* cpp = has ? member(member(&m.raw, "drafting"), "cost_prior") : nullptr;
-  if (!cpp) cpp = member(member(pub, "drafting"), "cost_prior");
+  if (!cpp || cpp->kind == Json::NUL) cpp = member(member(pub, "drafting"), "cost_prior");
   static const Json none;
   const Json& cp = cpp ? *cpp : none;
   // a prior that states where it comes from: "measured" (step costs of passes) or "estimated" (from measured parts)
   if (cp.kind != Json::OBJ || (cp["measured"].kind != Json::STR && cp["estimated"].kind != Json::STR)) return v;
   for (auto& x : cp["pass_ms_over_step_ms"].arr) v.push_back(x.f(0));
+  if (cp["wait_over_step_wait"].kind == Json::ARR && cp["wait_over_step_wait"].arr.size() == v.size())
+    for (auto& x : cp["wait_over_step_wait"].arr) v.push_back(x.f(0));
   return v;
+}
+
+std::string draft_head_rule(const std::string& dir) {
+  ms::Manifest m;
+  std::string err;
+  const bool has = exists(dir + "/moved-store.json") && m.load(dir, err);
+  const Json* pub = published(has ? m.family : config_family(dir));
+  const Json* r = has ? member(member(&m.raw, "drafting"), "head_rule") : nullptr;
+  if (!r || r->kind != Json::STR) r = member(member(pub, "drafting"), "head_rule");
+  return r ? r->str_or("") : "";
 }
 
 bool priority_reads_on(int rd_prio, bool planner, bool fast) { return rd_prio >= 0 ? rd_prio != 0 : planner || fast; }

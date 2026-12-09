@@ -674,7 +674,10 @@ if wanted("presets"):
                 exp_default["readers"] = P["readers"]
             # the profile's declared drafting; the tiny folders' profiles declare it as the published manifests do (a family
             # without what it needs would fail at open: the drafting check)
-            exp_default["drafts"] = P["drafts"]
+            # (its pass width, drafts.max, prints as draft_max, while drafting is on)
+            exp_default["drafts"] = {k: P["drafts"][k] for k in ("lookup", "head")}
+            if "max" in P["drafts"] and (P["drafts"]["lookup"] or P["drafts"]["head"]):
+                exp_default["draft_max"] = P["drafts"]["max"]
             exp_default["slab"] = slab_exp(prof)  # (the mac profile: not printed, the block unchanged)
             # the profile's declared context positions (profiles.<p>.ctx: N or {"positions": N}; not printed when undeclared)
             cx = man["profiles"][prof].get("ctx")
@@ -742,6 +745,7 @@ if wanted("presets"):
             clamp = lambda x: min(e["max_gb"], max(e["min_gb"], x))
             want_gb = clamp(e["target_gb"] - e["non_cache_gb"]) if e["rule"] == "footprint_target" else \
                 clamp(sr.get("available_gb", -9) - sr.get("resident_gb", 9) - sr.get("router_gb", 9) - e["state_gb"] - e["margin_gb"])
+            want_gb -= sr.get("draft_reserve_gb", 0)  # (a profile drafting by default: drafting's memory out of the slab, the drafting check)
             # the start rule printed is the slab's own (the C API applies no automatic start rule and runs no watcher)
             errs = sub(e, sr) + sub(e, rs.get("slab")) + sub("slab:" + e["rule"], rs.get("cache_start"))
             # (slab_rule.gb and resolved.cache_gb are printed to 6 digits, dm_stats_json's slab_auto_gb to 3)

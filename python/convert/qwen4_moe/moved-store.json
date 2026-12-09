@@ -1452,9 +1452,34 @@
   "notes": "carried from Qwen3.6-35B-A3B's published manifest (python/convert/qwen3_5_moe/moved-store.json, where its measurements are); not measured on this model; the batched prompt pass is the qwen4_exp family's (src/models/qwen4_exp/prefill.cpp)"
  },
  "drafting": {
-  "cost_prior": null,
-  "note": "no measured pass costs declared: the draft controller starts from the neutral prior (a pass of n positions costs n steps) until a session's measured costs (DIR/.dmeng/draft_cost.txt) replace it",
-  "default_note": "profiles.<p>.drafts = {lookup, head}: off on every profile until measured on this model (head: the MTP layer, mac only when on: the phones leave it off); the family has a multi-position verify pass"
+  "cost_prior": {
+   "pass_ms_over_step_ms": [
+    0,
+    1.0,
+    1.33,
+    1.72,
+    2.11,
+    2.6,
+    3.05,
+    3.5,
+    3.95
+   ],
+   "wait_over_step_wait": [
+    0,
+    1.0,
+    4.6,
+    5.9,
+    7.2,
+    8.5,
+    9.8,
+    11.1,
+    12.4
+   ],
+   "measured": "base M4 MacBook Pro 16 GB, exact mode, 6.6 GB expert cache, 200-token greedy runs on a prose, a code and a chat prompt: compute of a verify pass of n positions over a plain step's (dmeng --verify-bench, warm cache: 1.04/1.33/1.72/2.11/2.76 at n = 1..5; 6..8 extrapolated), and a pass's wait for reads over a plain step's (dmeng --draft head --draft-fixed 1, verify names none: 4.9/4.5/4.6 at n = 2, 6.2/5.5/5.9 at n = 3; 4..8 extrapolated)"
+  },
+  "head_rule": "cost",
+  "note": "head_rule cost: the MTP head's chain ends where the next draft would not pay for its position and run, on the controller's pass costs and the head's calibrated probabilities (draft.h HeadSource::cost_rule); the head's top-1 probability is close to calibrated on this model (match rate at depth 1: 0.78 prose, 0.89 code, 0.65 chat, mean probability 0.74, 0.84, 0.69)",
+  "default_note": "profiles.<p>.drafts = {lookup, head, max}: the mac profile drafts with the head (the MTP layer), at most 3 drafts a pass; the phones leave it off. Measured on the base M4 under the cost rule (exact, 6.6 GB cache, the confidence router arm on both sides, 200 tokens, two alternating off/on pairs per prompt in each of two sessions, the ids identical): prose +14% and +21% tokens/s, code +12% and +12%, chat -1.3% and -0.1% (where drafting does not pay, the head backs off to about plain decoding); at 3.5 GB one chat pair, the head backed off throughout. The head's file is one of the mac profile's parts (the engine refuses a declared head it cannot load)"
  },
  "modes": {
   "exact": {
@@ -1480,7 +1505,8 @@
    "mode": "exact",
    "drafts": {
     "lookup": false,
-    "head": false
+    "head": true,
+    "max": 3
    },
    "resident": "resident_q8",
    "precision": "8-bit",
@@ -1844,19 +1870,15 @@
      "path": "resident.safetensors",
      "bytes": null,
      "sha256": null
-    }
-   ],
-   "bytes": null,
-   "bytes_rule": "sum of the listed parts' bytes; moved-store.json is fetched first and is not listed",
-   "optional": [
+    },
     {
      "path": "mtp.safetensors",
      "bytes": null,
      "sha256": null
     }
    ],
-   "bytes_with_optional": null,
-   "optional_note": "the MTP layer for the draft head (--draft head|both; profiles.mac.drafts.head, off until measured): mtp.safetensors, from which the engine derives mtp_q8 on first use (ms_derive mtp DIR)"
+   "bytes": null,
+   "bytes_rule": "sum of the listed parts' bytes; moved-store.json is fetched first and is not listed"
   },
   "phone": {
    "when": "iOS with at least 5.0 GB available at open",

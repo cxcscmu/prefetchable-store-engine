@@ -1189,6 +1189,13 @@ std::string Core::ra_json() const {
            ra.events, ra.ms / ev, ra.ms, ra.aborted, ra.over_ms, ra.top8 / std::max(1.0, ra.top8_n), ra.would_read, ra.found,
            ra.found / std::max(1.0, ra.would_read), ra.lead_ms / std::max(1.0, ra.found), ra.issued, ra.refused, ra.wasted, ra.withheld, ra.skip_budget, ra.skip_sat);
   std::string out = b;
+  if (cra_events > 0) {  // the verify passes' run-ahead
+    out.pop_back();
+    char c[256];
+    snprintf(c, sizeof c, ",\"verify\":{\"events\":%.0f,\"ms_total\":%.1f,\"positions\":%.0f,\"named\":%.0f,\"aborted\":%.0f}}", cra_events,
+             cra_ms, cra_pos, cra_named, cra_aborted);
+    out += c;
+  }
   {
     out.pop_back();
     char c[384];

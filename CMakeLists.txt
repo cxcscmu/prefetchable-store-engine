@@ -153,6 +153,11 @@ add_executable(bench_kmulti_nv tests/kernels/bench_kmulti_nv.cpp)
 target_link_libraries(bench_kmulti_nv PRIVATE dmengcore)
 target_compile_options(bench_kmulti_nv PRIVATE ${DM_ARCH} ${DM_CONTRACT} -Wall)
 
+# a verify pass's products over n = 1..8 positions per kernel, Qwen4-35B-A3B's shapes (tests/kernels/bench_vmulti.cpp)
+add_executable(bench_vmulti tests/kernels/bench_vmulti.cpp)
+target_link_libraries(bench_vmulti PRIVATE dmengcore)
+target_compile_options(bench_vmulti PRIVATE ${DM_ARCH} ${DM_CONTRACT} -Wall)
+
 # the in-memory 8-bit matrices' decode fork-joins, Flash-Next's shapes beside the 35B's (tests/kernels/bench_mats.cpp)
 add_executable(bench_mats tests/kernels/bench_mats.cpp)
 target_link_libraries(bench_mats PRIVATE dmengcore)

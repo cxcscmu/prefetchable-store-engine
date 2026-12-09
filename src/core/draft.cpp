@@ -174,23 +174,64 @@ bool HeadSource::propose(const std::vector<int32_t>& hist, int max, Draft& d) {
   if (!M || max < 1) return false;
   std::vector<int32_t> t(max);
   prob_.assign(max, 0.f);
+  bool first_no = false;
+  if (cost_rule && est) {  // draft k + 1 only while p_1 .. p_k x qmax x t1 > (est(k + 2) - est(k + 1)) + h (break-even)
+    const double t1 = est(1), qmax = 0.98;
+    double p = 1;
+    M->draft_more = [&, t1, qmax](int k, float pr) mutable {
+      p *= std::min(1.0, scale * pr);
+      if (t1 <= 0) return false;  // nothing measured yet: one draft
+      if (k == 1 && p * t1 <= est(2) - est(1) + h_draft) return (first_no = true), false;
+      const double e1 = est(k + 1), e2 = est(k + 2);
+      const bool go = e1 > 0 && e2 > 0 && p * qmax * t1 > (e2 - e1) + h_draft;
+      if (!go) stopped++;
+      return go;
+    };
+  }
   auto t0 = std::chrono::steady_clock::now();
-  const int n = M->draft_head(hist.back(), max, thr, t.data(), prob_.data());
+  int n = M->draft_head(hist.back(), max, thr, t.data(), prob_.data());
+  M->draft_more = nullptr;
   last_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
   h_ms = runs ? 0.8 * h_ms + 0.2 * last_ms : last_ms;
+  if (n > 0) h_draft = runs ? 0.8 * h_draft + 0.2 * last_ms / n : last_ms / n;
   ms_total += last_ms;
   runs++;
+  if (first_no) first_declined++, n = 0;  // the first draft does not pay for a pass: nothing offered (a lost try)
   prob_.resize(std::max(0, n));
   if (n <= 0) return false;
   offers++;
   d.toks.assign(t.begin(), t.begin() + n);
-  for (int k = 0; k < n; k++) d.conf.push_back((float)cal[bin(prob_[k])]);
+  for (int k = 0; k < n; k++) d.conf.push_back(cost_rule ? (float)std::min(1.0, scale * prob_[k]) : (float)cal[bin(prob_[k])]);
+  d.calibrated = cost_rule;
   d.bucket = bin(prob_[0]);
   d.src = -1;  // (early names come from the lookup's source span only)
   return true;
 }
 
 void HeadSource::outcome(const DraftCtl& ctl, int l, double gain, bool chosen, int accepted, double step_ms) {
+  if (cost_rule) {
+    if (chosen) {
+      used++;
+      acc += accepted;
+      for (int k = 1; k <= l && k <= accepted + 1 && k <= (int)prob_.size(); k++)  // the drafts that were verified
+        sp_ = 0.97 * sp_ + prob_[k - 1], sa_ = 0.97 * sa_ + (k <= accepted ? 1.0 : 0.0);
+      if (sp_ >= 4) scale = std::max(0.5, std::min(1.5, sa_ / sp_));
+    }
+    // the running value: this step's tokens per ms over a plain step's whole time (a step without a pass: the head's run
+    // wasted). The head is judged by it, not by single tries: after MINRUN runs since it was last (re)started, a value
+    // under 1 backs it off (doubling up to backoff_max) and it restarts from break-even; a value of 1 or more keeps it on
+    const double t1 = est ? est(1) : -1;
+    if (t1 > 0 && step_ms > 0) val = 0.9 * val + 0.1 * (chosen ? (1 + accepted) * t1 / step_ms : t1 / (t1 + last_ms));
+    if (!(chosen && accepted > 0)) lost++;
+    if (!chosen && !prob_.empty()) declined++;
+    constexpr int MINRUN = 8;
+    if (++win_ < MINRUN) return;
+    if (val >= 1) return (void)(backoff = backoff0);
+    backoff_until = now + backoff;
+    backoff = std::min<long>(backoff_max, 2 * backoff);
+    val = 1.0, win_ = 0;
+    return;
+  }
   const double hc = ctl.c1 > 0 ? h_ms / ctl.c1 : 0.1;  // the head's cost in one-position steps
   h_val = 0.8 * h_val + 0.2 * (l > 0 ? (gain * ctl.rr[l + 1]) / (ctl.rr[l + 1] + hc) : 1.0 / (1.0 + hc));
   if (chosen) {
@@ -221,7 +262,11 @@ std::string HeadSource::stats_json() const {
   o << "{\"thr\":" << thr << ",\"backoff\":[" << backoff0 << "," << backoff_max << "],\"runs\":" << runs << ",\"offers\":" << offers
     << ",\"steps\":" << used << ",\"accepted\":" << acc << ",\"lost\":" << lost << ",\"skipped_backoff\":" << skipped_backoff
     << ",\"skipped_lookup\":" << skipped_lookup << ",\"declined\":" << declined << ",\"ms_total\":" << ms_total << ",\"ms_per_run\":" << ms_total / std::max<long>(1, runs)
-    << ",\"memory_gb\":" << (M ? M->draft_head_bytes() / 1e9 : 0.0) << ",\"calibration\":[";
+    << ",\"memory_gb\":" << (M ? M->draft_head_bytes() / 1e9 : 0.0);
+  if (cost_rule)
+    o << ",\"rule\":\"cost\",\"ms_per_draft\":" << h_draft << ",\"scale\":" << scale << ",\"value\":" << val << ",\"stopped\":" << stopped
+      << ",\"first_declined\":" << first_declined;
+  o << ",\"calibration\":[";
   for (int b = 0; b < NB; b++) o << (b ? "," : "") << cal[b];
   o << "]}";
   return o.str();
@@ -637,7 +682,7 @@ void DraftCtl::init(const std::vector<int>& nb, const double* prior) {
 double DraftCtl::expected(int s, const Draft& d, int l) const {
   double e = 1, pr = 1;
   for (int k = 1; k <= l; k++) {
-    const double q = pa[s][d.bucket][k] >= 0 ? pa[s][d.bucket][k] : d.conf[k - 1];
+    const double q = d.calibrated ? d.conf[k - 1] : pa[s][d.bucket][k] >= 0 ? pa[s][d.bucket][k] : d.conf[k - 1];
     pr *= q;
     e += pr;
   }
@@ -686,7 +731,7 @@ void DraftCtl::cost(int n, double ms) {
 // ------------------------------------------------------------------------------------------------ the decode step
 void Drafter::init(const std::string& family, Core* c, const std::vector<double>& prior) {
   double pr[DraftCtl::DMAX + 1];
-  const bool declared = prior.size() == DraftCtl::DMAX + 1;
+  const bool declared = prior.size() == DraftCtl::DMAX + 1 || prior.size() == 2 * (DraftCtl::DMAX + 1);
   for (int k = 0; k <= DraftCtl::DMAX; k++) pr[k] = declared ? prior[k] : DraftCtl::neutral_prior()[k];
   cost_prior_src = declared ? "manifest" : "neutral";
   srcs_ = {&lookup, &skeleton};
@@ -700,6 +745,8 @@ void Drafter::init(const std::string& family, Core* c, const std::vector<double>
   core = c;
   if (core && o.early > 0) core->pick_log = &pick_log;
   for (int k = 0; k <= DraftCtl::DMAX; k++) rho0_[k] = pr[k];
+  if (prior.size() == 2 * (DraftCtl::DMAX + 1))  // the declared waits (a cost file's replace them)
+    for (int k = 0; k <= DraftCtl::DMAX; k++) wr0_[k] = prior[DraftCtl::DMAX + 1 + k];
   family_ = family;
 }
 
@@ -773,7 +820,7 @@ bool Drafter::Fit::solve(double a0, double b0, double pw, double& a, double& b) 
   return true;
 }
 
-void Drafter::measure(int n, int tok, double cmp, double wait, double urg, double tot) {
+void Drafter::measure(int n, int tok, double cmp, double wait, double urg, double tot, double ra) {
   gen_steps_++;
   WidthStat& W = ws[n];
   W.n++;
@@ -788,7 +835,8 @@ void Drafter::measure(int n, int tok, double cmp, double wait, double urg, doubl
         nx_s = 0.95 * nx_s + x, nx_w = 0.95 * nx_w + 1;
       } else {  // a plain step after a plain step: the baseline (decayed means)
         W.d_n = 0.98 * W.d_n + 1, W.d_wait = 0.98 * W.d_wait + wait, W.d_urg = 0.98 * W.d_urg + urg, W.d_tot = 0.98 * W.d_tot + tot;
-        W.wait = W.d_wait / W.d_n, W.urg = W.d_urg / W.d_n, W.rho = 1;
+        W.d_ra = 0.98 * W.d_ra + ra, W.d_cmp = 0.98 * W.d_cmp + cmp;
+        W.wait = W.d_wait / W.d_n, W.urg = W.d_urg / W.d_n, W.ra = W.d_ra / W.d_n, W.rho = 1;
       }
     } else if (c1 > 0 && W.n > 1) {  // (a width's first pass allocates its buffers: not its cost)
       // pooled over every width: compute ratio and urgent MB as lines in the width, wait per urgent MB as a ratio of sums
@@ -835,6 +883,16 @@ double Drafter::est(int n) const {
   return c1 * rho + wt + std::max(-w1, nx);
 }
 
+// A plain step as drafting off would run it: compute, wait and run-ahead of the plain steps that follow a plain step (a
+// step after a pass computes and waits more: the pass's cost, est's next term, not the baseline's)
+double Drafter::est_whole(int n) const {
+  const double e = est(n);
+  if (n > 1 || e <= 0) return e;
+  const WidthStat& P = ws[1];
+  if (P.d_n >= 3) return (P.d_cmp + P.d_wait + P.d_ra) / P.d_n;
+  return e + std::max(0.0, P.ra);
+}
+
 bool Drafter::probe_ok(int l) const {
   // what a probe of l drafts may cost beyond plain steps if only its first token is kept: est(l + 1) - est(1) ms, and
   // MB: the measured excess per drafted position of earlier probes (prior: two plain steps' urgent MB per position)
@@ -872,7 +930,7 @@ int Drafter::step(DraftTarget& T, const std::vector<int32_t>& hist, int vocab, i
       double g = 0;
       int l = 0;
       if (o.gate && !ctl.fixed) {  // the cost model: expected tokens per estimated ms, against a plain step
-        const double t1 = est(1);
+        const double t1 = srcs_[s]->whole_plain() ? est_whole(1) : est(1);
         const int Lm = std::min<int>(maxL, (int)cand.toks.size());
         double best = 0;
         for (int k = 1; k <= Lm && t1 > 0; k++) {
@@ -1034,7 +1092,7 @@ int Drafter::step(DraftTarget& T, const std::vector<int32_t>& hist, int vocab, i
       }
     }
     gamble_ = false;
-    measure(n, 1 + acc, std::max(0.0, ms - t_timed - wt - rat), wt, ur, tt);  // compute = time - wait - run-ahead
+    measure(n, 1 + acc, std::max(0.0, ms - t_timed - wt - rat), wt, ur, tt, rat);  // compute = time - wait - run-ahead
   }
   if (reads) {
     const auto& S = reads->cache.st;

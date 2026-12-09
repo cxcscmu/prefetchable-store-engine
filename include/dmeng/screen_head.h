@@ -29,8 +29,9 @@ struct ScreenHead {
   // logits of head . x into lg[0, VO): the exact value for every row that can be among the top k (k <= KMAX) of those
   // rows, -inf for the rest. Returns the argmax row (lowest index on ties). cap > 0: the values are cap tanh(v / cap)
   // (a softcap: monotone, but it can make distinct logits equal), and ok says whether every row left out is still below
-  // the k-th kept one after the cap; when it is false the caller computes the full head.
-  int run(Pool& pool, const XQ& x, int k, float* lg, float cap = 0.f);
+  // the k-th kept one after the cap; when it is false the caller computes the full head. rows > 0: rows [0, rows) only
+  // (a draft head's vocabulary; lg beyond them is left as it is), with the values run() gives those rows over every row
+  int run(Pool& pool, const XQ& x, int k, float* lg, float cap = 0.f, int rows = 0);
   // run() for n inputs at once (a multi-position verify pass): the coarse level reads the head's planes once for all of
   // them; each input's lg, argmax (best[i]) and ok (oks[i], with a cap) equal run()'s on that input alone, bit for bit
   void run_n(Pool& pool, const XQ* const* xs, int n, int k, float* const* lg, int* best, bool* oks, float cap = 0.f);

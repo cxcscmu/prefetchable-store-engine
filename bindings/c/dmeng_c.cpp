@@ -674,6 +674,8 @@ dm_engine* dm_open(const char* model_dir, const dm_open_opts* opts) {
       }
       e->hs = std::make_unique<HeadSource>();
       e->hs->M = e->M.get();
+      e->hs->cost_rule = draft_head_rule(model_dir) == "cost";  // (its threshold: 0, the rule ends each chain)
+      if (e->hs->cost_rule) e->hs->thr = 0.f;
       e->head_gb = e->M->draft_head_bytes() / 1e9;
     }
     e->dr = std::make_unique<Drafter>();
@@ -685,6 +687,10 @@ dm_engine* dm_open(const char* model_dir, const dm_open_opts* opts) {
     dr.o.early = ro.early;
     dr.init(e->M->info().family, ro.early > 0 ? e->C.get() : nullptr, draft_cost_prior(model_dir));
     dr.reads = e->C.get();
+    if (e->hs && e->hs->cost_rule) {
+      Drafter* dp = &dr;
+      e->hs->est = [dp](int n) { return dp->est_whole(n); };
+    }
     e->draft_cost = draft_cost != "\x01" ? draft_cost : profiled ? P.cache_dir + "/draft_cost.txt" : "";
     if (e->draft_cost == "none") e->draft_cost.clear();
     if (!e->draft_cost.empty()) {  // the pass costs an earlier session measured, in place of the family's prior

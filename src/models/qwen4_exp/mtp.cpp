@@ -88,10 +88,14 @@ bool Flash::load_mtp(std::string& err) {
   }
   const int H = c.H, N = c.N(), KI = std::max(M->I, c.SI);
   M->x.assign(N, 0.f), M->o.assign(N, 0.f), M->mix.assign(H, 0.f), M->blk.assign(H, 0.f), M->fe.assign(H, 0.f);
+  M->seen.assign(c.V, 0);
+  M->vocab = mtp_vocab;
   M->nh.assign(N, 0.f), M->xf.assign(H, 0.f), M->lg.assign(c.V, 0.f), M->rl.assign(c.NE, 0.f), M->y.assign(H, 0.f);
   M->act.assign((size_t)2 * (c.K + 1) * KI, 0.f);
   M->ya.assign(c.K + 1, std::vector<float>(H, 0.f));
-  M->xh.init(H, prec), M->xe2.init(H, prec), M->xs.init(H, prec);
+  M->xh.init(H, prec), M->xe2.init(H, prec);
+  M->xs.resize(c.HC);
+  for (auto& b : M->xs) b.init(H, prec);
   M->xd.resize(c.K + 1);
   for (auto& b : M->xd) b.init(KI, prec);
   M->head_k = std::max(1, head_topk);
@@ -136,8 +140,23 @@ void Flash::mtp_tap(int pos, const float* streams) {
   mtp->tap_pos = pos;
 }
 
+// a committed token: an id at or above the drafts' vocabulary goes into their extra rows
+void Flash::mtp_seen(int32_t tok) {
+  Mtp& M = *mtp;
+  if (M.vocab <= 0 || tok < M.vocab || tok >= c.V || M.seen[tok]) return;
+  if ((int)M.extra.size() < Mtp::XMAX) {
+    M.extra.push_back(tok);
+  } else {
+    M.seen[M.extra[M.xnext]] = 0;
+    M.extra[M.xnext] = tok;
+    M.xnext = (M.xnext + 1) % Mtp::XMAX;
+  }
+  M.seen[tok] = 1;
+}
+
 void Flash::mtp_feed(int pos, int32_t tok) {
   Mtp& M = *mtp;
+  mtp_seen(tok);
   if (pos < 1 || M.done >= pos) return;  // (position pos - 1 already in: a draft ran it)
   if (M.tap_pos == pos - 1) {
     const auto t0 = clk::now();
@@ -157,24 +176,33 @@ void Flash::mtp_layer(int p, int32_t tok, const float* h, bool full) {
   const int H = c.H, N = c.N(), L = c.NL;
   Pool& pool = *core->pool;
   float* x = M.x.data();
+  const auto tf = clk::now();
   {  // the input fusion
     std::vector<float>& en = M.y;  // (scratch)
     rows.row(tok, M.blk.data());
     rmsnorm(M.blk.data(), M.nemb, H, c.eps, en.data());
     M.xe2.reset(H);
     if (!ref) M.xe2.prep(en.data(), H);
-    Job je = {&M.fce, &M.xe2.q, en.data(), M.fe.data()};
-    run_rows(pool, &je, 1, 32, ref, &T->bytes_res);
     rmsnorm(h, M.nhid, N, c.eps, M.nh.data());  // one RMSNorm over all HC x H values (sglang's GemmaRMSNorm(hc * hidden))
+    // fc_embedding, and fc_hidden over the HC streams in one pass over its rows (each stream's rows as one product alone)
+    const XQ* xq[64];
+    const float* xf[64];
+    float* xo[64];
     for (int s = 0; s < c.HC; s++) {
       const float* ns = M.nh.data() + (size_t)s * H;
-      M.xs.reset(H);
-      if (!ref) M.xs.prep(ns, H);
-      Job jh = {&M.fch, &M.xs.q, ns, x + (size_t)s * H};
-      run_rows(pool, &jh, 1, 32, ref, &T->bytes_res);
-      for (int i = 0; i < H; i++) x[(size_t)s * H + i] = M.fe[i] + x[(size_t)s * H + i];
+      M.xs[s].reset(H);
+      if (!ref) M.xs[s].prep(ns, H);
+      xq[s] = &M.xs[s].q, xf[s] = ns, xo[s] = x + (size_t)s * H;
     }
+    const XQ* xe[1] = {&M.xe2.q};
+    const float* fe[1] = {en.data()};
+    float* oe[1] = {M.fe.data()};
+    JobN jf[2] = {{&M.fce, 1, xe, fe, oe}, {&M.fch, c.HC, xq, xf, xo}};
+    run_rows_n(pool, jf, 2, 32, ref, &T->bytes_res);
+    for (int s = 0; s < c.HC; s++)
+      for (int i = 0; i < H; i++) x[(size_t)s * H + i] = M.fe[i] + x[(size_t)s * H + i];
   }
+  T->embed += ms_since(tf);  // (the draft head's own times: the input fusion under embed)
   const Lw& W = lw[L];
   float inj1[64], inj2[64];
   hc_step(W.ahc, x, M.mix.data(), inj1);
@@ -200,7 +228,9 @@ void Flash::mtp_layer(int p, int32_t tok, const float* h, bool full) {
   for (int s = 0; s < c.HC; s++)
     for (int i = 0; i < H; i++) x[(size_t)s * H + i] = __builtin_fmaf(M.blk[i], inj1[s], x[(size_t)s * H + i]);
   hc_step(W.mhc, x, M.mix.data(), inj2);
+  const auto te = clk::now();
   mtp_moe(M.mix.data(), M.blk.data());
+  T->experts += ms_since(te);
   for (int s = 0; s < c.HC; s++)
     for (int i = 0; i < H; i++) x[(size_t)s * H + i] = __builtin_fmaf(M.blk[i], inj2[s], x[(size_t)s * H + i]);
   std::memcpy(M.o.data(), x, sizeof(float) * N);
@@ -267,12 +297,33 @@ void Flash::mtp_moe(const float* x, float* y) {
 // over the rows computed (over every row with the full head; with the screened head an upper bound of the true value)
 int Flash::mtp_head(const float* xf, int k, float* lg, float* prob) {
   Mtp& M = *mtp;
+  const auto th = clk::now();
   const int VO = mi.vocab_out > 0 ? mi.vocab_out : c.V;
   M.xh.reset(c.H);
   if (!ref) M.xh.prep(xf, c.H);
-  int best = 0;
+  int best = 0, rows = VO;
   if (fast_head && !ref && k >= 1) {
-    best = sh.run(*core->pool, M.xh.q, std::min(k, ScreenHead::KMAX), lg);
+    if (M.vocab > 0 && M.vocab < VO) rows = M.vocab;
+    best = sh.run(*core->pool, M.xh.q, std::min(k, ScreenHead::KMAX), lg, 0.f, rows);
+    const int nx = rows < VO ? (int)M.extra.size() : 0;
+    if (nx) {  // the context's ids above the rows screened: their exact rows (the full head's row kernel)
+      M.xv.resize(nx);
+      auto one = [&](int i) {
+        mv_aff8s_i16(head.c, head.srows, (const _Float16*)head.s, (const _Float16*)head.b, head.cols, M.extra[i], M.extra[i] + 1, M.xh.q, &M.xv[i]);
+      };
+      if (nx <= 256) {
+        for (int i = 0; i < nx; i++) one(i);
+      } else {
+        parallel_for(*core->pool, (nx + 127) / 128, [&](int ch) {
+          for (int i = ch * 128; i < std::min(nx, ch * 128 + 128); i++) one(i);
+        });
+      }
+      for (int i = 0; i < nx; i++) {
+        const int r = M.extra[i];
+        lg[r] = M.xv[i];
+        if (lg[r] > lg[best] || (lg[r] == lg[best] && r < best)) best = r;
+      }
+    }
   } else {
     Job jh = {&head, &M.xh.q, xf, lg};
     run_rows(*core->pool, &jh, 1, 64, ref, &T->bytes_res);
@@ -280,9 +331,12 @@ int Flash::mtp_head(const float* xf, int k, float* lg, float* prob) {
       if (lg[r] > lg[best]) best = r;
   }
   double zs = 0;
-  for (int r = 0; r < VO; r++)
+  for (int r = 0; r < rows; r++)
     if (std::isfinite(lg[r])) zs += std::exp((double)(lg[r] - lg[best]));
+  if (rows < VO)
+    for (int r : M.extra) zs += std::exp((double)(lg[r] - lg[best]));
   if (prob) *prob = (float)(1.0 / zs);
+  T->head += ms_since(th);
   return best;
 }
 
@@ -296,7 +350,14 @@ int Flash::draft_head(int32_t tok, int max, float thr, int32_t* out, float* prob
   Times* keep = T;
   T = &M.t;
   mtp_state(*S);
+  mtp_seen(tok);
   std::vector<float> h(M.tap);  // the chain's h: the main model's streams, then the layer's own
+  if (mtp_tap_dump) {
+    const int32_t pt[2] = {n - 1, tok};
+    fwrite(pt, 4, 2, mtp_tap_dump);
+    fwrite(h.data(), 4, N, mtp_tap_dump);
+    fflush(mtp_tap_dump);
+  }
   int32_t cur = tok, got = 0;
   for (int k = 0; k < max && n - 1 + k < S->ctx; k++) {
     mtp_layer(n - 1 + k, cur, h.data(), true);
@@ -311,6 +372,19 @@ int Flash::draft_head(int32_t tok, int max, float thr, int32_t* out, float* prob
       fast_head = fh;
     } else {
       d = mtp_head(M.xf.data(), M.head_k, M.lg.data(), &pr);
+      if (mtp_prob_dump) {  // the check: the full head's argmax and probability beside the draft's
+        std::vector<float> lf(c.V);
+        const bool fh = fast_head;
+        fast_head = false;
+        float pf = 0;
+        const int b = mtp_head(M.xf.data(), 0, lf.data(), &pf);
+        fast_head = fh;
+        const int32_t rec[4] = {n - 1, k, d, b};
+        fwrite(rec, 4, 4, mtp_prob_dump);
+        fwrite(&pr, 4, 1, mtp_prob_dump);
+        fwrite(&pf, 4, 1, mtp_prob_dump);
+        fflush(mtp_prob_dump);
+      }
     }
     if (pr < thr) break;
     out[got] = d;
@@ -319,6 +393,7 @@ int Flash::draft_head(int32_t tok, int max, float thr, int32_t* out, float* prob
     got++;
     std::memcpy(h.data(), M.o.data(), sizeof(float) * N);
     cur = d;
+    if (draft_more && got < max && !draft_more(got, pr)) break;  // (the caller's cost rule: the next draft would not pay)
   }
   (void)H;
   if (M.ngram_ahead && got > 0) {  // the verify pass's positions (tok, then the drafts): their n-gram rows by token id

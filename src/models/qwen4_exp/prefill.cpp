@@ -84,6 +84,8 @@ double Flash::moe_bytes_per_pos() const {
   return 2 * H + (K + 1) * (2 * I + 2 * H) + 4 * H + 4 * K + 4 * (3.0 * c.NE + 1) + xq_bytes(c.H) + 4 * H;
 }
 
+constexpr int VER_PACK = 6;  // a verify pass: the packed kernels from this many positions (span_run)
+
 static size_t proj_width(const FCfg& c) {
   return std::max((size_t)c.conv_dim() + c.NVH * c.DV + 2 * c.NVH,
                   (size_t)2 * c.NQ * c.HD + 2 * c.NKV * c.HD + (c.IXH + 1) * c.IXD + 2 * c.NQ * c.HD);
@@ -193,8 +195,13 @@ bool Flash::span_run(const int32_t* ids, int n, bool want_last, const std::vecto
   }
   core->span_mode = multi;
   Cache::ChunkClock span_clock(core->cache, core->tok_clock + n - 1);  // the whole span is one token to the policy
-  const int names = po.names_for(n, multi);  // the next layer's early names in this span (prefill.h)
+  const int names = ver && ver_names >= 0 ? ver_names : po.names_for(n, multi);  // the next layer's early names (prefill.h)
   MoePass moe_pass(*core, po);
+  // A verify pass (n <= 8) is bound by the weights' bytes: the multi-vector kernels read each row once for every position
+  // at near the one-vector kernels' speed up to 4 positions (1.04x one position's time at 2, 1.3x at 4), while the packed
+  // i8mm gemm costs ~2.45x one position's time at every width (compute bound). So the packed kernels only from VER_PACK
+  // positions (users of an expert), in the projections and in the MoE (tests/kernels/bench_vmulti.cpp). The same bits.
+  if (ver) core->chunk_pack_affine = core->chunk_pack_shared = VER_PACK;
   const bool packed_ok = !ref && prec == Prec::I16 && !GH;
   GpuGemm* const G0 = gpu && po.gpu_frac > 0 && !GH ? gpu.get() : nullptr;
   if (gpu) gpu->set_kernel(po.gpu_kernel);
@@ -211,7 +218,7 @@ bool Flash::span_run(const int32_t* ids, int n, bool want_last, const std::vecto
     for (size_t bi = 0, s0 = 0; bi < bnd.size(); s0 = bnd[bi++]) {
       const int i0 = (int)s0, m = bnd[bi] - i0, pos0 = S->pos + i0;
       GpuGemm* const G = G0 && m >= po.gpu_min ? G0 : nullptr;
-      const bool packed = packed_ok && m >= (ver ? 2 : 6);  // (the same bits either way; a verify pass packs from 2, as the 35B's)
+      const bool packed = packed_ok && m >= (ver ? VER_PACK : 6);  // (the same bits either way; a verify pass packs from 2, as the 35B's)
       auto hp = [&](int i) { return P.hyp.data() + (size_t)(i0 + i) * N; };
       // inputs into per-position XBufs (and the packed batch): x[i] (K values) -> xs[i], qb
       auto quant = [&](std::vector<XBuf>& xs, XQB* qb, const float* base, size_t stride, int K) {
@@ -248,6 +255,17 @@ bool Flash::span_run(const int32_t* ids, int n, bool want_last, const std::vecto
       // ---- a GatedResidual over the sub-chunk: mixed [m][H] into mixo, inj [m][64] into injo (null: the final mixer)
       auto hc_chunk = [&](const HCw& w, float* mixo, float* injo) {
         const auto th = clk::now();
+        if (ver && !ref && m <= HC_MULTI) {  // a verify pass of a few positions: decode's fused mixer over all of them
+          const float* hy[HC_MULTI];
+          float *no[HC_MULTI], *lw_[HC_MULTI], *uo[HC_MULTI], *mo[HC_MULTI], *io[HC_MULTI];
+          for (int i = 0; i < m; i++) {
+            hy[i] = hp(i), no[i] = P.nrm.data() + (size_t)i * N, lw_[i] = P.lo.data() + (size_t)i * c.LOW, uo[i] = P.up.data() + (size_t)i * N;
+            mo[i] = mixo + (size_t)i * H, io[i] = injo ? injo + (size_t)i * 64 : nullptr;
+          }
+          hc_multi(w, m, hy, no, P.xa.data(), P.xb.data(), lw_, uo, mo, injo ? io : nullptr);
+          T->msg += ms_since(th);
+          return;
+        }
         parallel_for(pool, m, [&](int i) { hc_norm(w, hp(i), P.nrm.data() + (size_t)i * N); });
         inputs(P.xa, P.nrm.data(), N);
         for (int i = 0; i < m; i++) o1[i] = P.lo.data() + (size_t)i * c.LOW, o2[i] = P.r.data() + (size_t)i * 64;
@@ -447,7 +465,13 @@ bool Flash::span_run(const int32_t* ids, int n, bool want_last, const std::vecto
         core->span_next = L + 1;
         core->span_next_router = names == 2;
       }
+      if (ver && ver_ra) {  // the pass's run-ahead reads these (Flash::run_ahead_multi)
+        ngs.wait(*P.rows);
+        rac_.hyp = hp(0), rac_.inj = P.inj2.data(), rac_.pos0 = pos0, rac_.n = m;
+        rac_.ng = P.rows->data.data() + (size_t)i0 * c.heads() * c.ng_bpr;
+      }
       core->moe_chunk(L, m, xm.data(), ym.data(), views[L], nullptr, nullptr, i0);
+      rac_ = RaChunk();
       core->moe_gpu = nullptr;
       inject(P.y.data(), P.inj2.data());
       if (ver && L + 1 == NL) hc_chunk(fin, ver->fx.data(), nullptr);  // every position's final mixer (step()'s hc_step, batched)

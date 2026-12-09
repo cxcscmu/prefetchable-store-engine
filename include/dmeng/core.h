@@ -210,6 +210,14 @@ class Core {
   // Only reads change: the model must leave its state as it was. Off unless the model sets it.
   std::function<int(int step, const float* ypart, int32_t* picks, int maxk)> run_ahead;
   std::vector<float> ra_lgv;  // the run-ahead's router logits (the model fills NE): fast mode names by their routing weights
+  // A verify pass's run-ahead (moe_chunk, passes of at most 8 positions): when the pass is about to wait for a read, the
+  // model runs every position's next step from its approximate output (ypart[i]: the experts in memory only) and returns
+  // each one's picks (picks [n][maxk], np[i] of them; the return value: positions done, 0 when it gave up); the absent
+  // ones are named for the next step (span_names, released after it). Gives up when the awaited read lands. Only reads
+  // change. Off unless the model sets it.
+  std::function<int(int step, int n, const float* const* ypart, int32_t* picks, int* np, int maxk)> run_ahead_chunk;
+  double cra_ms = 0, cra_events = 0, cra_pos = 0, cra_named = 0, cra_aborted = 0;  // its time, passes, positions run, names, give-ups
+  void chunk_ra(int step, int n, const MoeView& v, const uint8_t* keep);
   std::atomic<int64_t> exp_spin_ns{0};
   // the expert step's fork-joins in place: per number of jobs in the call (0..MAXK + 1), and split by whether a wait on a
   // read came between the call and the one before it: calls, ns, weight bytes

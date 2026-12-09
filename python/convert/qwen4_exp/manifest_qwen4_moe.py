@@ -325,10 +325,13 @@ defaults.update({"routers": DEFAULT_ROUTERS, "experts": f"{FID}: " + ("the FP8 r
                                                                      else f"our {BITS}-bit affine, groups of 64") + " (store/)", "carried": CARRIED})
 prefill = strip(q36["prefill"])
 prefill["notes"] = CARRIED + "; the batched prompt pass is the qwen4_exp family's (src/models/qwen4_exp/prefill.cpp)"
-drafting = {"cost_prior": None,
-            "note": "no measured pass costs declared: the draft controller starts from the neutral prior (a pass of n positions costs n steps) until a session's measured costs (DIR/.dmeng/draft_cost.txt) replace it",
-            "default_note": "profiles.<p>.drafts = {lookup, head}: off on every profile until measured on this model (head: the MTP layer, "
-                            "mac only when on: the phones leave it off); the family has a multi-position verify pass"}
+# the draft controller's prior and the MTP head's rule, measured on this model (bench/q4/draft_match.py, dmeng --verify-bench)
+drafting = {"cost_prior": {"pass_ms_over_step_ms": [0, 1.0, 1.33, 1.72, 2.11, 2.6, 3.05, 3.5, 3.95],
+                           "wait_over_step_wait": [0, 1.0, 4.6, 5.9, 7.2, 8.5, 9.8, 11.1, 12.4],
+                           "measured": "base M4 MacBook Pro 16 GB, exact mode, 6.6 GB expert cache, 200-token greedy runs on a prose, a code and a chat prompt: compute of a verify pass of n positions over a plain step's (dmeng --verify-bench, warm cache: 1.04/1.33/1.72/2.11/2.76 at n = 1..5; 6..8 extrapolated), and a pass's wait for reads over a plain step's (dmeng --draft head --draft-fixed 1, verify names none: 4.9/4.5/4.6 at n = 2, 6.2/5.5/5.9 at n = 3; 4..8 extrapolated)"},
+            "head_rule": "cost",
+            "note": "head_rule cost: the MTP head's chain ends where the next draft would not pay for its position and run, on the controller's pass costs and the head's calibrated probabilities (draft.h HeadSource::cost_rule); the head's top-1 probability is close to calibrated on this model (match rate at depth 1: 0.78 prose, 0.89 code, 0.65 chat, mean probability 0.74, 0.84, 0.69)",
+            "default_note": "profiles.<p>.drafts = {lookup, head, max}: the mac profile drafts with the head (the MTP layer), at most 3 drafts a pass; the phones leave it off. Measured on the base M4 under the cost rule (exact, 6.6 GB cache, the confidence router arm on both sides, 200 tokens, two alternating off/on pairs per prompt in each of two sessions, the ids identical): prose +14% and +21% tokens/s, code +12% and +12%, chat -1.3% and -0.1% (where drafting does not pay, the head backs off to about plain decoding); at 3.5 GB one chat pair, the head backed off throughout. The head's file is one of the mac profile's parts (the engine refuses a declared head it cannot load)"}
 PROF_KEYS = ("when", "mode", "drafts", "resident", "precision", "precision_detail", "names", "modes", "cache", "cache_rule", "min_available_gb",
              "readers", "prefill_gpu", "prefill", "ctx", "run_ahead", "spare_memory")
 profiles = {}
@@ -338,6 +341,7 @@ for pn, pv in q36["profiles"].items():
     profiles[pn] = e
 profiles["phone-small"]["cache_rule"] = ("locked slab sized at open by the built-in rule (available - in-memory weights - router - 0.3 GB - 0.9 GB margin, "
                                          "clamped to 0.6-8 GB) until this model's footprint beside the cache is measured on the device (the 35B declares a footprint target)")
+profiles["mac"]["drafts"] = {"lookup": False, "head": True, "max": 3}  # measured: drafting.default_note
 profiles["phone-small"]["precision_detail"] = "4-bit affine, groups of 64 (calibrated when the export exists, else plain)"
 
 
@@ -363,16 +367,13 @@ def plist(resident_id):
 
 for pn, e in profiles.items():
     pl = plist(e.get("resident", "resident_q8"))
+    if e.get("drafts", {}).get("head") and mtp_part:  # the draft head's file: a part where the profile drafts with it (the engine refuses a declared head it cannot load)
+        md = next((d for d in derived if d["id"] == "mtp_q8"), None)
+        pl.append(next((p for p in parts if md and p["path"] == md.get("path")), None) or mtp_part)
     e["parts"] = [{"path": p["path"], "bytes": p["bytes"], "sha256": p["sha256"]} for p in pl]
     e["bytes"] = None if any(p["bytes"] is None for p in pl) else sum(p["bytes"] for p in pl)
     e["bytes_rule"] = "sum of the listed parts' bytes; moved-store.json is fetched first and is not listed"
     opt, notes = [], []
-    if pn == "mac" and mtp_part:  # the draft head's file: optional until drafting is on by default (the phones leave it off)
-        md = next((d for d in derived if d["id"] == "mtp_q8"), None)
-        op = next((p for p in parts if md and p["path"] == md.get("path")), None) or mtp_part
-        opt.append(op)
-        notes.append("the MTP layer for the draft head (--draft head|both; profiles.mac.drafts.head, off until measured): "
-                     + ("its engine file, shipped" if op is not mtp_part else "mtp.safetensors, from which the engine derives mtp_q8 on first use (ms_derive mtp DIR)"))
     if LITE:  # the light copies: read only by fast mode's mix rule (approx:mix), never by exact mode
         opt += [p for p in parts if p["path"].startswith("store_lite/")]
         notes.append("store_lite/: 4-bit light copies of the experts for fast mode's mix rule (approx:mix); exact mode never reads them")

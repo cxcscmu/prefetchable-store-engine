@@ -15,6 +15,7 @@
 #pragma once
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -141,6 +142,9 @@ class Model {
   // the first whose top-1 probability is below thr; prob[i] = draft i's probability. One sequence (the dmeng loop).
   // logits1 (optional, [vocab_out]): draft 1's logits (the port check)
   virtual int draft_head(int32_t tok, int max, float thr, int32_t* out, float* prob, float* logits1 = nullptr) { return 0; }
+  // an optional stop rule beside thr (HeadSource's cost rule; Qwen4's MTP honours it, Inkling's draft_head does not run
+  // it): after draft k (1-based) of probability p, false ends the chain there (draft k kept). Unset: thr alone
+  std::function<bool(int, float)> draft_more;
   // features from outside (the port check on recorded features): rows [n, 4, hidden] for positions p0 ..
   virtual bool draft_head_feed(const float* rows, int n, int p0) { return false; }
   virtual size_t draft_head_bytes() const { return 0; }  // its weights and state

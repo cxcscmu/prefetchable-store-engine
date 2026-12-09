@@ -172,7 +172,7 @@ void run_rows_q(Pool& pool, const Job* jobs, int n, int chunk, bool ref, double*
 void run_rows_post(Pool& pool, const Job& job, int chunk, bool ref, double* bytes, void (*post)(void*, int, int), void* ctx);
 
 // The same for several positions at once (multi-position verify, batched prefill): one matrix, n inputs, out[i] + r.
-// AFF8 / NVFP4 / MXFP8 with I16 inputs go through the multi-vector kernels (8 inputs per weight pass), AFF8 with a packed
+// AFF8 / NVFP4 / MXFP8 with I16 inputs go through the multi-vector kernels (8 inputs per weight pass; AFF8 4), AFF8 with a packed
 // batch (xb, n >= 6) through the i8mm gemm; everything else, and the reference path, through mv per input. Each input's
 // rows are bit-identical to mv alone, whatever n, the chunking or the thread count.
 void mv_multi(const Weight& w, int r0, int r1, const XQ* const* xq, const float* const* xf, int n, float* const* y, bool ref = false);

@@ -278,7 +278,11 @@ std::string prefill_json(const std::vector<std::pair<std::string, std::string>>&
 
 // The drafting controller's prior the model's manifest declares (drafting.cost_prior.pass_ms_over_step_ms with its
 // provenance, "measured" or "estimated"): the cost of a pass of 0..8 positions over one step; empty when the folder has
-// no manifest or the manifest declares none (the controller then starts from its neutral prior)
+// no manifest or the manifest declares none (the controller then starts from its neutral prior). When the prior also
+// declares wait_over_step_wait (a pass's wait for reads over a plain step's, 0..8 positions), those 9 values follow.
 std::vector<double> draft_cost_prior(const std::string& dir);
+// The draft head's rule the manifest declares (drafting.head_rule; the folder's, else the family's published one): "cost"
+// (HeadSource::cost_rule) or "" (the threshold, bins and backoff of HeadSource)
+std::string draft_head_rule(const std::string& dir);
 
 }  // namespace dm

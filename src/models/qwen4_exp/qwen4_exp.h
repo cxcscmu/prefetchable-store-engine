@@ -150,10 +150,21 @@ struct Mtp {
   int head_k = 1;           // the screened head's k for drafts (greedy 1; the sampler's k when one is set)
   int logits_depths = 0;    // the port check: every depth's logits from the full head into logits1 [depths][V]
   bool ngram_ahead = true;  // the drafted positions' n-gram rows read while the verify pass is prepared (their ids are known)
+  // drafts through the screened head over a part of the vocabulary: rows [0, vocab) (byte-level BPE ids run roughly by
+  // merge order, so the common tokens come first), plus every id at or above it seen in the context (the committed
+  // tokens: rare words that come back), at most XMAX of them, the oldest replaced. 0: every row. Drafts only propose (the
+  // verify pass decides every token), so the outputs do not depend on it; the head's bytes per draft do
+  int vocab = 65536;
+  static constexpr int XMAX = 4096;
+  std::vector<uint8_t> seen;   // [V] 1: the id is in extra
+  std::vector<int32_t> extra;  // the context's ids at or above vocab
+  std::vector<float> xv;       // their logits
+  int xnext = 0;
   std::shared_ptr<RowStore::Batch> ng_ahead;  // (held until the next draft: the reads land in the file cache meanwhile)
   std::vector<float> x, o, mix, blk, fe, nh, xf, lg, rl, act, y;
   std::vector<std::vector<float>> ya;  // per pick: the expert's activation and output
-  XBuf xh, xe2, xs;                     // inputs: the layer's [H], the embedding's norm [H], a stream's norm [H]
+  XBuf xh, xe2;                         // inputs: the layer's [H], the embedding's norm [H]
+  std::vector<XBuf> xs;                 // each stream's norm [H] (fc_hidden over the HC streams in one pass)
   std::vector<XBuf> xd;                 // per pick: the down projection's input [I]
   Times t;                              // the layer's own stages (the model's counters keep the main model's)
   long full = 0, kvonly = 0, calls = 0, drafted[8] = {0};
@@ -202,6 +213,22 @@ struct Flash : Model {
   XBuf ra_xq;
   const float* cur_inj2 = nullptr;  // the MLP injection weights of the layer whose MoE runs now
   int run_ahead_step(int L, const float* ypart, int32_t* picks, int maxk);
+  // the run-ahead of one position from its own streams, MoE injection weights, position and n-gram rows (null: the step's)
+  int run_ahead_at(int L, const float* ypart, const float* hy, const float* inj2, int pos, const uint8_t* ngd, int32_t* picks, int maxk);
+  // a verify pass's run-ahead (set_option verify_run_ahead; Core::run_ahead_chunk): all of the pass's positions at once
+  // (the multi-vector kernels read each row once), picks [n][maxk], counts in np; rac_: the pass's positions, set by
+  // span_run around each layer's MoE
+  int run_ahead_multi(int L, int n, const float* const* yp, int32_t* picks, int* np, int maxk);
+  std::vector<float> rm_hyp, rm_mix, rm_blk, rm_proj, rm_cv, rm_att, rm_lg;
+  std::vector<XBuf> rm_xa, rm_xb;
+  std::vector<std::vector<int>> rm_sel;
+  struct RaChunk {
+    const float* hyp = nullptr;  // [n][N] streams
+    const float* inj = nullptr;  // [n][64] MoE injection weights
+    const uint8_t* ng = nullptr;  // the n-gram rows of position 0 (each position's nh rows after the last's)
+    int pos0 = 0, n = 0;
+  } rac_;
+  bool ver_ra = false;
   // prefill
   PrefillOpts po;
   PrefillExtra px;
@@ -220,7 +247,16 @@ struct Flash : Model {
   // the MTP draft head (mtp.cpp); null until set_option("draft_head")
   std::unique_ptr<Mtp> mtp;
   bool mtp_kv_only = true;
+  int mtp_vocab = 65536;  // Mtp::vocab (set_option draft_vocab)
+  // a verify pass's early names of the next layer (set_option verify_names): 0 none (the default: on the real model the
+  // released router's names of a 2-4 position pass read about twice the bytes the pass needs and slowed the pass by
+  // 2-18 ms against none), -1 the prompt path's rule (PrefillOpts::names_for), 2 the router
+  int ver_names = 0;
+  FILE* mtp_tap_dump = nullptr;
+  FILE* mtp_prob_dump = nullptr;  // checks: every draft: int32 pos, int32 depth, int32 draft, int32 the full head's argmax,
+                                  // float its probability as drafted (the screened head's), float the full head's  // checks: every draft_head call writes int32 pos, int32 tok, its input streams float [N]
   bool load_mtp(std::string& err);
+  void mtp_seen(int32_t tok);                 // a committed token, for the drafts' vocabulary (Mtp::vocab)
   void mtp_state(FState& s);                  // its K / V / indexer state in s.ls[NL] (allocated on first use)
   void mtp_feed(int pos, int32_t tok);        // the token at pos is known: the pending streams of pos - 1 go in
   void mtp_tap(int pos, const float* streams);  // the final streams of committed position pos
@@ -293,9 +329,14 @@ struct Flash : Model {
   void rope(float* x, int pos) const;
   // the per-layer decode blocks
   void hc_step(const HCw& w, const float* hyper, float* mixed, float* inj);
+  // hc_step for m <= HC_MULTI positions in two fork-joins (a verify pass): each position's values are hc_step's for it;
+  // scratch per position: nrm [N], xa (N), xb (LOW), lo [LOW], up [N]; inj_out: null for the final mixer
+  static constexpr int HC_MULTI = 4;
+  void hc_multi(const HCw& w, int m, const float* const* hyper, float* const* nrm, XBuf* xa, XBuf* xb, float* const* lo, float* const* up,
+                float* const* mixed, float* const* inj_out);
   void gdn_step(int L, const float* x, float* y);
   void qsa_step(int L, const float* x, float* y, int pos = -1);  // pos < 0: S->pos
-  void ple_step(int L, const float* hyper, float* out, bool commit);
+  void ple_step(int L, const float* hyper, float* out, bool commit, const uint8_t* ngd = nullptr);  // ngd: rows (null: the step's)
   void head_step(const float* x, Want want);
   // the batched prefill (prefill.cpp)
   // ver (a verify pass): every position's logits into it, the Gated DeltaNet states into its second buffers

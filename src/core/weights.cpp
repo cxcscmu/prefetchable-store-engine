@@ -577,8 +577,13 @@ void mv_multi(const Weight& w, int r0, int r1, const XQ* const* xq, const float*
     DM_WC("mv_multi.other.calls", 1);
   }
   const bool i16 = !ref && n > 1 && xq && xq[0]->prec == Prec::I16;
-  for (int k0 = 0; k0 < n; k0 += 8) {
-    const int k = std::min(8, n - k0);
+  // AFF8: up to 4 inputs per pass over the rows (5-8: two passes, the second from cache): mv_aff8_multi keeps 4 inputs'
+  // sums beside the weights in registers; 6 or 8 at once ran at half the speed (tests/kernels/bench_vmulti.cpp). The
+  // other formats: 8 per pass, as measured for them
+  const bool aff8 = w.kind == Weight::AFF8 || w.kind == Weight::AFF8S;
+  const int per = !aff8 ? 8 : n <= 4 ? n : (n + 1) / 2;
+  for (int k0 = 0; k0 < n; k0 += per) {
+    const int k = std::min(per, n - k0);
     float* ys[8];
     for (int i = 0; i < k; i++) ys[i] = y[k0 + i];
     if (w.kind == Weight::AFF8S) {  // the rows' AFF8 bytes rebuilt, then the AFF8 paths
@@ -616,6 +621,7 @@ void phase_rows_n(void* p, int, int) {
   static thread_local std::vector<float> tmp;
   static thread_local std::vector<float*> ys;
   for (int ch; (ch = C.next.fetch_add(1, std::memory_order_relaxed)) < total;) {
+    if (rows_stop()) break;  // (a run-ahead's products: what the read it waits for made moot)
     int i = 0;
     while (ch >= C.start[i + 1]) i++;
     const JobN& J = C.j[i];

@@ -811,6 +811,7 @@ void Core::moe_chunk(int step, int n, const float* const* x, float* const* y, co
   // C.eout is computed once from its record, and the combination below reads them in pick order.
   if (!half_done) {
   for (int ps = 0;; ps++) {
+    if (ps == 1 && run_ahead_chunk && !ra_off && n <= 8 && step + 1 < steps) chunk_ra(step, n, v, keep);  // (before any wait)
     std::vector<int> run;
     if (ps == 0 && v.shared) {  // the shared expert as one more entry: every position, row K
       C.ent.emplace_back();
@@ -954,6 +955,71 @@ void Core::moe_chunk(int step, int n, const float* const* x, float* const* y, co
     t.pf += ms_since(tp);
   }
   t.cache += ms_since(t3);
+}
+
+// The verify pass's run-ahead (Core::run_ahead_chunk): every entry computed so far (the shared expert and the routed
+// experts in memory) gives each position its approximate output; while the first pending read has not landed, the
+// model's next step for all the positions at once names their absent picks for the next step (the row phases stop
+// claiming rows once it lands, g_rows_stop)
+void Core::chunk_ra(int step, int n, const MoeView& v, const uint8_t* keep) {
+  Chunk& C = *ch_;
+  const int L = mi.step_layer[step], R = K + 1;
+  const std::atomic<int>* watch = nullptr;
+  for (auto& E : C.ent)
+    if (!E.done && E.slot >= 0 && !cache.ready(L, E.slot)) {
+      watch = cache.pending_of(L, E.slot);
+      break;
+    }
+  if (!watch) return;
+  auto t0 = clk::now();
+  stage_mark(ST_PREFETCH);
+  static thread_local std::vector<float> yp;
+  yp.assign((size_t)n * H, 0.f);
+  float* const ypd = yp.data();  // (the workers' own thread_local copies are empty: write through this)
+  const int s1 = step + 1, L1 = mi.step_layer[s1];
+  if ((int)span_names.size() < steps) span_names.resize(steps);
+  auto& nm = span_names[s1];
+  const float* ys[8];
+  int32_t pk1[8 * MAXK];
+  int np[8] = {0};
+  ra.watch = watch;
+  ra.landed = false;
+  cra_events++;
+  parallel_for(*pool, n, [&](int i) {  // (Core::combine's order: routed picks, then the shared expert)
+    const int32_t* pk = C.pk.data() + (size_t)i * K;
+    const float* w = C.pw.data() + (size_t)i * K;
+    const float* eo = C.eout.data() + (size_t)i * R * H;
+    float* y = ypd + (size_t)i * H;
+    for (int r = 0; r < H; r++) {
+      float acc = 0;
+      for (int j = 0; j < K; j++) {
+        if (keep && !keep[(size_t)i * K + j]) continue;
+        const int q = C.ent_of[pk[j]];
+        if (q >= 0 && C.ent[q].done) acc = __builtin_fmaf(w[j], eo[(size_t)j * H + r], acc);
+      }
+      y[r] = v.shared ? __builtin_fmaf(C.shw[i], eo[(size_t)K * H + r], acc) : acc;
+    }
+  });
+  for (int i = 0; i < n; i++) ys[i] = yp.data() + (size_t)i * H;
+  g_rows_stop.store(watch, std::memory_order_relaxed);  // the row phases stop claiming once it lands
+  const int done = ra_stopped() ? 0 : run_ahead_chunk(step, n, ys, pk1, np, K);
+  g_rows_stop.store(nullptr, std::memory_order_relaxed);
+  if (done > 0 && !ra_stopped()) {  // (landed meanwhile: thrown away, its rows may be incomplete)
+    cra_pos += done;
+    const long abs = now(s1);
+    for (int i = 0; i < done; i++)
+      for (int k = 0; k < np[i]; k++) {
+        const int e = pk1[(size_t)i * K + k];
+        if (cache.slot_of(L1, e) >= 0) continue;  // held or in flight (an earlier position's name among them)
+        const int sl = cache.name(L1, e, abs, ra_reserve);
+        if (sl >= 0) nm.push_back({sl, e}), cra_named++;
+      }
+  }
+  if (ra.landed) cra_aborted++;
+  ra.watch = nullptr;
+  ra.landed = false;
+  cra_ms += ms_since(t0);
+  stage_mark(ST_MOE_EXPERTS);
 }
 
 void Core::chunk_start(int n, const int32_t* toks, const float* const* embs) {

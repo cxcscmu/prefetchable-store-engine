@@ -173,7 +173,9 @@ outputs
   --draft-q8 0|1         the draft head's matrices in the engine's 8-bit format (AFF8; default 1) or bf16 as released (0);
                          drafts only propose, so the ids do not depend on it
   --draft-thr P          head drafts are used only while their top-1 probability is >= P (default 0.9: the best measured on the
-                         Pittsburgh generation, within 0.1% of the best on the coding answer; results/ink_draft/DRAFT-HEAD.md)
+                         Pittsburgh generation, within 0.1% of the best on the coding answer; results/ink_draft/DRAFT-HEAD.md;
+                         a model whose manifest declares drafting.head_rule "cost", Qwen4's MTP: 0, the cost rule ending
+                         each chain where the next draft would not pay, draft.h HeadSource::cost_rule)
   --head-backoff B,M     after a lost head try (no draft over the threshold, its draft not chosen, none accepted, or the
                          step plus the head slower per token than a plain step) the
                          head is not run for B tokens, doubling on each further loss up to M (default 32,256)
@@ -184,7 +186,9 @@ outputs
                          (D drafts, default 3, no threshold, each depth's logits from the full head and its argmax
                          drafted): per position int32 p, int32 drafts [D], float logits [D][vocab] into F (the
                          reference check of a draft head: tests/qwen4_exp/tiny_check.py); --draft-dump-every N: only
-                         at the positions p with p % N == N - 1 (the head fed the others as committed positions only)
+                         at the positions p with p % N == N - 1 (the head fed the others as committed positions only);
+                         --draft-dump-probs 1: each draft's probability (float [D]) in place of the logits (a match-rate
+                         table by depth from a greedy generation's ids, bench/q4/draft_match.py)
   --draft-check TAPS --prompt-file IDS --draft-check-start P --draft-check-out PREFIX [--draft-check-logits N]
                          the head's port check on recorded features (TAPS: per position int32 + float [4, H], as
                          --taps-out writes): for every committed position p >= P, the 7 drafts after IDS[p+1] without a
@@ -213,6 +217,13 @@ outputs
                          --draft-light-backoff 0 (run it every step: acceptance measurements)
   --skeleton F           with --draft: tool-call skeleton fragments (one line of token ids each) as a second draft source
   --probe-every N        with --draft lookup: one short draft after N declined offers (default 48)
+  --verify-bench R       after the prompt: the cost of one pass by width, inside one process. The 7 greedy tokens after
+                         the prompt are computed; then R rounds, each running from the state after the prompt (restored
+                         before every pass) a plain step (width 1: \"step\") and a verify pass over the fed token and the next
+                         n - 1 true tokens for each n of --verify-bench-widths (default 1,2,3,4,6,8; the order rotates per
+                         round), every pass committed whole. Per width: ms (median, mean), the stages (ms), resident and
+                         expert MB touched, the ratio to the plain step; the first two rounds are not counted. Use a cache
+                         that holds the tokens' experts (the passes then wait for nothing): compute only
   --verify-check N       after the prompt: N greedy single steps, then the same positions again through verify passes of
                          2-8 positions (every third with a wrong last draft, rolled back); every kept position's logits and
                          the final state must be bit-identical (prints verify_check in the JSON; exit 3 if not)
@@ -238,12 +249,14 @@ struct Args {
   int draft_light_q8 = 1, draft_light_backoff = 1;
   double draft_light_thr = 0;
   int verify_check = 0;
+  int verify_bench = 0;  // --verify-bench R: the compute of a pass of n positions against a step, R rounds (see the help)
+  std::string verify_bench_widths = "1,2,3,4,6,8";
   double xtok_tau = 0.5;
   std::string draft = "none";  // none | lookup | head | both (controller) | fixed (the whole lookup draft every step)
-  double draft_thr = 0.9;
+  double draft_thr = -1;  // -1: the head's rule's default (0.9; under the cost rule, 0: the rule alone ends the chain)
   int backoff0 = 32, backoff_max = 256, draft_exact = 0, draft_q8 = 1, check_start = 0, check_logits = 200;
   std::string draft_check, check_out, draft_dump;
-  int draft_dump_depths = 3, draft_dump_every = 1, draft_fixed = 0;
+  int draft_dump_depths = 3, draft_dump_every = 1, draft_fixed = 0, draft_dump_probs = 0;
   int draft_bench = 0;
   int file_check = 1, file_hint = 0, file_skip_resident = 1, file_prefault = 1, file_adapt = 0;
   double file_min_gb = 1.0, file_core_gb = 0;
@@ -474,6 +487,7 @@ int main(int argc, char** argv) {
     else if (k == "--draft-dump") a.draft_dump = v();
     else if (k == "--draft-dump-depths") a.draft_dump_depths = std::max(1, std::min(7, std::stoi(v())));
     else if (k == "--draft-dump-every") a.draft_dump_every = std::max(1, std::stoi(v()));
+    else if (k == "--draft-dump-probs") a.draft_dump_probs = std::stoi(v());
     else if (k == "--draft-fixed") a.draft_fixed = std::stoi(v());
     else if (k == "--draft-bench") a.draft_bench = std::stoi(v());
     else if (k == "--draft-check-start") a.check_start = std::stoi(v());
@@ -497,6 +511,8 @@ int main(int argc, char** argv) {
     else if (k == "--draft-light-dump") a.draft_light_dump = v();
     else if (k == "--draft-light-backoff") a.draft_light_backoff = std::stoi(v());
     else if (k == "--verify-check") a.verify_check = std::stoi(v());
+    else if (k == "--verify-bench") a.verify_bench = std::stoi(v());
+    else if (k == "--verify-bench-widths") a.verify_bench_widths = v();
     else if (k == "--file-check") a.file_check = std::stoi(v());
     else if (k == "--file-hint") a.file_hint = std::stoi(v());
     else if (k == "--file-skip-resident") a.file_skip_resident = std::stoi(v());
@@ -1199,7 +1215,8 @@ int main(int argc, char** argv) {
         const int32_t pp = (int32_t)p;
         fwrite(&pp, 4, 1, ddf);
         fwrite(d, 4, a.draft_dump_depths, ddf);
-        fwrite(dd_lg.data(), 4, dd_lg.size(), ddf);
+        if (a.draft_dump_probs) fwrite(pr, 4, a.draft_dump_depths, ddf);  // each draft's probability over the full head
+        else fwrite(dd_lg.data(), 4, dd_lg.size(), ddf);
       }
       step_ms.push_back(ms_since(ts));
       fe_ms += step_ms.back() - model_ms;
@@ -1284,9 +1301,11 @@ int main(int argc, char** argv) {
     }
     if (head_src) {
       hs.M = M.get();
-      hs.thr = (float)a.draft_thr;
+      hs.cost_rule = draft_head_rule(a.model) == "cost" && !a.draft_fixed;  // (--draft-fixed: every draft, the rule off)
+      hs.thr = (float)(a.draft_thr >= 0 ? a.draft_thr : hs.cost_rule ? 0.0 : 0.9);
       hs.backoff0 = a.backoff0;
       hs.backoff_max = a.backoff_max;
+      if (hs.cost_rule) hs.est = [&dr](int n) { return dr.est_whole(n); };
       dr.extra.push_back(&hs);
     }
     dr.o.copy_free = a.copy_free != 0;
@@ -1440,6 +1459,81 @@ int main(int argc, char** argv) {
       M->load_pos(*S, 0, pp, p0.data());
       reset_stats();
     }
+    std::string vbench_json;
+    if (a.verify_bench > 0) {
+      std::vector<int> widths;
+      for (auto& x : parse_ids(a.verify_bench_widths)) widths.push_back(std::max(1, std::min(8, x)));
+      std::vector<uint8_t> f0(M->fixed_bytes(*S)), p0(M->pos_bytes() * (size_t)S->pos);
+      const int pp = S->pos;
+      M->save_fixed(*S, f0.data());
+      M->save_pos(*S, 0, pp, p0.data());
+      std::vector<int32_t> t{(int32_t)out.back()};
+      for (int k = 0; k < 7; k++) {
+        M->step(*S, t[k], want);
+        t.push_back(M->greedy() >= 0 ? M->greedy() : argmax(M->logits().data(), VO));
+      }
+      struct Acc {
+        std::vector<double> ms;
+        Times st;
+        double res = 0, exp = 0, wait = 0;
+        long n = 0;
+      };
+      std::map<int, Acc> acc;  // key: width (1: a plain step; -1: a verify pass of 1)
+      const bool v1 = std::find(widths.begin(), widths.end(), 1) != widths.end();
+      for (int r = 0; r < a.verify_bench + 2; r++) {
+        std::vector<int> order = widths;
+        if (v1) order.push_back(-1);
+        std::rotate(order.begin(), order.begin() + (r % order.size()), order.end());
+        for (int w : order) {
+          M->load_fixed(*S, f0.data(), pp);
+          M->load_pos(*S, 0, pp, p0.data());
+          const Times t0 = C.t;
+          const auto ts = clk::now();
+          if (w == 1) M->step(*S, t[0], want);
+          else {
+            const int n = w < 0 ? 1 : w;
+            if (!M->verify(*S, t.data(), n, want)) return die("verify-bench", "this model has no multi-position verify");
+            M->commit(*S, n);
+          }
+          const double ms = ms_since(ts);
+          if (r < 2) continue;
+          Acc& A = acc[w];
+          A.ms.push_back(ms);
+          const Times& t1 = C.t;
+          A.st.embed += t1.embed - t0.embed, A.st.attn_proj += t1.attn_proj - t0.attn_proj, A.st.attn_core += t1.attn_core - t0.attn_core;
+          A.st.attn_out += t1.attn_out - t0.attn_out, A.st.msg += t1.msg - t0.msg, A.st.router += t1.router - t0.router;
+          A.st.experts += t1.experts - t0.experts, A.st.wait += t1.wait - t0.wait, A.st.cache += t1.cache - t0.cache, A.st.pf += t1.pf - t0.pf;
+          A.st.head += t1.head - t0.head, A.st.misc += t1.misc - t0.misc, A.st.depth += t1.depth - t0.depth, A.st.ra += t1.ra - t0.ra;
+          A.res += (t1.bytes_res - t0.bytes_res) / 1e6, A.exp += (t1.bytes_exp - t0.bytes_exp) / 1e6;
+          A.n++;
+        }
+      }
+      M->load_fixed(*S, f0.data(), pp);
+      M->load_pos(*S, 0, pp, p0.data());
+      auto med = [](std::vector<double> v) { std::sort(v.begin(), v.end()); return v.empty() ? 0.0 : v[v.size() / 2]; };
+      const double base = acc.count(1) ? med(acc[1].ms) : 0;
+      std::ostringstream vb;
+      vb << std::setprecision(4) << ",\"verify_bench\":{\"rounds\":" << a.verify_bench << ",\"tokens\":[";
+      for (size_t i = 0; i < t.size(); i++) vb << (i ? "," : "") << t[i];
+      vb << "],\"by_width\":{";
+      bool first = true;
+      for (auto& kv : acc) {
+        const Acc& A = kv.second;
+        double mean = 0;
+        for (double x : A.ms) mean += x;
+        mean /= std::max<size_t>(1, A.ms.size());
+        const double m = med(A.ms);
+        vb << (first ? "" : ",") << "\"" << (kv.first == 1 ? std::string("step") : kv.first < 0 ? std::string("v1") : std::to_string(kv.first)) << "\":{\"ms_median\":" << m
+           << ",\"ms_mean\":" << mean << ",\"ratio_to_step\":" << (base > 0 ? m / base : 0) << ",\"res_mb\":" << A.res / A.n << ",\"exp_mb\":" << A.exp / A.n
+           << ",\"stages_ms\":{" << A.st.stages_json((double)A.n) << "}}";
+        first = false;
+        fprintf(stderr, "verify_bench %-4s median %7.2f ms  mean %7.2f  ratio %.3f  res %.0f MB  exp %.0f MB\n",
+                kv.first == 1 ? "step" : kv.first < 0 ? "v1" : std::to_string(kv.first).c_str(), m, mean, base > 0 ? m / base : 0, A.res / A.n, A.exp / A.n);
+      }
+      vb << "}}";
+      vbench_json = vb.str();
+      reset_stats();
+    }
     std::vector<int32_t> hist(prompt.begin(), prompt.end());
     hist.push_back(out.back());
     const std::vector<int> stops = a.stop_eos >= 0 ? std::vector<int>{a.stop_eos} : std::vector<int>{};
@@ -1546,7 +1640,7 @@ int main(int argc, char** argv) {
       if (lh.dump) fclose(lh.dump), lh.dump = nullptr;
       js << ",\"draft\":" << dj;
     }
-    js << vcheck_json;
+    js << vcheck_json << vbench_json;
     if (ra_ab_n[0] + ra_ab_n[1] > 0)
       js << ",\"ra_ab\":{\"tokens_off\":" << ra_ab_n[0] << ",\"ms_off\":" << ra_ab_ms[0] / std::max(1.0, ra_ab_n[0]) << ",\"wait_off\":"
          << ra_ab_wait[0] / std::max(1.0, ra_ab_n[0]) << ",\"tokens_on\":" << ra_ab_n[1] << ",\"ms_on\":" << ra_ab_ms[1] / std::max(1.0, ra_ab_n[1])
