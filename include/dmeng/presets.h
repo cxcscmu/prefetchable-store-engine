@@ -35,8 +35,15 @@ struct Preset {
   // the built-in), "profiles.<profile>.modes.<mode>" (the profile's own declaration over it), "given" (an explicit
   // engine mode string, --mode / the C API's mode, which no declaration replaces)
   std::string engine_mode_from;
-  std::string resident_id;         // resident_q8 | resident_q4
-  std::string resident;            // the file when it is not the resolver's default (resident_q4); "" = default
+  std::string resident_id;         // resident_q8 | resident_q4 | resident_q4m
+  std::string resident;            // the file when it is not the resolver's default (resident_q4, resident_q4m); "" = default
+  // where resident_id comes from: "profiles.<p>.modes.<mode>" (the profile's declaration for the mode in force, its file
+  // present), "profiles.<p>" (the profile's resident), "built-in" (none declared), "fallback" (a declared file absent:
+  // resident_q8); and the profile's per-mode declarations (mode -> id; written in the JSON only when there are any)
+  std::string resident_from;
+  std::vector<std::pair<std::string, std::string>> resident_modes;
+  int resident_bits = 8;                   // 8 | 4 (resident_q4, and resident_q4m: most matrices at 4 bits)
+  std::vector<std::string> resident_keep;  // a mixed file's matrices kept at 8 bits (its cfg resident_keep_8bit)
   std::string cache = "auto";      // auto (from free memory, then memory pressure) | slab (sized at open, iOS)
   // the automatic cache's start rule (src/serving/memwatch.h MemRule): "headroom:G" leaves G GB of what is free once the
   // model's memory still to come is in (built-in, G = 3); "free_level:P" keeps the kernel's free level at P% (a
@@ -138,16 +145,23 @@ struct Resolved {
   double spare_margin = 0.1, spare_copy_mb = 32;
   int ctx = 0;             // the context positions in force, written only when the profile declares a ctx (else 0)
   double drive_gbs = 0;    // bench only (--drive-gbs): written only when set (the block is unchanged without it)
-  // the in-memory weights the front end opened (LoadOpts::resident_id: resident_q8 | resident_q4, "" = another file
-  // given) and their precision (8 | 4; 0 = another file); written by the front end after the model is loaded
+  // the in-memory weights the front end opened (LoadOpts::resident_id: resident_q8 | resident_q4 | resident_q4m, "" =
+  // another file given) and their precision (8 | 4; resident_q4m 4, with the matrices kept at 8 bits listed in
+  // resident_keep_8bit; 0 = another file); written by the front end after the model is loaded
   std::string resident;
   int resident_bits = 0;
-  void set_resident(const std::string& id) { resident = id, resident_bits = id == "resident_q4" ? 4 : id == "resident_q8" ? 8 : 0; }
+  std::vector<std::string> resident_keep;  // the file's cfg resident_keep_8bit (a mixed file), any id: JSON only when present
+  void set_resident(const std::string& id, const std::string& path = "");
   // the screened output head (screen_head.h) built at open: 1 / 0, written by the C API only (-1: not written; dmeng
   // decides it per run and dmserve per request, and print it outside this block)
   int screened_head = -1;
   std::string json() const;
 };
+
+// the precision of an in-memory weights id (resident_q8 8, resident_q4 and resident_q4m 4, anything else 0), and the
+// matrices a file keeps at 8 bits (its cfg resident_keep_8bit: a mixed file, FORMAT.md 6.3; empty otherwise)
+int resident_bits_of(const std::string& id);
+std::vector<std::string> resident_keep_8bit(const std::string& path);
 
 // exact -> lossless, fast -> approx:drop (the built-in names); anything else is returned unchanged (lossless,
 // approx:drop[:w=W] stay accepted everywhere)

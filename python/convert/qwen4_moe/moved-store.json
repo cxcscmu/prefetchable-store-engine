@@ -1142,6 +1142,25 @@
     "linear_attn.in_proj_b"
    ],
    "embedding": "not copied: one bf16 row per token is read from resident.safetensors (or embeddings.safetensors)"
+  },
+  "mixed_rule": {
+   "bits": 4,
+   "keep_8bit": [
+    "ahc_d",
+    "ahc_u",
+    "mhc_d",
+    "mhc_u",
+    "fhc_d",
+    "fhc_u",
+    "o",
+    "head"
+   ],
+   "match": "a matrix of the in-memory file (its name without .q / .q4, such as 12.ahc_d or 3.o) whose name equals an entry or ends with '.' and an entry",
+   "definition": "resident_q4m: every matrix of q8_rule at 4 bits (as resident_q4: plain, or a calibrated export's codes) except those keep_8bit names: the hyper-connection mixers' down and up matrices (each layer's two and the final one), attention out and the output head, kept at 8 bits exactly as in resident_q8",
+   "calibration": {
+    "measured": "base M4 MacBook Pro 16 GB, the cross-token router on. Quality, teacher-forced on the 8-bit engine's own 1,100-token continuations of a prose and a code prompt, loss change against all-8-bit exact: fast on the 8-bit file 0.00; every matrix at 4 bits (resident_q4) +0.16 / +0.17 exact, +0.16 / +0.22 fast; one group at 4 bits, the rest at 8: the mixers (ahc_d, ahc_u, mhc_d, mhc_u) +0.14 / +0.10 nats, attention out +0.015 / +0.015, the head +0.008 / +0.007, every other group 0.00 to 0.02; this rule: +0.022 / +0.008 exact, +0.008 / +0.006 fast (top choice equal to exact's on 0.945 / 0.975 of positions). Speed, fast mode, 300 generated tokens, 6.6 GB expert cache, drafting on, median of three runs, prose / code / chat: 34.6 / 35.8 / 33.2 tokens/s on this file against 28.5 / 32.6 / 32.5 on the 8-bit file. The head stays at 8 bits because a verify pass of two positions spends 10.1 ms in a 4-bit head against 4.4 ms in the 8-bit one, and a plain step saves only 0.6 ms with it (the screened head)",
+    "status": "the 4-bit matrices are the plain 4-bit set; a calibrated export would replace their codes (ms_derive resident DIR --mixed --from-calibrated FILE)"
+   }
   }
  },
  "routers": [],
@@ -1208,6 +1227,20 @@
    "optional": true,
    "for": "memory-limited iPhones (the phone-small profile) only; tokens differ from the 8-bit set",
    "made_by": "ms_derive resident DIR --bits 4 --from-calibrated FILE (a calibrated 4-bit export: not made yet); until then ms_derive resident DIR --bits 4 (the plain 4-bit set, the same tensors, size and layout)"
+  },
+  {
+   "id": "resident_q4m",
+   "from": [
+    "resident.safetensors"
+   ],
+   "engine_format": "dmres1",
+   "bits": 4,
+   "rule": "resident.mixed_rule",
+   "sha256": null,
+   "variant_of": "resident_q4",
+   "optional": true,
+   "for": "fast mode on the Mac (profiles.mac.modes.fast.resident): the matrices resident.mixed_rule names at 8 bits as in resident_q8, every other one at 4 bits as in resident_q4; tokens differ from the 8-bit set",
+   "made_by": "ms_derive resident DIR --mixed (from resident.safetensors; with --from-calibrated FILE --out FILE, the 4-bit matrices from a calibrated export), or ms_derive resident-mixed DIR (from the folder's resident_q8 and resident_q4 files, where resident.safetensors is absent: the same bytes when resident_q4 was made by the same quantiser)"
   },
   {
    "id": "mtp_q8",
@@ -1530,6 +1563,13 @@
     "depth": 1
    },
    "carried": "carried from Qwen3.6-35B-A3B's published manifest (python/convert/qwen3_5_moe/moved-store.json, where its measurements are); not measured on this model",
+   "modes": {
+    "fast": {
+     "resident": "resident_q4m",
+     "precision": "mixed: 4-bit, the matrices of resident.mixed_rule 8-bit",
+     "note": "fast mode reads the mixed in-memory file when the folder holds it, else this profile's resident (resident_q8); exact mode always reads resident_q8"
+    }
+   },
    "parts": [
     {
      "path": "LICENSE",

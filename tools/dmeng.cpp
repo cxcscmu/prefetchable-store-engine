@@ -71,7 +71,9 @@ profiles and modes (docs/MANIFEST-PRESETS.md)
 
 model and memory
   --model DIR            the model folder (store/, resident.safetensors, tokenizer files)
-  --resident F           the 8-bit resident file (default: derived/ or .dmeng/ of the model folder, derived on first use)
+  --resident F           the in-memory weights file (default: the profile's for the mode, from derived/ or .dmeng/ of the
+                         model folder: resident_q8, derived on first use; resident_q4 or the mixed resident_q4m where the
+                         profile or its mode names one and the file is there); reported in resolved.resident / resident_bits
   --embeddings F         embedding rows from this file (the table alone; default: the manifest's, else
                          DIR/embeddings.safetensors when that is absent)
   --cache-gb G|auto      byte budget of the expert slots (default auto under a profile: physical memory - --reserve-gb
@@ -1081,7 +1083,7 @@ int main(int argc, char** argv) {
             r.cache = a.cache_auto ? r.cache : "fixed";
             r.rd_prio = C.cache.rd.prio ? 1 : 0;  // in force
             Resolved x = r.resolved(a.cache_gb);
-            x.set_resident(lo.resident_id);  // the in-memory weights opened
+            x.set_resident(lo.resident_id, lo.resident);  // the in-memory weights opened
             return x.json();
           }() << ",\"prefill_declared\":" << prefill_json(lo.prefill) << ",\"cache_auto\":" << auto_why << ",\"prefetch\":\"" << a.prefetch
        << "\",\"lead\":\"" << (a.prefetch == "oracle" ? a.lead : a.prefetch == "router" ? std::to_string(rts.lag) : plan ? a.plan_routers : "0")

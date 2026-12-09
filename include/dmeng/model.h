@@ -28,7 +28,7 @@ namespace dm {
 struct LoadOpts {
   std::string dir;       // the model folder (store/, resident.safetensors, ...)
   std::string resident;  // the engine's resident file (DMENGRES1), as resolve_model found it
-  // the in-memory weights opened, as resolve_model found them: resident_q8 | resident_q4 (a derived file of that id, by the
+  // the in-memory weights opened, as resolve_model found them: resident_q8 | resident_q4 | resident_q4m (a derived file of that id, by the
   // engine's derived naming <id>.<format>.<hash>.bin; with no file given, resident_q8) or "" (another file given)
   std::string resident_id;
   Mem res_mem = Mem::MLOCK;

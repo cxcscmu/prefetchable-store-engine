@@ -119,12 +119,15 @@ typedef struct dm_open_opts {
   const char* mode;        /* NULL = the profile's; "exact" (= "lossless") or "fast" (the model's declared leave-out rule,
                               approx:drop[:w=W]; approximate: tokens can differ from the exact ones); or that rule as an
                               engine string, "approx:drop:w=0.12" */
-  int resident_bits;       /* 0 = the profile's (8-bit; phone-small 35B: 4-bit when the file is there); 8 = the 8-bit
-                              resident (resident_q8); 4 = the 4-bit variant resident_q4
+  int resident_bits;       /* 0 = the profile's for the mode of this open (8-bit; phone-small 35B: 4-bit when the file is
+                              there; Qwen4-35B-A3B's mac in fast mode: the mixed resident_q4m when the file is there);
+                              8 = the 8-bit resident (resident_q8); 4 = the 4-bit variant resident_q4
                               (<derived_dir>/resident_q4.dmres1.<12 hex of resident.safetensors' sha256>.bin, made by
                               `ms_derive resident DIR --bits 4`; for memory-limited devices: tokens differ from 8-bit).
                               The file opened is reported in dm_stats_json: policy.resident_bits / policy.resident and
-                              resolved.resident_bits / resolved.resident (8 | 4; 0 and "" for another file given) */
+                              resolved.resident_bits / resolved.resident (8 | 4, resident_q4m 4; 0 and "" for another file
+                              given); a mixed file adds resident_keep_8bit, the matrices it keeps at 8 bits. exact mode is
+                              lossless against the file opened, not against the 8-bit weights when another file is open */
   int prefill_threads;     /* compute threads during dm_sync (the prompt's prefill); 0 = threads (6 measured slower
                               than 4 on the 15 Plus for a 472-token prompt with the 4-bit resident) */
   int disk_min;            /* prefix cache: write a disk copy for a marked prefix of at least this many positions;

@@ -20,6 +20,9 @@ Routers: the planned sets (linear and MLP, lags 1 to 4, as the 35B's) are listed
 present in DIR/routers/ (<id>.safetensors, train/export_routers.py container) is listed in `routers`, and its engine file
 under `derived`. The 4-bit in-memory file for phone-small (resident_q4) is a derived entry: the calibrated export when it
 exists (ms_derive resident DIR --bits 4 --from-calibrated FILE), else the plain 4-bit set (ms_derive resident DIR --bits 4).
+The mixed in-memory file for fast mode on the Mac (resident_q4m: the matrices resident.mixed_rule names at 8 bits, the
+rest at 4; profiles.mac.modes.fast.resident) is another derived entry (ms_derive resident DIR --mixed, or ms_derive
+resident-mixed DIR from the folder's resident_q8 and resident_q4 files); exact mode keeps the 8-bit file.
 
 Variants (python/convert/variants.py, docs/FORMAT.md sections 2.1 and 5): with DIR/ngram4/meta.json (convert.py NGRAM4=1,
 or the evaluation job's files) the 4-bit n-gram rows are declared as extras.ngram.variants.aff4 and the phone-small profile
@@ -277,7 +280,14 @@ derived = [{"id": "resident_q8", "from": ["resident.safetensors"], "engine_forma
            {"id": "resident_q4", "from": ["resident.safetensors"], "engine_format": "dmres1", "bits": 4, "sha256": None, "variant_of": "resident_q8",
             "optional": True, "for": "memory-limited iPhones (the phone-small profile) only; tokens differ from the 8-bit set",
             "made_by": "ms_derive resident DIR --bits 4 --from-calibrated FILE (a calibrated 4-bit export: not made yet); until then "
-                       "ms_derive resident DIR --bits 4 (the plain 4-bit set, the same tensors, size and layout)"}]
+                       "ms_derive resident DIR --bits 4 (the plain 4-bit set, the same tensors, size and layout)"},
+           {"id": "resident_q4m", "from": ["resident.safetensors"], "engine_format": "dmres1", "bits": 4, "rule": "resident.mixed_rule", "sha256": None,
+            "variant_of": "resident_q4", "optional": True,
+            "for": "fast mode on the Mac (profiles.mac.modes.fast.resident): the matrices resident.mixed_rule names at 8 bits as in resident_q8, "
+                   "every other one at 4 bits as in resident_q4; tokens differ from the 8-bit set",
+            "made_by": "ms_derive resident DIR --mixed (from resident.safetensors; with --from-calibrated FILE --out FILE, the 4-bit matrices "
+                       "from a calibrated export), or ms_derive resident-mixed DIR (from the folder's resident_q8 and resident_q4 files, where "
+                       "resident.safetensors is absent: the same bytes when resident_q4 was made by the same quantiser)"}]
 if mtp_part:  # the draft head's engine file (ms_derive mtp DIR; the engine derives it on first use)
     derived.append({"id": "mtp_q8", "from": ["mtp.safetensors"], "engine_format": "dmres1", "sha256": None,
                     "note": "the MTP layer: dense matrices by q8_rule, its experts 4-bit affine in memory (derive.cpp derive_mtp)"})
@@ -342,6 +352,12 @@ for pn, pv in q36["profiles"].items():
 profiles["phone-small"]["cache_rule"] = ("locked slab sized at open by the built-in rule (available - in-memory weights - router - 0.3 GB - 0.9 GB margin, "
                                          "clamped to 0.6-8 GB) until this model's footprint beside the cache is measured on the device (the 35B declares a footprint target)")
 profiles["mac"]["drafts"] = {"lookup": False, "head": True, "max": 3}  # measured: drafting.default_note
+# fast mode on the Mac reads the mixed in-memory file (resident.mixed_rule) when the folder holds it; exact keeps the 8-bit
+# one (lossless against it). Measured: resident.mixed_rule.calibration
+profiles["mac"].setdefault("modes", {})["fast"] = dict(
+    profiles["mac"].get("modes", {}).get("fast", {}), resident="resident_q4m",
+    precision="mixed: 4-bit, the matrices of resident.mixed_rule 8-bit",
+    note="fast mode reads the mixed in-memory file when the folder holds it, else this profile's resident (resident_q8); exact mode always reads resident_q8")
 profiles["phone-small"]["precision_detail"] = "4-bit affine, groups of 64 (calibrated when the export exists, else plain)"
 
 
@@ -374,6 +390,11 @@ for pn, e in profiles.items():
     e["bytes"] = None if any(p["bytes"] is None for p in pl) else sum(p["bytes"] for p in pl)
     e["bytes_rule"] = "sum of the listed parts' bytes; moved-store.json is fetched first and is not listed"
     opt, notes = [], []
+    for mn, mv in e.get("modes", {}).items():  # a mode's own in-memory file, where shipped: optional (without it the mode reads the profile's)
+        rd = next((d for d in derived if d["id"] == mv.get("resident") and d.get("path")), None)
+        if rd and rd["id"] != e.get("resident"):
+            opt.append(next(p for p in parts if p["path"] == rd["path"]))
+            notes.append(f"{rd['path']}: the in-memory weights of {mn} mode (profiles.<p>.modes.{mn}.resident); without it {mn} mode reads {e.get('resident', 'resident_q8')}")
     if LITE:  # the light copies: read only by fast mode's mix rule (approx:mix), never by exact mode
         opt += [p for p in parts if p["path"].startswith("store_lite/")]
         notes.append("store_lite/: 4-bit light copies of the experts for fast mode's mix rule (approx:mix); exact mode never reads them")
@@ -414,7 +435,13 @@ m = {
                  "q8_rule": {"matrices": "every 2-D linear with >= 64 outputs and inputs % 64 == 0, except the released router",
                              "quantiser": "mlx_affine", "bits": 8, "group": 64, "input_cast": "f16", "scale_dtype": "f16",
                              "keep_exact": ["mlp.gate", "mlp.shared_expert_gate", "block_inject_weight", "linear_attn.in_proj_a", "linear_attn.in_proj_b"],
-                             "embedding": "not copied: one bf16 row per token is read from resident.safetensors (or embeddings.safetensors)"}},
+                             "embedding": "not copied: one bf16 row per token is read from resident.safetensors (or embeddings.safetensors)"},
+                 "mixed_rule": {"bits": 4, "keep_8bit": ["ahc_d", "ahc_u", "mhc_d", "mhc_u", "fhc_d", "fhc_u", "o", "head"],
+                                "match": "a matrix of the in-memory file (its name without .q / .q4, such as 12.ahc_d or 3.o) whose name equals an entry or ends with '.' and an entry",
+                                "definition": "resident_q4m: every matrix of q8_rule at 4 bits (as resident_q4: plain, or a calibrated export's codes) except those keep_8bit names: "
+                                              "the hyper-connection mixers' down and up matrices (each layer's two and the final one), attention out and the output head, kept at 8 bits exactly as in resident_q8",
+                                "calibration": {"measured": "base M4 MacBook Pro 16 GB, the cross-token router on. Quality, teacher-forced on the 8-bit engine's own 1,100-token continuations of a prose and a code prompt, loss change against all-8-bit exact: fast on the 8-bit file 0.00; every matrix at 4 bits (resident_q4) +0.16 / +0.17 exact, +0.16 / +0.22 fast; one group at 4 bits, the rest at 8: the mixers (ahc_d, ahc_u, mhc_d, mhc_u) +0.14 / +0.10 nats, attention out +0.015 / +0.015, the head +0.008 / +0.007, every other group 0.00 to 0.02; this rule: +0.022 / +0.008 exact, +0.008 / +0.006 fast (top choice equal to exact's on 0.945 / 0.975 of positions). Speed, fast mode, 300 generated tokens, 6.6 GB expert cache, drafting on, median of three runs, prose / code / chat: 34.6 / 35.8 / 33.2 tokens/s on this file against 28.5 / 32.6 / 32.5 on the 8-bit file. The head stays at 8 bits because a verify pass of two positions spends 10.1 ms in a 4-bit head against 4.4 ms in the 8-bit one, and a plain step saves only 0.6 ms with it (the screened head)",
+                                                "status": "the 4-bit matrices are the plain 4-bit set; a calibrated export would replace their codes (ms_derive resident DIR --mixed --from-calibrated FILE)"}}},
     "routers": routers,
     "extras": {"ngram": {"required": True, "files": "ngram/part_{P:02d}.bin", "parts": ngm["parts"], "rows": ngm["rows"], "rows_per_part": ngm["rows_per_part"],
                          "dim": ngm["dim"], "bytes_per_row": ngm["bytes_per_row"], "precision": NG_PREC,

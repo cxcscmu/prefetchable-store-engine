@@ -292,8 +292,9 @@ reads it from the folder by that name.
 
 ## 6. Derived files
 
-The engine runs from files it derives in C++ from the shipped parts: the in-memory weights (`resident_q8`, and the
-4-bit `resident_q4` for memory-limited phones) and the router files. `src/format/derive.h` makes them; `ms_derive`
+The engine runs from files it derives in C++ from the shipped parts: the in-memory weights (`resident_q8`, the
+4-bit `resident_q4` for memory-limited phones, and the mixed `resident_q4m` that a profile's `fast` mode may read) and
+the router files. `src/format/derive.h` makes them; `ms_derive`
 runs the same code from the command line. Each has an entry in the manifest's `derived[]` whose `sha256` is that of
 the whole file a correct derivation writes; a file that does not match is not used.
 
@@ -331,13 +332,14 @@ Every engine-ready file (`dmres1` and `dmr1`) is one container (`DmWriter` and `
 
 The writer reserves the header region, writes the tensors, then writes the header and renames `FILE.tmp` to `FILE`.
 
-### 6.3 In-memory weights: `resident_q8` and `resident_q4`
+### 6.3 In-memory weights: `resident_q8`, `resident_q4` and `resident_q4m`
 
 From `resident.safetensors` (`derive_resident` in `src/format/derive.cpp`):
 
 - `cfg` lines: the family's configuration, built from the manifest, `config.json` and the offset of the embedding
   tensor in its file (`Manifest::engine_cfg`; `manifest_dump DIR` prints them). A 4-bit file adds `cfg resident_bits 4`;
-  an Inkling 2 Mini file adds `cfg fp16_inexact 0`.
+  a mixed file adds `cfg resident_keep_8bit <entries>` after it (the rule's list, comma-separated); an Inkling 2 Mini
+  file adds `cfg fp16_inexact 0`.
 - tensors named `<layer>.<name>` (`0.qkv`, `3.q`, ...) and model-wide names (`head`, `norm`, ...): the family's
   recipe in `derive.cpp`. The large linears become affine matrices (`NAME.q` / `.s` / `.b`; `NAME.q4` at 4 bits);
   the released router, the small gates and the matrices the rule leaves out stay bf16; norms, convolution weights and
@@ -354,6 +356,24 @@ in float32, from the weight cast to f16 (`input_cast` `f16`, Qwen families; stor
 `resident_q4` (Qwen3.6-35B-A3B and Inkling 2 Mini) is the same file with the same matrices at 4 bits; the published ones are made from a calibrated 4-bit
 export (`ms_derive resident DIR --bits 4 --from-calibrated FILE`, [train/README.md](../train/README.md)) and are
 shipped under `derived/`, since the engine does not make them on its own.
+
+`resident_q4m` (Qwen4-35B-A3B) is the mixed file: the same tensors in the same order as `resident_q4`, except that the
+matrices the manifest's `resident.mixed_rule` names stay at 8 bits, their codes, scales and biases (`NAME.q` / `.s` /
+`.b`) exactly as in `resident_q8`. The rule is data: `keep_8bit`, a list of matrix-name suffixes, a matrix (its name
+without `.q` / `.q4`, such as `12.ahc_d`, `3.o` or `head`) being kept when its name equals an entry or ends with `.` and
+an entry; an entry that names no matrix is refused. Qwen4-35B-A3B declares
+`["ahc_d", "ahc_u", "mhc_d", "mhc_u", "fhc_d", "fhc_u", "o", "head"]`: the hyper-connection mixers, attention out and the output head (measured in its manifest's
+`resident.mixed_rule.calibration`). The loader takes `NAME.q4` where present, else `NAME.q`, per matrix, so a mixed file
+needs no other engine change. Two ways make it:
+
+- `ms_derive resident DIR --mixed` from `resident.safetensors` (with `--from-calibrated FILE --out FILE`, the 4-bit
+  matrices from a calibrated export; its entries for the kept matrices are left unused);
+- `ms_derive resident-mixed DIR [--q8 FILE] [--q4 FILE]` from two engine files of the same model (default: the folder's
+  `resident_q8` and `resident_q4`), where `resident.safetensors` is absent: the 8-bit file's tensors for the kept
+  matrices, the 4-bit file's for the rest; every other tensor must be the same bytes in both. The result is
+  byte-identical to the first way's when the 4-bit file was made by the same quantiser (or from the same export).
+
+Like `resident_q4`, it is shipped under `derived/` and the engine does not make it on its own.
 
 ### 6.4 Router files (`dmr1`)
 

@@ -475,6 +475,11 @@ static const char* PUBLISHED_DEFAULTS = R"JSON({
      "max": 3
     },
     "mode": "exact",
+    "modes": {
+     "fast": {
+      "resident": "resident_q4m"
+     }
+    },
     "names": {
      "candidates": 16,
      "rule": "confidence",

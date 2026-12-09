@@ -45,6 +45,13 @@ EOS inside (the hash's EOS rule), 40 tokens (the QSA budget of 16 crossed: the i
         to the folder's (A-F's), --profile none the int8 / min-max ones (different), and with the variants' files absent
         --profile mac falls back to the copy's own files (identical to --profile none); I4 check.py validates store_c3/
         structurally (--quantizer c3) and its min/max mode rejects it (by design), and passes store/ either way
+  J. a manifest declaring resident.mixed_rule (Qwen4-35B-A3B) only: the mixed in-memory file resident_q4m, J1 made from
+     resident.safetensors (ms_derive resident --mixed) and from the 8-bit and 4-bit files (ms_derive resident-mixed),
+     byte for byte the same; J2 its matrices the rule names at 8 bits with resident_q8's bytes, every other one at 4 bits
+     with resident_q4's, every other tensor resident_q8's, cfg resident_keep_8bit the rule's list; J3 dmeng --prec f32
+     with it (--resident) against the reference given its matrices at their own precisions (40 and 300 tokens; the
+     4-bit file the same way, 40 tokens): max |logit diff| <= 1e-4 x max |logit|, every argmax equal; J4 its logits differ
+     from the 8-bit and the 4-bit files'
 """
 import glob, json, os, subprocess, sys, tempfile
 
@@ -268,7 +275,9 @@ def stable_indexer():
     cls.forward = forward
 
 
-def reference(q8):
+def reference(q8, res_path=None):
+    """q8: every in-memory matrix as the engine's 8-bit codes (its derived resident file), else as released (bf16);
+    res_path: every affine matrix of that in-memory file instead, at its own precision (NAME.q 8 bits, NAME.q4 4 bits)"""
     import warnings
 
     warnings.filterwarnings("ignore")
@@ -308,12 +317,25 @@ def reference(q8):
         key = [k for k in sd if k.endswith("ngram_embedding.weight")][0]
         sd[key].copy_(torch.from_numpy(table))
         n8 = 0
-        if q8:  # the engine's 8-bit matrices, dequantised
+        if q8 and res_path is None:  # the engine's 8-bit matrices, dequantised
             for n in tab:
                 if n.endswith(".q"):
                     base = n[:-2]
                     sd[hf_name(base)].copy_(torch.from_numpy(deq(tensor(n), tensor(base + ".s"), tensor(base + ".b"), 8)))
                     n8 += 1
+        elif res_path is not None:  # another in-memory file's matrices (8- and 4-bit), dequantised
+            rh, rt = dmres(res_path)
+            rr = np.fromfile(res_path, dtype=np.uint8)
+
+            def rtensor(n):
+                dt, off, nb, shp = rt[n]
+                return rr[rh + off: rh + off + nb].view({"u8": np.uint8, "f16": np.float16}[dt]).reshape(shp)
+            for n in rt:
+                for sfx, bits in ((".q", 8), (".q4", 4)):
+                    if n.endswith(sfx):
+                        base = n[: -len(sfx)]
+                        sd[hf_name(base)].copy_(torch.from_numpy(deq(rtensor(n), rtensor(base + ".s"), rtensor(base + ".b"), bits)))
+                        n8 += 1
     m.eval()
     return m, n8
 
@@ -806,6 +828,80 @@ if NG_AFF4 or os.path.exists(os.path.join(MOD, "store_c3", "meta.json")):
     for line in o_c3.splitlines():
         if "rel RMS err vs bf16" in line:
             say("      " + line.strip())
+
+MIX = (MAN.get("resident") or {}).get("mixed_rule")
+if MIX:  # J. the mixed in-memory file (resident_q4m), where the manifest declares its rule
+    say("== J. the mixed in-memory file (resident_q4m): resident.mixed_rule's matrices at 8 bits, the rest at 4")
+    KEEP = MIX["keep_8bit"]
+    MSD = os.path.join(os.path.dirname(BIN), "ms_derive")
+    h12 = os.path.basename(resf).split(".")[2]
+    q4f, qa, qb = (os.path.join(TMP, f"{x}.dmres1.{h12}.bin") for x in ("resident_q4", "resident_q4m", "mixed_from_files"))
+    runs = [subprocess.run(c, capture_output=True, text=True) for c in ([MSD, "resident", MOD, "--mixed", "--out", qa],
+                                                                       [MSD, "resident", MOD, "--bits", "4", "--out", q4f],
+                                                                       [MSD, "resident-mixed", MOD, "--q8", resf, "--q4", q4f, "--out", qb])]
+    made = all(r.returncode == 0 for r in runs)
+    ok = made and open(qa, "rb").read() == open(qb, "rb").read()
+    name = "J1 ms_derive resident --mixed (from resident.safetensors) == ms_derive resident-mixed (from the 8-bit and 4-bit files), byte for byte"
+    res[name] = {"pass": ok}
+    say(f"{'PASS' if ok else 'FAIL'}  {name}" + ("" if ok else ": " + "".join(r.stdout[-300:] + r.stderr[-300:] for r in runs)))
+    if not ok:
+        fails.append("J1")
+    if made:
+        def keep8(n):
+            return any(n == e or n.endswith("." + e) for e in KEEP)
+        files = {}
+        for k, f in (("mix", qa), ("q8", resf), ("q4", q4f)):
+            hh, tt = dmres(f)
+            files[k] = (hh, tt, np.fromfile(f, dtype=np.uint8))
+        with open(qa, "rb") as f:
+            head = f.read(1 << 20).split(b"\0")[0].decode().splitlines()
+        cfgm = dict(l.split(" ", 2)[1:] for l in head if l.startswith("cfg "))
+
+        def tb(k, n):
+            hh, tt, rr = files[k]
+            dt, off, nb, shp = tt[n]
+            return rr[hh + off: hh + off + nb]
+        nk = n4 = 0
+        bad = []
+        for n in files["mix"][1]:
+            base, _, sfx = n.rpartition(".")
+            if sfx == "q":
+                nk += 1
+                if not keep8(base):
+                    bad.append(f"{base} at 8 bits, not named by the rule")
+            elif sfx == "q4":
+                n4 += 1
+                if keep8(base):
+                    bad.append(f"{base} at 4 bits, named by the rule")
+            src = "q8" if (base + ".q") in files["mix"][1] and sfx in ("q", "s", "b") else "q4" if (base + ".q4") in files["mix"][1] and sfx in ("q4", "s", "b") else "q8"
+            if n not in files[src][1] or not np.array_equal(tb("mix", n), tb(src, n)):
+                bad.append(f"{n} differs from the {src} file's")
+        ok = not bad and cfgm.get("resident_keep_8bit") == ",".join(KEEP) and cfgm.get("resident_bits") == "4" and nk > 0 and n4 > 0
+        name = f"J2 the mixed file: {nk} matrices at 8 bits (the rule's, bytes as resident_q8's), {n4} at 4 (as resident_q4's), every other tensor as resident_q8's, cfg resident_keep_8bit"
+        res[name] = {"pass": ok}
+        say(f"{'PASS' if ok else 'FAIL'}  {name}" + ("" if ok else ": " + "; ".join(bad[:5]) + f" cfg {cfgm.get('resident_keep_8bit')}"))
+        if not ok:
+            fails.append("J2")
+        mm, nmix = reference(True, qa)
+        say(f"      reference: transformers {REF_NAME}, float32; {nmix} matrices at the mixed file's codes (8- and 4-bit)")
+        g40, _ = dmeng(ids40, "--prec", "f32", "--resident", qa, name="j40")
+        compare("J3 f32 reference path with the mixed in-memory file vs the reference with its precisions, 40 tokens", g40, ref_logits(mm, ids40), 1e-4, rel=True)
+        g300, _ = dmeng(ids300, "--prec", "f32", "--resident", qa, name="j300")
+        compare("J3 f32 reference path with the mixed in-memory file, 300 tokens", g300, ref_logits(mm, ids300), 1e-4, rel=True)
+        del mm
+        m4, _ = reference(True, q4f)
+        g4, _ = dmeng(ids40, "--prec", "f32", "--resident", q4f, name="j4")
+        compare("J3 f32 reference path with the 4-bit in-memory file (resident_q4) vs the reference with its codes, 40 tokens", g4, ref_logits(m4, ids40), 1e-4, rel=True)
+        del m4
+        ok = not np.array_equal(g40, f40) and not np.array_equal(g40, g4)
+        name = "J4 the mixed file's logits differ from the 8-bit file's and from the 4-bit file's (the precisions are the file's)"
+        res[name] = {"pass": ok}
+        say(f"{'PASS' if ok else 'FAIL'}  {name}")
+        if not ok:
+            fails.append("J4")
+        for f in (q4f, qa, qb):
+            if os.path.exists(f):
+                os.remove(f)
 
 say("TINY CHECK FAILED: " + ", ".join(fails) if fails else "TINY CHECK PASSED")
 open(os.path.join(OUT, "tiny_check.txt"), "w").write("\n".join(lines) + "\n")

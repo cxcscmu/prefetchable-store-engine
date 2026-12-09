@@ -46,7 +46,7 @@ bool resolve_model(const std::string& dir, const std::string& resident, Mem res_
   lo.res_mem = res_mem;
   lo.cfg.clear();
   lo.resident_id = resident.empty() ? "resident_q8" : "";  // a given file: its id by the derived naming, else ""
-  for (const char* id : {"resident_q8", "resident_q4"})
+  for (const char* id : {"resident_q8", "resident_q4", "resident_q4m"})
     if (!resident.empty() && resident.substr(resident.rfind('/') + 1).rfind(std::string(id) + ".", 0) == 0) lo.resident_id = id;
   if (!exists(dir + "/moved-store.json")) {  // no manifest: the resident file says everything (the 8-bit one by default)
     lo.resident = resident.empty() ? dir + "/dmeng_resident.bin" : resident;
@@ -78,7 +78,7 @@ bool resolve_model(const std::string& dir, const std::string& resident, Mem res_
   lo.prefill = declared_prefill(dir, family, profile);  // the manifest's "prefill" (else the published), the profile's over it
   if (!resident.empty()) {
     lo.resident = resident;
-    for (const char* id : {"resident_q8", "resident_q4"}) {  // the given file is the manifest's derived file of that id
+    for (const char* id : {"resident_q8", "resident_q4", "resident_q4m"}) {  // the given file is the manifest's derived file of that id
       const ms::Derived* di = m.derived_of(id);
       const ms::Derived* d8 = m.derived_of("resident_q8");
       const ms::Derived dd = di ? *di : ms::Derived{id, "dmres1", "", d8 ? d8->from : std::vector<std::string>{"resident.safetensors"}, ""};

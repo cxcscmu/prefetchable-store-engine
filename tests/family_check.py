@@ -34,7 +34,10 @@ checked):
               drafting where the family has a verify pass; a regenerated reply after screened steps identical
   presets     the precedence (explicit > profile > manifest > built-in) in dmeng, the C API (dm_gate) and dmserve, each
               read back from its "resolved" JSON, and the three front ends printing the same resolved settings (the
-              profile's drafts and the pass width too, a declared default and an explicit request alike)
+              profile's drafts and the pass width too, a declared default and an explicit request alike); the in-memory
+              weights a profile names (phone-small's 4-bit file) and a mode names (a manifest with resident.mixed_rule:
+              the mixed file made two ways byte-identical, opened in that mode only, the fallback without it, an explicit
+              file winning)
   spare       spare memory resolved per mode in dmeng, the C API and dmserve (the phone profile's rule: on from 11 GB of
               physical memory in exact mode, off in fast; the switch forcing it in either mode; no keys on mac and
               phone-small), and a mode change through the C API in one process (each dm_open resolves it for its mode,
@@ -328,6 +331,11 @@ def declared(name, drafts=None, edit=None, no_head=False):
         edit(m2)
     json.dump(m2, open(os.path.join(F, "moved-store.json"), "w"), indent=1)
     return F
+
+
+def resident_bits_of(rid):
+    """the precision every front end reports for an in-memory weights id (presets.h resident_bits_of)"""
+    return 4 if rid in ("resident_q4", "resident_q4m") else 8 if rid == "resident_q8" else 0
 
 
 PB = ["--profile", "mac"] + BASE[2:]  # BASE under the mac profile (the folder's declared defaults apply)
@@ -919,6 +927,78 @@ if wanted("presets"):
                 got = (g.get("resident_bits"), g.get("resident")) if g else r.stderr[-200:]
                 if got != (4, "resident_q4"):
                     bad.append(f"phone-small resident {fe}: {got} != (4, 'resident_q4')")
+            ncell += 1
+        # a mode's own in-memory weights (profiles.<p>.modes.<mode>.resident: Qwen4-35B-A3B's mac reads the mixed file
+        # resident_q4m in fast mode): where the manifest declares resident.mixed_rule and a profile names the mixed file for
+        # a mode, the file made both ways (ms_derive resident --mixed from resident.safetensors; ms_derive resident-mixed
+        # from the 8-bit and 4-bit files) is byte-identical; with it in the folder that mode opens it and the other modes
+        # the profile's file, in all three front ends ("resolved": resident, resident_bits, resident_keep_8bit; "preset":
+        # resident_from); without it the mode falls back to the profile's file; --resident / the C API's resident_bits 8
+        # still win
+        keep = (man.get("resident", {}).get("mixed_rule") or {}).get("keep_8bit")
+        mprof = next(((pn, mn) for pn, pv in man["profiles"].items() for mn, mv in (pv.get("modes") or {}).items()
+                      if mv.get("resident") == "resident_q4m"), None)
+        if keep and mprof:
+            pn, mn = mprof
+            other = "exact" if mn == "fast" else "fast"
+            base_id = man["profiles"][pn].get("resident", "resident_q8")
+            RM = declared("rq4m")
+            r = run([os.path.join(B, "ms_derive"), "resident", RM, "--mixed"])
+            if r.returncode:
+                bad.append(f"ms_derive resident --mixed: {r.stderr[-200:]}")
+            q4tmp, mb = os.path.join(T, "rq4m_q4.bin"), os.path.join(T, "rq4m_b.bin")
+            r1 = run([os.path.join(B, "ms_derive"), "resident", RM, "--bits", "4", "--out", q4tmp])
+            q8f = [os.path.join(RM, ".dmeng", f) for f in os.listdir(os.path.join(RM, ".dmeng")) if f.startswith("resident_q8.")][0]
+            r2 = run([os.path.join(B, "ms_derive"), "resident-mixed", RM, "--q8", q8f, "--q4", q4tmp, "--out", mb])
+            ma = [os.path.join(RM, ".dmeng", f) for f in os.listdir(os.path.join(RM, ".dmeng")) if f.startswith("resident_q4m.")]
+            if r1.returncode or r2.returncode or not ma or open(ma[0], "rb").read() != open(mb, "rb").read():
+                bad.append(f"resident_q4m from resident.safetensors != from the 8-bit and 4-bit files: {(r1.stderr + r2.stderr)[-200:]}")
+            for f in (q4tmp, mb):
+                if os.path.exists(f):
+                    os.remove(f)
+
+            def res_of(fe, fold, mode, extra=()):
+                if os.path.exists(j):
+                    os.remove(j)
+                if fe == "dmeng":
+                    r = run([DMENG, "--model", fold, "--profile", pn, "--mode", mode, "--prompt-file", ip, "--n", "2", "--threads", "2", *extra, "--json", j])
+                    d = json.load(open(j)) if r.returncode == 0 else None
+                    return (d["preset"], d["resolved"]) if d else r.stderr[-200:]
+                if fe == "capi":
+                    r = run([DMGATE, "--model", fold, "--profile", pn, "--mode", mode, "--prompt-ids", ip, "--n", "2", "--threads", "2", "--cache-gb", "auto", *extra, "--json", j])
+                    d = json.load(open(j))["stats"] if r.returncode == 0 else None
+                    if d and (d["policy"].get("resident_bits"), d["policy"].get("resident"), d["policy"].get("resident_keep_8bit")) != \
+                            (d["resolved"].get("resident_bits"), d["resolved"].get("resident"), d["resolved"].get("resident_keep_8bit")):
+                        return "policy and resolved differ: " + str((d["policy"].get("resident_bits"), d["resolved"].get("resident_bits")))
+                    return (d["policy"]["preset"], d["resolved"]) if d else r.stderr[-200:]
+                r = run([DMSERVE, "--model", fold, "--profile", pn, "--mode", mode, "--threads", "2", *extra], inp="", timeout=120)
+                ready = [l for l in r.stdout.splitlines() if l.startswith("READY ")]
+                d = json.loads(ready[0][6:]) if ready else None
+                return (d["preset"], d["resolved"]) if d else r.stderr[-200:]
+
+            q8_rm = q8f
+            cases_r = [(RM, mn, (), (4, "resident_q4m", keep, f"profiles.{pn}.modes.{mn}")),
+                       (RM, other, (), (resident_bits_of(base_id), base_id, None, f"profiles.{pn}")),
+                       (M, mn, (), (resident_bits_of(base_id), base_id, None, f"profiles.{pn}")),  # no mixed file: the profile's
+                       (RM, mn, ("--resident", q8_rm), (8, "resident_q8", None, None))]  # an explicit file wins
+            for fold, mode, extra, want_r in cases_r:
+                for fe in ("dmeng", "capi", "dmserve"):
+                    g = res_of(fe, fold, mode, extra)
+                    if not isinstance(g, tuple):
+                        bad.append(f"{pn} --mode {mode} resident {fe}: {g}")
+                        continue
+                    got_r = (g[1].get("resident_bits"), g[1].get("resident"), g[1].get("resident_keep_8bit"), g[0].get("resident_from") if want_r[3] else None)
+                    if got_r != want_r:
+                        bad.append(f"{pn} --mode {mode}{' (no mixed file)' if fold == M else ''}{' --resident q8' if extra else ''} resident {fe}: {got_r} != {want_r}")
+                    if fold == M and not any("resident_q4m: not in the folder" in n for n in g[0].get("notes", [])):
+                        bad.append(f"{pn} --mode {mode} without the mixed file {fe}: no note of the fallback")
+                ncell += 1
+            if os.path.exists(j):
+                os.remove(j)
+            r = run([DMGATE, "--model", RM, "--profile", pn, "--mode", mn, "--resident-bits", "8", "--prompt-ids", ip, "--n", "2", "--threads", "2", "--cache-gb", "auto", "--json", j])
+            d = json.load(open(j))["stats"]["resolved"] if r.returncode == 0 else {}
+            if (d.get("resident_bits"), d.get("resident")) != (8, "resident_q8"):
+                bad.append(f"{pn} --mode {mn} resident_bits 8 capi: {(d.get('resident_bits'), d.get('resident'))} != (8, 'resident_q8')")
             ncell += 1
         detail = f"{ncell} cells x 3 front ends ({', '.join(man['profiles'])}); priority reads off in the C API's exact mode only (in-token routers): {n_capi_prio} cells"
         verdict("presets", "FAIL" if bad or cross else "PASS", detail + ("" if not bad else " | precedence: " + " || ".join(bad[:6]))

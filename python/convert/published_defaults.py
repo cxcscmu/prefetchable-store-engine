@@ -6,8 +6,8 @@ The engine resolves a run from the folder's moved-store.json; a key the folder's
 with no `profiles`, a folder with no manifest at all run with --profile) is taken from the published manifest of the
 same family (python/convert/<family>/moved-store.json: the weight repo's as published), then from the engine's
 family-neutral built-in values (src/core/presets.cpp). So no per-family value is written in the engine's code: this file
-copies the declared keys (`modes`, `profiles` without their file lists, a profile's own `modes` included, `defaults`,
-`drafting`) into a C++ string.
+copies the declared keys (`modes`, `profiles` without their file lists, a profile's own `modes` included, each mode's
+`engine` and `resident`, `defaults`, `drafting`) into a C++ string.
 --check: exit 1 if the include differs from what the manifests give (tests/tiny_all.sh runs it).
 """
 import json, os, sys
@@ -36,10 +36,11 @@ def engines(modes):
 
 
 def profile(pv):
-    """A profile's run settings: its file lists dropped, its own `modes` (over the model-level ones) as engine strings."""
+    """A profile's run settings: its file lists dropped, its own `modes` (over the model-level ones) as the engine reads
+    them: each mode's engine string and its in-memory weights (`resident`), where declared."""
     e = strip_notes({k: v for k, v in pv.items() if k not in DROP and k != "modes"})
     if "modes" in pv:
-        e["modes"] = engines(pv["modes"])
+        e["modes"] = {k: {kk: v[kk] for kk in ("engine", "resident") if kk in v} for k, v in pv["modes"].items() if "engine" in v or "resident" in v}
     return e
 
 

@@ -734,7 +734,7 @@ int main(int argc, char** argv) {
            r.cache = a.cache_auto ? r.cache : "fixed";
            r.rd_prio = C.cache.rd.prio ? 1 : 0;  // in force
            Resolved x = r.resolved(a.cache_gb);
-           x.set_resident(lo.resident_id);  // the in-memory weights opened
+           x.set_resident(lo.resident_id, lo.resident);  // the in-memory weights opened
            return x.json();
          }()
       << ",\"prefill_declared\":" << prefill_json(lo.prefill) << ",\"screened_head\":" << (screened ? "true" : "false") << ",\"mem\":" << lm.mem_json() << ",\"routers_file_mb\":" << [&] {

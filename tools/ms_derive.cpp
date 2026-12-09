@@ -5,6 +5,12 @@
 //   ms_derive resident DIR [--bits 8|4] [--out FILE] [--ref FILE]   (--bits 4: resident_q4, the 4-bit variant)
 //   ms_derive resident DIR --bits 4 --from-calibrated FILE --out FILE [--ref FILE]
 //       resident_q4 with a calibrated export's codes / scales / biases (derive.h); --out is required (never the cache path)
+//   ms_derive resident DIR --mixed [--from-calibrated FILE --out FILE] [--out FILE] [--ref FILE]
+//       resident_q4m, the mixed file: the matrices the manifest's resident.mixed_rule names at 8 bits, the rest at 4
+//       (with --from-calibrated, those from the calibrated export), from resident.safetensors
+//   ms_derive resident-mixed DIR [--q8 FILE] [--q4 FILE] [--out FILE] [--ref FILE]
+//       resident_q4m from two engine files (default: the folder's resident_q8 and resident_q4), where resident.safetensors
+//       is absent; byte-identical to the line above when the 4-bit file was made by the same quantiser
 //   ms_derive router   DIR ROUTER_ID [--bits 8|4] [--split] [--out FILE] [--ref FILE]
 //   ms_derive router-file ROUTER.safetensors OUT [--bits 8|4] [--split] [--ref FILE]
 //   ms_derive embeddings DIR --out FILE
@@ -33,6 +39,8 @@ static int usage() {
   fprintf(stderr,
           "usage: ms_derive resident DIR [--bits 8|4] [--out FILE] [--ref FILE]\n"
           "       ms_derive resident DIR --bits 4 --from-calibrated FILE --out FILE [--ref FILE]\n"
+          "       ms_derive resident DIR --mixed [--from-calibrated FILE] [--out FILE] [--ref FILE]\n"
+          "       ms_derive resident-mixed DIR [--q8 FILE] [--q4 FILE] [--out FILE] [--ref FILE]\n"
           "       ms_derive router DIR ROUTER_ID [--bits 8|4] [--split] [--out FILE] [--ref FILE]\n"
           "       ms_derive router-file ROUTER.safetensors OUT [--bits 8|4] [--split] [--ref FILE]\n"
           "       ms_derive embeddings DIR --out FILE\n"
@@ -86,26 +94,35 @@ int main(int argc, char** argv) {
   if (argc < 3) return usage();
   std::string cmd = argv[1];
   std::vector<std::string> pos;
-  std::string out, ref, cal;
+  std::string out, ref, cal, q8f, q4f;
   int bits = 8;
-  bool split = false;
+  bool split = false, mixed = false, bits_given = false;
   for (int i = 2; i < argc; i++) {
     std::string a = argv[i];
     if (a == "--out" && i + 1 < argc) out = argv[++i];
+    else if (a == "--q8" && i + 1 < argc) q8f = argv[++i];
+    else if (a == "--q4" && i + 1 < argc) q4f = argv[++i];
+    else if (a == "--mixed") mixed = true;
     else if (a == "--ref" && i + 1 < argc) ref = argv[++i];
     else if (a == "--from-calibrated" && i + 1 < argc) cal = argv[++i];
-    else if (a == "--bits" && i + 1 < argc) bits = atoi(argv[++i]);
+    else if (a == "--bits" && i + 1 < argc) bits = atoi(argv[++i]), bits_given = true;
     else if (a == "--split") split = true;
     else pos.push_back(a);
   }
   if (bits != 8 && bits != 4) return usage();
-  if (!cal.empty() && (cmd != "resident" || bits != 4 || out.empty())) {
-    fprintf(stderr, "--from-calibrated: resident --bits 4 with an explicit --out only\n");
+  if (mixed && (cmd != "resident" || (bits_given && bits != 4))) {
+    fprintf(stderr, "--mixed: resident only, a 4-bit file with the matrices of resident.mixed_rule at 8 bits\n");
     return 2;
   }
+  if (mixed || cmd == "resident-mixed") bits = 4;
+  if (!cal.empty() && (cmd != "resident" || bits != 4 || out.empty())) {
+    fprintf(stderr, "--from-calibrated: resident --bits 4 (or --mixed) with an explicit --out only\n");
+    return 2;
+  }
+  if ((!q8f.empty() || !q4f.empty()) && cmd != "resident-mixed") return usage();
   std::string err, expect_sha;
   DeriveStats st;
-  if (cmd == "resident" || cmd == "router" || cmd == "mtp") {
+  if (cmd == "resident" || cmd == "resident-mixed" || cmd == "router" || cmd == "mtp") {
     if (pos.empty() || (cmd == "router" && pos.size() < 2)) return usage();
     Manifest m;
     if (!m.load(pos[0], err)) {
@@ -117,10 +134,27 @@ int main(int argc, char** argv) {
     if (cmd == "mtp") {
       const Derived* x = m.derived_of("mtp_q8");
       d = x ? *x : Derived{"mtp_q8", "dmres1", "", {"mtp.safetensors"}};
-    } else if (cmd == "resident") {
-      const std::string rid = bits == 4 ? "resident_q4" : "resident_q8";
+    } else if (cmd == "resident" || cmd == "resident-mixed") {
+      const std::string rid = mixed || cmd == "resident-mixed" ? "resident_q4m" : bits == 4 ? "resident_q4" : "resident_q8";
       const Derived* x = m.derived_of(rid);
-      d = x ? *x : Derived{rid, "dmres1", "", {"resident.safetensors"}};
+      const Derived* x8 = m.derived_of("resident_q8");
+      d = x ? *x : Derived{rid, "dmres1", "", rid == "resident_q4m" && x8 ? x8->from : std::vector<std::string>{"resident.safetensors"}};
+      if (cmd == "resident-mixed") {  // the sources: given, else the folder's own 8-bit and 4-bit files
+        for (auto* pr : {&q8f, &q4f}) {
+          if (!pr->empty()) continue;
+          const std::string id = pr == &q8f ? "resident_q8" : "resident_q4";
+          const Derived* y = m.derived_of(id);
+          const Derived dy = y ? *y : Derived{id, "dmres1", "", d.from};
+          std::string f = m.shipped_path(dy);
+          if (f.empty()) f = m.derived_path(dy);
+          uint64_t fsz = 0;
+          if (!file_size(f, fsz)) {
+            fprintf(stderr, "no %s file (%s): give it with --%s FILE\n", id.c_str(), f.c_str(), pr == &q8f ? "q8" : "q4");
+            return 1;
+          }
+          *pr = f;
+        }
+      }
     } else {
       const RouterEntry* r = m.router(pos[1]);
       if (!r) {
@@ -139,8 +173,10 @@ int main(int argc, char** argv) {
     }
     printf("%s -> %s\n", d.id.c_str(), out.c_str());
     if (!cal.empty()) printf("  calibrated 4-bit matrices from %s\n", cal.c_str());
+    if (cmd == "resident-mixed") printf("  from %s (8-bit) and %s (4-bit)\n", q8f.c_str(), q4f.c_str());
     bool ok = cmd == "mtp" ? derive_mtp(m, out, st, err)
-              : cmd == "resident" ? derive_resident(m, out, st, err, bits, cal) : derive_router(src, out, bits, split, st, err);
+              : cmd == "resident" ? derive_resident(m, out, st, err, bits, cal, mixed)
+              : cmd == "resident-mixed" ? derive_resident_mixed(m, q8f, q4f, out, st, err) : derive_router(src, out, bits, split, st, err);
     if (!ok) {
       fprintf(stderr, "failed: %s\n", err.c_str());
       return 1;
