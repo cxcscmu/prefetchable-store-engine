@@ -64,8 +64,19 @@ FEATURES = {
         "output": "z = lin.weight @ x + lin.bias + mlp.2.weight @ gelu(mlp.0.weight @ x + mlp.0.bias) + mlp.2.bias; the top m "
                   "of z name the experts of application a",
     },
+    "deepseek_v41": {
+        "inputs": ["emb", "h_prev", "h_lag"],
+        "layout": "x = [rmsnorm(emb) * emb_norm.weight, h_prev, h_lag]; h_lag absent for layers L < lag",
+        "emb": "the embed row of the token (bf16 widened to f32)",
+        "h": "the MoE block input (ffn_norm(hc_pre(x, attn_pre))); h_prev at layer L for the previous token (zero at "
+             "position 0), h_lag at layer L - lag for this token",
+        "rms_eps": 1.1920929e-07,
+        "activation": "gelu_erf",
+        "output": "z = lin.weight @ x + lin.bias [+ mlp.2.weight @ gelu(mlp.0.weight @ x + mlp.0.bias) + mlp.2.bias]; the "
+                  "top m of z name the experts of layer L",
+    },
 }
-INDEX = {"qwen3_5_moe": "layer", "inkling2_loop": "application"}
+INDEX = {"qwen3_5_moe": "layer", "inkling2_loop": "application", "deepseek_v41": "layer"}
 PARTS = ["emb_norm.weight", "lin.weight", "lin.bias", "mlp.0.weight", "mlp.0.bias", "mlp.2.weight", "mlp.2.bias"]
 XPARTS = ["lin.weight", "lin.bias", "mlp.0.weight", "mlp.0.bias", "mlp.2.weight", "mlp.2.bias"]
 
