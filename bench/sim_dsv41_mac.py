@@ -5,7 +5,7 @@ to replay real multi-domain routing traces (`trace_multidomain.npz`) and real au
 native DSpark 5-token speculative decoding traces (`trace_decode_dspark.npz`).
 
 Usage:
-  python bench/sim_dsv41_mac.py --trace-dir /mnt/weka/shrd/ci/xiaochuan.li/prefetchable-store/dsv41_runs/traces
+  python bench/sim_dsv41_mac.py --trace-dir /path/to/traces
 """
 import argparse
 import ctypes

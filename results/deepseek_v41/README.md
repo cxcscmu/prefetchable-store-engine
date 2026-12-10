@@ -53,3 +53,43 @@ Key takeaways:
 - `dmeng`'s `--evict auto` (`hazard_pool`) beats `lru_caps` by **+14.4%** (`6.83` vs. `5.97 tok/s` on M4 Max 64 GB).
 - Metal GPU decode is the highest-ROI infrastructure upgrade (**+48% to +153%** exact).
 - Uncalibrated `DSpark` (`thr=0`, `46.4%` precision) hurts SSD-bound 32–64 GB Macs due to rejected-draft reads; gating with `DSparkConfidenceHead` (`thr=0.70–0.85`) lifts precision to **`88.3%–93.4%`** and yields strong wins on 128–192 GB Macs and code/agent workloads.
+
+## 5. How We Run & Deploy DeepSeek-V4.1-Flash
+
+### Memory Layout (Active in RAM vs. Cold on SSD)
+DeepSeek-V4.1-Flash has ~510 GB of total release weights (`40` MoE layers × `384` native MXFP4 experts + `202.8 GB` FP8 Engram tables at layers `[1, 14]`), of which only a small subset is active per token (`K=6` routed experts/layer + `24` hashed Engram rows/layer):
+
+| Component | Location | Footprint | Runtime Mechanism |
+| --- | --- | ---: | --- |
+| **Routed experts** (`40 × 384`, MXFP4) | **SSD** (`store/layer_00..39.bin`) | 288.9 GB | 16 KB page-aligned records (`18.81 MB`/expert); streamed asynchronously into a RAM LRU/hazard cache via `pread` |
+| **Engram FP8 tables** (layers `1`, `14`) | **SSD** (`engram/` via `RowStore`) | 202.8 GB | Token-ID n-gram hash addresses known at token start (`~6.4 KB`/layer read per token) |
+| **Input embeddings** (`embed_tokens`, bf16) | **SSD** (`embeddings.safetensors`) | 1.3 GB | `EmbedRows` reads 1 row (`10 KB`) per token |
+| **Always-active weights** (attention, mHC, 40 shared experts, `lm_head`, norms, released routers) | **RAM** (`resident_q8.dmres1`) | ~6.0 GB | 8-bit MLX-affine resident file derived from `resident.safetensors` |
+| **Trained prediction router** (`lin_k8` / `full_k*_h512`) | **RAM** (`router.*.q8.dmr1`) | 0.23–0.55 GB | 8-bit engine router derived from `.safetensors` container (`~0.12–0.28 GB` at 4-bit) |
+| **Expert cache slab** (`--cache-gb`) | **RAM** (remaining free memory) | Configurable | Online hazard eviction (`--evict auto`), priority urgent > prefetch SSD reader queue |
+
+### Technologies Used
+1. **Frozen-Backbone Lag-`k` Prediction Routers (`train/router_deepseek_v41_pp.py`):** Per-layer linear or 512-hidden MLP heads on `[rmsnorm(emb) * w, h_prev, h_lag]` trained with KL divergence against the frozen backbone's top-6 routing distribution using 8-stage zero-bubble pipeline parallelism and TileLang FP4 MoE kernels (`12.4×` faster than single-process).
+2. **Asynchronous Prefetching & Exact Verification (`dmeng` architecture):** At token start and layer `L`, the prediction router names likely experts `k` layers ahead so SSD reader threads overlap reads with intermediate layer compute. The model's own frozen router still makes every final choice: `exact` mode waits on misses for bit-identical outputs, while `fast` mode skips low-weight uncached experts.
+3. **Optional Speculative Decoding (`DSpark` + `LookupSource`):** DeepSeek-V4.1-Flash ships with a 3-layer, 5-token `DSpark` draft head (`mtp.0..2`) and a built-in `DSparkConfidenceHead`; gating draft length by confidence (`thr=0.70–0.85`) avoids SSD waste from rejected tokens while amortizing reads across accepted multi-token verify batches.
+
+### Current Workflow & Distributing the Trained Routers
+1. **Training / Trace Capture (multi-GPU Linux):**
+   ```bash
+   # Train all 9 router variants (8x GPU, 8-stage PP)
+   torchrun --standalone --nnodes=1 --nproc_per_node=8 train/router_deepseek_v41_pp.py
+
+   # Capture real multi-domain + native DSpark traces & run Mac deployment simulator
+   MODEL_SRC=/path/to/DeepSeek-V4.1-Flash DATA_DIR=/path/to/data EXPORT_DIR=/path/to/export \
+     OUT_DIR=/path/to/traces torchrun --standalone --nnodes=1 --nproc_per_node=8 bench/capture_dsv41_traces.py
+   python bench/sim_dsv41_mac.py --trace-dir /path/to/traces
+   ```
+2. **Packaging & Hosting Trained Routers (Hugging Face, not GitHub):**
+   The 9 trained fp32 router `.npz` exports total ~14 GB (~0.44–1.11 GB each in fp16; ~0.23–0.55 GB in 8-bit `dmr1`), so they should be published in a **Hugging Face weight repository** rather than committed to GitHub. Convert them into the standard `moved-store` router containers via `train/export_routers.py`:
+   ```bash
+   python train/export_routers.py fp16 /path/to/export/dsv41_router_*.npz
+   python train/export_routers.py container deepseek_v41 /path/to/model_dir /path/to/export --run dsv41_r_main
+   ```
+3. **Engine Integration (Follow-up PR for Live Apple Silicon Inference):**
+   To run live inference through `build/dmeng` on Apple Silicon, the follow-up PR adds the `deepseek_v41` SSD store converter (`python/convert/deepseek_v41/`), native `MXFP4` (`mxfp4_g32`) + `sqrt(softplus)` / Clamped SwiGLU MoE support in `src/core/`, and the `src/models/deepseek_v41/` forward pass (following `src/models/qwen4_exp/`).
+

@@ -31,17 +31,17 @@ from transformers import AutoTokenizer
 E = os.environ.get
 
 REPO = E("REPO", "deepseek-ai/DeepSeek-V4.1-Flash")
-SRC = E(
-    "MODEL_SRC",
-    "/mnt/weka/shrd/ci/xiaochuan.li/prefetchable-store-cache/huggingface/hub/"
-    "models--deepseek-ai--DeepSeek-V4.1-Flash/snapshots/314113f8a7dadb388215396ba5fbee2c610a04d6",
-)
-DATA_DIR = E("DATA_DIR", "/mnt/weka/shrd/ci/xiaochuan.li/prefetchable-store/dsv41_runs/r_main/data")
-EXPORT_DIR = E("EXPORT_DIR", "/mnt/weka/shrd/ci/xiaochuan.li/prefetchable-store/dsv41_runs/r_main/export")
-OUT_DIR = E("OUT_DIR", "/mnt/weka/shrd/ci/xiaochuan.li/prefetchable-store/dsv41_runs/traces")
+SRC = E("MODEL_SRC", "")
+DATA_DIR = E("DATA_DIR", "")
+EXPORT_DIR = E("EXPORT_DIR", "")
+OUT_DIR = E("OUT_DIR", "./dsv41_traces")
 DONE_FILE = E("DONE_FILE", os.path.join(OUT_DIR, "DONE"))
 
 TINY = bool(int(E("TINY", "0")))
+if not SRC:
+    raise ValueError("Set MODEL_SRC to the local DeepSeek-V4.1-Flash snapshot directory.")
+if not TINY and (not DATA_DIR or not EXPORT_DIR):
+    raise ValueError("Set DATA_DIR and EXPORT_DIR to the training data and exported router .npz directories.")
 DOMAINS = ["wiki", "web", "chat", "code", "agent"]
 N_WIN = int(E("N_WIN", "1" if TINY else "4"))         # windows per domain in Part A (4 x 1024 = 4096 tok/domain)
 SEQ = int(E("SEQ", "64" if TINY else "1024"))
