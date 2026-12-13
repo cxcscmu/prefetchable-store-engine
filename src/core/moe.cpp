@@ -4,8 +4,11 @@
 // format come from the step's MoeView and the store's record formats.
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstring>
 #include <cstdlib>
+#include <fcntl.h>
+#include <unistd.h>
 
 #include <arm_neon.h>
 
@@ -212,6 +215,11 @@ bool Core::init(const ModelInfo& info, const CoreOpts& opts, const std::string& 
   nwait_unnamed_step.assign(steps, 0);
   holds.assign(mi.layers, {});
   used_tok.assign(mi.layers, {});
+  if (const char* cp = getenv("DMENG_COMP_PATH")) {
+    comp.load(cp, mi.layers, H);
+  } else {
+    comp.load(dir + "/comp.bin", mi.layers, H);
+  }
   return true;
 }
 
@@ -1453,6 +1461,7 @@ void Core::approx(int step, const float* x, float* y, const MoeView& v) {
   ns.n_lite += nlite;
   stage_mark(ST_MOE_COMBINE);
   combine(v, wf, rows, nf, shw_, y);
+  if (comp.loaded) comp.add(L, x, y);
   for (int i = 0; i < nf && i < K; i++) {
     used[(size_t)step * K + i] = set[i];
     uw[(size_t)step * K + i] = wf[i];
@@ -1506,6 +1515,75 @@ void Core::approx(int step, const float* x, float* y, const MoeView& v) {
     t.pf += ms_since(tp);
   }
   t.cache += ms_since(t3);
+}
+
+bool Core::ResComp::load(const std::string& path, int expect_nl, int expect_d) {
+  loaded = false;
+  int fd = open(path.c_str(), O_RDONLY);
+  if (fd < 0) return false;
+  uint32_t hdr[4] = {0, 0, 0, 0};
+  if (pread(fd, hdr, sizeof(hdr), 0) != (ssize_t)sizeof(hdr) || hdr[0] != 0x444D4331u ||
+      (int)hdr[1] != expect_nl || (int)hdr[2] != expect_d || hdr[3] == 0) {
+    close(fd);
+    return false;
+  }
+  nl = (int)hdr[1];
+  d = (int)hdr[2];
+  inter = (int)hdr[3];
+  const size_t n_elems = (size_t)nl * 3 * (size_t)inter * (size_t)d;
+  w.resize(n_elems);
+  size_t got = 0, want = n_elems * sizeof(_Float16);
+  uint8_t* dst = (uint8_t*)w.data();
+  while (got < want) {
+    ssize_t r = pread(fd, dst + got, want - got, (off_t)sizeof(hdr) + (off_t)got);
+    if (r <= 0) break;
+    got += (size_t)r;
+  }
+  close(fd);
+  if (got != want) {
+    w.clear();
+    return false;
+  }
+  loaded = true;
+  return true;
+}
+
+void Core::ResComp::add(int L, const float* x, float* y) const {
+  if (!loaded || L < 0 || L >= nl) return;
+  const size_t mat_elems = (size_t)inter * (size_t)d;
+  const _Float16* wg = w.data() + (size_t)L * 3 * mat_elems;
+  const _Float16* wu = wg + mat_elems;
+  const _Float16* wd = wu + mat_elems;
+  static thread_local std::vector<float> act;
+  act.resize(inter);
+  const int d4 = d & ~3;
+  for (int i = 0; i < inter; i++) {
+    const _Float16* gr = wg + (size_t)i * d;
+    const _Float16* ur = wu + (size_t)i * d;
+    float32x4_t vg = vdupq_n_f32(0.f), vu = vdupq_n_f32(0.f);
+    for (int j = 0; j < d4; j += 4) {
+      float32x4_t vx = vld1q_f32(x + j);
+      vg = vfmaq_f32(vg, vx, vcvt_f32_f16(vld1_f16((const __fp16*)(gr + j))));
+      vu = vfmaq_f32(vu, vx, vcvt_f32_f16(vld1_f16((const __fp16*)(ur + j))));
+    }
+    float sg = vaddvq_f32(vg), su = vaddvq_f32(vu);
+    for (int j = d4; j < d; j++) {
+      sg += x[j] * (float)gr[j];
+      su += x[j] * (float)ur[j];
+    }
+    act[i] = (sg / (1.f + std::exp(-sg))) * su;
+  }
+  for (int j = 0; j < d; j++) {
+    const _Float16* dr = wd + (size_t)j * inter;
+    float32x4_t vd = vdupq_n_f32(0.f);
+    const int i4 = inter & ~3;
+    for (int i = 0; i < i4; i += 4) {
+      vd = vfmaq_f32(vd, vld1q_f32(act.data() + i), vcvt_f32_f16(vld1_f16((const __fp16*)(dr + i))));
+    }
+    float sd = vaddvq_f32(vd);
+    for (int i = i4; i < inter; i++) sd += act[i] * (float)dr[i];
+    y[j] += sd;
+  }
 }
 
 }  // namespace dm

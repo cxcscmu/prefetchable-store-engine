@@ -185,3 +185,7 @@ target_compile_options(bench_prog_2plane PRIVATE ${DM_ARCH} ${DM_CONTRACT} -Wall
 # Paper 2 Step 4: Real 2-Plane Progressive SSD + Split Cache Benchmark
 add_executable(bench_2plane_store tests/kernels/bench_2plane_store.cpp)
 target_compile_options(bench_2plane_store PRIVATE ${DM_ARCH} ${DM_CONTRACT} -Wall)
+
+# Paper 2 Step 4: Standalone 2-Plane Store Repacker
+add_executable(repack_2plane tools/repack_2plane.cpp)
+target_compile_options(repack_2plane PRIVATE ${DM_ARCH} ${DM_CONTRACT} -Wall)

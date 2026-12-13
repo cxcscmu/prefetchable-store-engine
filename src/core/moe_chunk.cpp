@@ -725,7 +725,7 @@ void Core::moe_chunk(int step, int n, const float* const* x, float* const* y, co
   // ---- the fast prompt path (moe_half): once every record of the union has landed, the experts and the combination on the
   // GPU in half precision; a pass it cannot take runs the exact path below
   bool half_done = false;
-  if (moe_half && !deferred && !o.ref && v.act == MoeView::SWIGLU && !(ns.on && ns.prog_fine > 0)) {
+  if (moe_half && !deferred && !o.ref && v.act == MoeView::SWIGLU) {
     // in waves as the records land (a pipelined union: chunks of 24 computed while the next are read): wait
     // until 24 more (or the rest) have landed, give them to the GPU without waiting for it, repeat; the shared expert with
     // the first wave
@@ -755,6 +755,11 @@ void Core::moe_chunk(int step, int n, const float* const* x, float* const* y, co
       for (int q : take) {  // (moved to the front of the remaining entries: the union's order is free)
         Chunk::Ent& E = C.ent[q];
         F.mats(cache.rec(L, E.slot), E.gu, E.up, E.dn);
+        if (ns.on && ns.prog_fine > 0 && E.min_rank >= ns.prog_fine && E.gu.kind == Weight::AFF4) {
+          E.gu.kind = Weight::AFF4_MSB2;
+          if (E.up.kind == Weight::AFF4) E.up.kind = Weight::AFF4_MSB2;
+          E.dn.kind = Weight::AFF4_MSB2;
+        }
         E.inter = F.I;
         E.done = true;
         GpuHalf::Exp& X = ex[q];
@@ -941,6 +946,7 @@ void Core::moe_chunk(int step, int n, const float* const* x, float* const* y, co
     }
   });
   }
+  if (ns.on && comp.loaded) parallel_for(*pool, n, [&](int i) { comp.add(L, x[i], y[i]); });
   if (pk_out) std::copy(C.pk.begin(), C.pk.begin() + (size_t)n * K, pk_out);
   if (w_out) std::copy(C.pw.begin(), C.pw.begin() + (size_t)n * K, w_out);
   std::copy(C.pk.begin() + (size_t)(n - 1) * K, C.pk.begin() + (size_t)n * K, picks.data() + (size_t)step * K);

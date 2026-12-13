@@ -53,6 +53,12 @@ struct WReg {
           const uint v = c[i][q];
           for (uint t = 0; t < 4; t++) dst[16 * i + 4 * q + t] = half(fma(float((v >> (8 * t)) & 255u), s, b));
         }
+    } else if (fmt == 2) {
+      for (uint i = 0; i < WPT / 32; i++)
+        for (uint q = 0; q < 4; q++) {
+          const uint v = c[i][q];
+          for (uint t = 0; t < 8; t++) dst[32 * i + 8 * q + t] = half(fma(float((v >> (4 * t)) & 12u) + 1.5f, s, b));
+        }
     } else {
       for (uint i = 0; i < WPT / 32; i++)
         for (uint q = 0; q < 4; q++) {
@@ -419,7 +425,7 @@ struct HImpl {
     return -1;
   }
   int find_w(const Weight& w) const {  // one buffer holding the codes, scales and biases
-    if ((w.kind != Weight::AFF8 && w.kind != Weight::AFF4) || w.cols % 64) return -1;
+    if ((w.kind != Weight::AFF8 && w.kind != Weight::AFF4 && w.kind != Weight::AFF4_MSB2) || w.cols % 64) return -1;
     const size_t cb = (size_t)w.rows * (w.kind == Weight::AFF8 ? w.cols : w.cols / 2), sb = (size_t)w.rows * (w.cols / 64) * 2;
     for (size_t i = 0; i < wb.size(); i++) {
       auto in = [&](const void* p, size_t nb) { return (const uint8_t*)p >= wb[i].base && (const uint8_t*)p + nb <= wb[i].base + wb[i].len; };
@@ -455,7 +461,7 @@ struct HImpl {
     j.R = (uint32_t)R;
     j.K = (uint32_t)g.cols;
     j.N = (uint32_t)n;
-    j.fmt = g.kind == Weight::AFF8 ? 8 : 4;
+    j.fmt = g.kind == Weight::AFF8 ? 8 : (g.kind == Weight::AFF4_MSB2 ? 2 : 4);
     j.tr = (uint32_t)((R + TRv[mode][var] - 1) / TRv[mode][var]);
     j.nq = (uint32_t)((n + TQv[var] - 1) / TQv[var]);
     j.ks = 1;

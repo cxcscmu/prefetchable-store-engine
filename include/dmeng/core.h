@@ -382,6 +382,15 @@ class Core {
   bool looped(int step) const { return mi.step_pass[step] >= 0; }
   void reset_stats();                 // cache, approximate mode, per-step counters, times
 
+  // Optional Resident SwiGLU Compensator (comp.bin or DMENG_COMP_PATH): adds compact dense compensation in approx mode.
+  struct ResComp {
+    bool loaded = false;
+    int nl = 0, d = 0, inter = 0;
+    std::vector<_Float16> w;  // [nl] layers of: gate [inter, d], up [inter, d], down [d, inter]
+    bool load(const std::string& path, int expect_nl, int expect_d);
+    void add(int L, const float* x, float* y) const;
+  } comp;
+
  private:
   using ExpJob = ExpertJob;
   std::vector<XBuf> act;              // [K + 1] expert activations, quantised (K = shared expert)
