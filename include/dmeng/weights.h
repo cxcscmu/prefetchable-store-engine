@@ -41,7 +41,7 @@ Mem mem_of(const std::string& s);  // "plain" | "mlock" | "purgeable" | "file"
 // One matrix [rows = outputs, cols = inputs] over stored bytes. The quantised kinds share the kernels' Fmt numbering.
 struct Weight {
   // AFF8S: AFF8 with its code bytes split into nibble planes in place (aff8s_split; the screened head, screen_head.h)
-  enum Kind : int { NONE = -1, AFF4 = 0, AFF8 = 1, NVFP4 = 2, MXFP8 = 3, BF16 = 4, F32 = 5, AFF8S = 6, FP8B = 7 };  // FP8B: kernels.h
+  enum Kind : int { NONE = -1, AFF4 = 0, AFF8 = 1, NVFP4 = 2, MXFP8 = 3, BF16 = 4, F32 = 5, AFF8S = 6, FP8B = 7, AFF4_MSB2 = 8 };  // FP8B: kernels.h
   Kind kind = NONE;
   int rows = 0, cols = 0;
   const uint8_t* c = nullptr;  // codes (quantised kinds)
@@ -51,7 +51,7 @@ struct Weight {
   float gmul = 1.f;            // NVFP4 per-matrix global multiplier
   int srows = 0;               // AFF8S: the rows the split was laid out for (a view may cut rows; the layout keeps these)
   bool s32 = false;            // FP8B: fp32 block scales (else bf16)
-  bool quantised() const { return (kind >= AFF4 && kind <= MXFP8) || kind == AFF8S || kind == FP8B; }  // needs a prepared XQ input
+  bool quantised() const { return (kind >= AFF4 && kind <= MXFP8) || kind == AFF8S || kind == FP8B || kind == AFF4_MSB2; }  // needs a prepared XQ input
   size_t bytes() const;                                             // bytes a full pass reads
 };
 

@@ -35,6 +35,7 @@ struct Core::Chunk {
     int e, slot;
     Weight gu, up, dn;
     int inter;
+    int min_rank = MAXK;
     std::vector<int> users;  // row index i * (K + 1) + j
     XQB xg, xd;              // packed inputs (NVFP4 with >= PACK_MIN users)
     std::vector<int> gpos;   // the users' positions (the GPU reads them from the chunk's packed input: Chunk::xall)
@@ -246,6 +247,14 @@ void Core::moe_chunk(int step, int n, const float* const* x, float* const* y, co
     if (nh) nh->chunk_rows(*this, step, n, xq.data(), x, jr);  // the routers' rows for a later step, same fork-join
     run_rows_n(*pool, jr.data(), (int)jr.size(), 16, o.ref, &t.bytes_res);
   }
+  const bool do_sticky = ns.on && ns.sticky_beta > 0 && !(force && pos < force_n);
+  const bool unbias_w = do_sticky && ns.sticky_unbiasw != 0;
+  float bL = 0.f;
+  if (do_sticky) {
+    const float scale = !ns.sticky_depth ? 1.0f :
+        (L < mi.layers / 4 ? 0.70f : L < mi.layers / 2 ? 0.85f : L < (3 * mi.layers) / 4 ? 1.35f : 1.00f);
+    bL = (float)(ns.sticky_beta * scale);
+  }
   parallel_for(*pool, n, [&](int i) {  // each position's own routing
     float* lg_ = C.lg.data() + (size_t)i * (NE + 1);
     float* sc_ = C.sc.data() + (size_t)i * NE;
@@ -253,14 +262,23 @@ void Core::moe_chunk(int step, int n, const float* const* x, float* const* y, co
     int32_t* pk = C.pk.data() + (size_t)i * K;
     float* w = C.pw.data() + (size_t)i * K;
     static thread_local std::vector<int> ord_;
+    static thread_local std::vector<float> lg_raw_;
     ord_.resize(NE);
     for (int e = 0; e < NE; e++) ord_[e] = e;
     if (v.rule == MoeView::SOFTMAX_TOPK_RENORM) {  // = Core::route
+      if (do_sticky) {
+        if (unbias_w) lg_raw_.assign(lg_, lg_ + NE);
+        for (int e = 0; e < NE; e++) {
+          const int s = cache.slot_of(L, e);
+          if (s >= 0 && cache.ready(L, s)) lg_[e] += bL;
+        }
+      }
+      std::partial_sort(ord_.begin(), ord_.begin() + K, ord_.end(), [&](int a, int b) { return lg_[a] > lg_[b] || (lg_[a] == lg_[b] && a < b); });
+      if (do_sticky && unbias_w) std::copy(lg_raw_.begin(), lg_raw_.end(), lg_);
       float mx = -INFINITY;
       for (int e = 0; e < NE; e++) mx = std::max(mx, lg_[e]);
       double zsum = 0;
       for (int e = 0; e < NE; e++) zsum += std::exp((double)(lg_[e] - mx));
-      std::partial_sort(ord_.begin(), ord_.begin() + K, ord_.end(), [&](int a, int b) { return lg_[a] > lg_[b] || (lg_[a] == lg_[b] && a < b); });
       C.shw[i] = v.shared ? sigm(lg_[NE]) : 0.f;
       for (int j = 0; j < K; j++) pk[j] = ord_[j];
       double s = 0;  // = Core::weights
@@ -275,6 +293,10 @@ void Core::moe_chunk(int step, int n, const float* const* x, float* const* y, co
         float yv = 1.f / (1.f + std::exp(std::fabs(lg_[e])));
         sc_[e] = lg_[e] < 0 ? yv : 1.f - yv;
         bz_[e] = sc_[e] + v.router_bias[e];
+        if (do_sticky) {
+          const int s = cache.slot_of(L, e);
+          if (s >= 0 && cache.ready(L, s)) bz_[e] += bL;
+        }
       }
       std::partial_sort(ord_.begin(), ord_.begin() + K, ord_.end(), [&](int a, int b) { return bz_[a] > bz_[b] || (bz_[a] == bz_[b] && a < b); });
       C.shw[i] = 0.f;
@@ -308,6 +330,7 @@ void Core::moe_chunk(int step, int n, const float* const* x, float* const* y, co
     C.keep.assign((size_t)n * K, 0);
     if (step == 0 || (int)C.wtok.size() != n) C.wtok.assign(n, 0.0);
     keep = C.keep.data();
+    const int k_eff = (ns.k1 > 0 && ns.k1 < K) ? ns.k1 : K;
     const float wscale = v.rule == MoeView::SOFTMAX_TOPK_RENORM ? 1.f : v.route_scale;
     std::vector<uint8_t> rd(NE, 0);
     for (int i = 0; i < n; i++) {
@@ -315,7 +338,7 @@ void Core::moe_chunk(int step, int n, const float* const* x, float* const* y, co
       const float* w = C.pw.data() + (size_t)i * K;
       bool must[MAXK] = {false}, miss[MAXK] = {false};
       double mass = 0;
-      for (int j = 0; j < K; j++) {
+      for (int j = 0; j < k_eff; j++) {
         if (cache.slot_for_use(L, pk[j]) >= 0) continue;
         miss[j] = true;
         const double f = w[j] / wscale;
@@ -324,13 +347,13 @@ void Core::moe_chunk(int step, int n, const float* const* x, float* const* y, co
       }
       while (mass > ns.read_mass) {
         int b = -1;
-        for (int j = 0; j < K; j++)
+        for (int j = 0; j < k_eff; j++)
           if (miss[j] && !must[j] && (b < 0 || w[j] > w[b])) b = j;
         if (b < 0) break;
         must[b] = true;
         mass -= w[b] / wscale;
       }
-      for (int j = 0; j < K; j++) {
+      for (int j = 0; j < k_eff; j++) {
         if (!miss[j] || must[j]) keep[(size_t)i * K + j] = 1;
         if (must[j]) rd[pk[j]] = 1;
       }
@@ -338,7 +361,7 @@ void Core::moe_chunk(int step, int n, const float* const* x, float* const* y, co
     for (int i = 0; i < n; i++)
       for (int j = 0; j < K; j++) {
         const size_t r = (size_t)i * K + j;
-        if (!keep[r] && rd[C.pk[r]]) keep[r] = 1;
+        if (j < k_eff && !keep[r] && rd[C.pk[r]]) keep[r] = 1;
         if (!keep[r]) {
           const double f = C.pw[r] / wscale;
           S.n_miss++;
@@ -426,7 +449,8 @@ void Core::moe_chunk(int step, int n, const float* const* x, float* const* y, co
           if (s < 0) {  // still none: this entry and every later miss of the union run in a later batch
             E.slot = -2;
             deferred++;
-            C.ent[q].users.push_back(i * R + j);
+            C.ent[q].min_rank = std::min(C.ent[q].min_rank, j);
+      C.ent[q].users.push_back(i * R + j);
             continue;
           }
           if (cache.mem == Mem::PURGEABLE) cache.touch_nonvolatile(L, s);
@@ -440,6 +464,7 @@ void Core::moe_chunk(int step, int n, const float* const* x, float* const* y, co
         S.n_hit++;  // a repeat inside the chunk: in memory by the time it is computed
         S.n_hit_r[reg]++;
       }
+      C.ent[q].min_rank = std::min(C.ent[q].min_rank, j);
       C.ent[q].users.push_back(i * R + j);
     }
   }
@@ -700,7 +725,7 @@ void Core::moe_chunk(int step, int n, const float* const* x, float* const* y, co
   // ---- the fast prompt path (moe_half): once every record of the union has landed, the experts and the combination on the
   // GPU in half precision; a pass it cannot take runs the exact path below
   bool half_done = false;
-  if (moe_half && !deferred && !o.ref && v.act == MoeView::SWIGLU) {
+  if (moe_half && !deferred && !o.ref && v.act == MoeView::SWIGLU && !(ns.on && ns.prog_fine > 0)) {
     // in waves as the records land (a pipelined union: chunks of 24 computed while the next are read): wait
     // until 24 more (or the rest) have landed, give them to the GPU without waiting for it, repeat; the shared expert with
     // the first wave
@@ -797,6 +822,11 @@ void Core::moe_chunk(int step, int n, const float* const* x, float* const* y, co
   };
   auto prepare = [&](Chunk::Ent& E) {  // the record's matrices (landed) and its kernel choice
     F.mats(cache.rec(L, E.slot), E.gu, E.up, E.dn);
+    if (ns.on && ns.prog_fine > 0 && E.min_rank >= ns.prog_fine && E.gu.kind == Weight::AFF4) {
+      E.gu.kind = Weight::AFF4_MSB2;
+      if (E.up.kind == Weight::AFF4) E.up.kind = Weight::AFF4_MSB2;
+      E.dn.kind = Weight::AFF4_MSB2;
+    }
     E.inter = F.I;
     pack(E);
   };

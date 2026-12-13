@@ -51,6 +51,11 @@ bool Approx::preset(const std::string& spec) {
   late_ms = 1000;  // a missing pick of weight <= 0.1 is left out (no substitute, no renormalisation of the kept weights);
   read_w = 0.1;    // a pick in flight is waited for
   read_mass = 2;
+  sticky_beta = 0;
+  sticky_depth = 0;
+  k1 = 0;
+  sticky_unbiasw = 1;
+  prog_fine = 0;
   for (size_t i = c == std::string::npos ? spec.size() : c + 1; i < spec.size();) {
     size_t j = spec.find(':', i);
     if (j == std::string::npos) j = spec.size();
@@ -68,6 +73,11 @@ bool Approx::preset(const std::string& spec) {
     else if (mix && k == "k8n" && v >= 0 && v == std::floor(v)) k8n = (int)v;
     else if (mix && k == "share" && v > 0 && v < 1) share = v;
     else if (k == "late" && (v < 0 || v >= 1000)) late_ms = v;  // waited for (>= 1000, the default) or not (< 0)
+    else if (k == "beta" && v >= 0) sticky_beta = v;
+    else if (k == "depth" && (v == 0 || v == 1)) sticky_depth = (int)v;
+    else if (k == "k1" && v >= 0 && v <= MAXK && v == std::floor(v)) k1 = (int)v;
+    else if (k == "unbiasw" && (v == 0 || v == 1)) sticky_unbiasw = (int)v;
+    else if (k == "prog" && v >= 0 && v <= MAXK && v == std::floor(v)) prog_fine = (int)v;
     else return false;
     i = j + 1;
   }
@@ -320,23 +330,47 @@ void Core::route(const MoeView& v, int step) {
   float* w = pw.data() + (size_t)step * K;
   for (int e = 0; e < NE; e++) ord[e] = e;
   const bool forced = force && pos < force_n;
+  static thread_local std::vector<float> lg_raw;
+  const bool do_sticky = ns.on && ns.sticky_beta > 0 && !forced;
+  const bool unbias_w = do_sticky && ns.sticky_unbiasw != 0;
+  float bL = 0.f;
+  if (do_sticky) {
+    const int L = mi.step_layer[step];
+    const float scale = !ns.sticky_depth ? 1.0f :
+        (L < mi.layers / 4 ? 0.70f : L < mi.layers / 2 ? 0.85f : L < (3 * mi.layers) / 4 ? 1.35f : 1.00f);
+    bL = (float)(ns.sticky_beta * scale);
+  }
   if (v.rule == MoeView::SOFTMAX_TOPK_RENORM) {
     // softmax over all experts (sum in double), top-K (ties: lower index), renormalised
+    if (do_sticky) {
+      if (unbias_w) lg_raw.assign(lg.begin(), lg.begin() + NE);
+      const int L = mi.step_layer[step];
+      for (int e = 0; e < NE; e++) {
+        const int s = cache.slot_of(L, e);
+        if (s >= 0 && cache.ready(L, s)) lg[e] += bL;
+      }
+    }
+    std::partial_sort(ord.begin(), ord.begin() + K, ord.end(),
+                      [&](int a, int b) { return lg[a] > lg[b] || (lg[a] == lg[b] && a < b); });
+    if (do_sticky && unbias_w) std::copy(lg_raw.begin(), lg_raw.end(), lg.begin());
     float mx = -INFINITY;
     for (int e = 0; e < NE; e++) mx = std::max(mx, lg[e]);
     double zsum = 0;
     for (int e = 0; e < NE; e++) zsum += std::exp((double)(lg[e] - mx));
     mx_ = mx;
     zsum_ = zsum;
-    std::partial_sort(ord.begin(), ord.begin() + K, ord.end(),
-                      [&](int a, int b) { return lg[a] > lg[b] || (lg[a] == lg[b] && a < b); });
     shw_ = v.shared ? sigm(lg[NE]) : 0.f;
   } else {
     // sigmoid scores (the stable form), top-K of score + bias (ties: lower index), renormalised x route scale
+    const int L = mi.step_layer[step];
     for (int e = 0; e < NE; e++) {
       float yv = 1.f / (1.f + std::exp(std::fabs(lg[e])));
       sc[e] = lg[e] < 0 ? yv : 1.f - yv;
       bz[e] = sc[e] + v.router_bias[e];
+      if (do_sticky) {
+        const int s = cache.slot_of(L, e);
+        if (s >= 0 && cache.ready(L, s)) bz[e] += bL;
+      }
     }
     std::partial_sort(ord.begin(), ord.begin() + K, ord.end(),
                       [&](int a, int b) { return bz[a] > bz[b] || (bz[a] == bz[b] && a < b); });
@@ -1080,7 +1114,8 @@ void Core::ra_predict(int step, const MoeView& v, const bool* done, const float*
   const int npn = std::min<int>(std::min<int>((int)ra.pred.size(), ra_k), 2 * MAXK + 64);
   for (int i = 0; i < npn; i++) nm[i] = true, heavy[i] = i < ns.k8;
   if (ns.on && npn > 0 && (int)ra_lgv.size() >= NE) {
-    const int kk = std::min(K, npn);
+    const int k_eff = (ns.k1 > 0 && ns.k1 < K) ? ns.k1 : K;
+    const int kk = std::min(k_eff, npn);
     double fr[MAXK];
     if (v.rule == MoeView::SOFTMAX_TOPK_RENORM) {
       float mx = -INFINITY;
@@ -1232,9 +1267,10 @@ void Core::approx(int step, const float* x, float* y, const MoeView& v) {
   const int32_t* pk = picks.data() + (size_t)step * K;
   const float* pwl = pw.data() + (size_t)step * K;
   const float wscale = v.rule == MoeView::SOFTMAX_TOPK_RENORM ? 1.f : v.route_scale;
+  const int k_eff = (ns.k1 > 0 && ns.k1 < K) ? ns.k1 : K;
   auto& S = cache.st;
   if (cache.learn_on) cache.learn_use(L, pk, tok_clock);
-  if (cache.hazard_evict) cache.pre_use(L, pk, K, tok_clock);
+  if (cache.hazard_evict) cache.pre_use(L, pk, k_eff, tok_clock);
   struct Ch {
     int e, rank, slot, row;
     int kind;  // 0 landed, 1 in flight and waited for, 3 read now; the mix rule's light copy: 4 held, 5 read now
@@ -1246,7 +1282,13 @@ void Core::approx(int step, const float* x, float* y, const MoeView& v) {
   int stt[MAXK];
   bool must[MAXK] = {false}, dropped[MAXK] = {false};
   double frac[MAXK];
-  for (int j = 0; j < K; j++) {
+  for (int j = k_eff; j < K; j++) {
+    stt[j] = 0;
+    dropped[j] = true;
+    frac[j] = pwl[j] / wscale;
+    ch[j] = {pk[j], j, -1, j, 0, true};
+  }
+  for (int j = 0; j < k_eff; j++) {
     const int e = pk[j];
     frac[j] = pwl[j] / wscale;
     int s = cache.slot_for_use(L, e);
@@ -1356,6 +1398,11 @@ void Core::approx(int step, const float* x, float* y, const MoeView& v) {
       }
       if (!cache.ready(L, q.slot)) continue;
       F.mats(cache.rec(L, q.slot), jb[n].gu, jb[n].up, jb[n].dn);
+      if (ns.prog_fine > 0 && q.rank >= ns.prog_fine && jb[n].gu.kind == Weight::AFF4) {
+        jb[n].gu.kind = Weight::AFF4_MSB2;
+        if (jb[n].up.kind == Weight::AFF4) jb[n].up.kind = Weight::AFF4_MSB2;
+        jb[n].dn.kind = Weight::AFF4_MSB2;
+      }
       jb[n].inter = F.I;
       jb[n].slot_out = q.row;
       n++;

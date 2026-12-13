@@ -741,7 +741,7 @@ bool GpuHalf::moe_begin(Pool& pool, const float* const* x, int P, int H, int K, 
     };
     m.ox = take((size_t)P * H * 2), m.oact = take((size_t)A * I * 2), m.oe = take((size_t)A * H * 2), m.ow = take((size_t)P * K * 4);
     m.osw = take((size_t)P * 4), m.oy = take((size_t)P * H * 4);
-    m.omap = take((size_t)A * 8 + (size_t)P * K * 512);  // the users' maps (and slack for the alignment of each)
+    m.omap = take((size_t)A * 8 + (size_t)(P * K + (m.sh ? 1 : 0)) * 512);  // the users' maps (and slack for the alignment of each)
     m.omap_end = off;
     if (!g.grow(g.st, g.st_cap, off)) {
       failed++;

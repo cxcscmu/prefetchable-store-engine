@@ -70,6 +70,11 @@ if(DM_METAL)
   target_link_libraries(gpu_half_check PRIVATE dmengcore)
   target_compile_options(gpu_half_check PRIVATE ${DM_ARCH})
   target_compile_definitions(gpu_half_check PRIVATE DM_METAL=1)
+  # Paper 2 Step 2A: whole-pass & per-layer Metal GPU verify benchmark on Qwen3.8-Flash-Next (180B) shapes
+  add_executable(bench_verify_180b tests/kernels/bench_verify_180b.cpp)
+  target_link_libraries(bench_verify_180b PRIVATE dmengcore)
+  target_compile_options(bench_verify_180b PRIVATE ${DM_ARCH})
+  target_compile_definitions(bench_verify_180b PRIVATE DM_METAL=1)
 endif()
 # A counting build: per-thread instructions and cycles of the pool's work, the main thread's serial work and its
 # spin-waits (macOS thread_selfcounts), printed to stderr at exit when DM_COUNTS is set (see bench/README.md).
@@ -171,3 +176,12 @@ target_compile_options(bench_norms PRIVATE ${DM_ARCH} ${DM_CONTRACT} -Wall)
 add_executable(bench_kmulti_sme4 tests/kernels/bench_kmulti_sme4.cpp)
 target_link_libraries(bench_kmulti_sme4 PRIVATE dmengcore)
 target_compile_options(bench_kmulti_sme4 PRIVATE ${DM_ARCH} ${DM_CONTRACT} -Wall)
+
+# Paper 2 Step 3B: Single-Copy 2-Plane Progressive Expert Verification & NEON Benchmark
+add_executable(bench_prog_2plane tests/kernels/bench_prog_2plane.cpp)
+target_link_libraries(bench_prog_2plane PRIVATE dmengcore)
+target_compile_options(bench_prog_2plane PRIVATE ${DM_ARCH} ${DM_CONTRACT} -Wall)
+
+# Paper 2 Step 4: Real 2-Plane Progressive SSD + Split Cache Benchmark
+add_executable(bench_2plane_store tests/kernels/bench_2plane_store.cpp)
+target_compile_options(bench_2plane_store PRIVATE ${DM_ARCH} ${DM_CONTRACT} -Wall)

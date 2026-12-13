@@ -108,6 +108,11 @@ struct Approx {
   // Flash-Next's capped form (approx:drop:w=W:mass=M:late=-1), kept until it is recalibrated:
   double read_mass = 2;    // ... then the largest missing picks until the step's missing released weight <= read_mass
   double late_ms = 1000;   // a light pick (weight <= read_w) still in flight: >= 1000 waited for; < 0 left out at once
+  double sticky_beta = 0;  // Paper 2 Law 1: cache-aware logit bias for resident experts (:beta=B)
+  int sticky_depth = 0;    // depth-weighted quartile scale (:depth=0|1)
+  int k1 = 0;              // Paper 2 decoupled routing gain: active experts kept (0 = all K; 1..K)
+  int sticky_unbiasw = 1;  // 1: bias selection only, compute weights from raw logits; 0: legacy biased weights
+  int prog_fine = 0;       // Paper 2 progressive: ranks < prog_fine use full AFF4; >= prog_fine use 2-bit MSB Plane 0
   bool prio = true, cancel = true;  // reader settings that go with it: nearest step first, stale reads dropped
   // the mix rule (approx:mix, a folder with light copies, ModelInfo::lite): a released pick whose full record is in memory
   // (or in flight) is computed from it; a missing one is read in full when it is among the top k8 picks or its released

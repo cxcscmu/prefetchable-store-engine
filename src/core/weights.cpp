@@ -52,7 +52,8 @@ size_t Weight::bytes() const {
   switch (kind) {
     case AFF8:
     case AFF8S: return (size_t)rows * cols + (size_t)rows * (cols / 64) * 4;
-    case AFF4: return (size_t)rows * cols / 2 + (size_t)rows * (cols / 64) * 4;
+    case AFF4:
+    case AFF4_MSB2: return (size_t)rows * cols / 2 + (size_t)rows * (cols / 64) * 4;
     case NVFP4: return (size_t)rows * cols / 2 + (size_t)rows * (cols / 16);
     case MXFP8: return (size_t)rows * cols + (size_t)rows * (cols / 32);
     case FP8B: return (size_t)rows * cols + (size_t)(rows / 128) * (cols / 128) * (s32 ? 4 : 2);
@@ -67,6 +68,9 @@ void mv(const Weight& w, int r0, int r1, const XQ* xq, const float* xf, float* y
     case Weight::AFF4:
       if (ref && xf) kref_aff4(w, r0, r1, xf, y);
       else mv_aff4(w.c, (const _Float16*)w.s, (const _Float16*)w.b, w.cols, r0, r1, *xq, y);
+      break;
+    case Weight::AFF4_MSB2:
+      mv_aff4_msb2(w.c, (const _Float16*)w.s, (const _Float16*)w.b, w.cols, r0, r1, *xq, y);
       break;
     case Weight::AFF8S:
       if (!ref && xq && xq->prec == Prec::I16) {
