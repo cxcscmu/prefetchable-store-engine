@@ -527,12 +527,18 @@ void Flash::step(State& st,int32_t tok,Want want) {
     for(int j=0;j<2;++j) {
       product(w.hc[j],h.data(),z,8); hc_finish(w,j,h.data(),z,next,post,comb);
       hc_pre(h.data(),pre,xv.data()); rms(xv.data(),w.norm[j],H,eps);
-      if(j) core->moe_step(l,xv.data(),yv.data(),views[l]);
-      else if(f16) attention<_Float16>(s,l);
+      if(j) {
+        ra_tok=tok; ra_hist=s.history.data();
+        std::memcpy(ra_post,post,sizeof(ra_post));
+        std::memcpy(ra_comb,comb,sizeof(ra_comb));
+        std::memcpy(ra_next,next,sizeof(ra_next));
+        core->moe_step(l,xv.data(),yv.data(),views[l]);
+      } else if(f16) attention<_Float16>(s,l);
       else attention<float>(s,l);
       hc_post(h.data(),yv.data(),post,comb,hn.data()); h.swap(hn); std::copy(next,next+4,pre);
     }
   }
+  ra_hist=nullptr;
   if(want!=Want::NONE) { hc_pre(h.data(),pre,xv.data()); rms(xv.data(),norm,H,eps); head_out(xv.data(),want); }
   for(int j=ng-2;j>0;--j) s.history[j]=s.history[j-1];
   if(ng>1) s.history[0]=token_map?token_map[tok]:tok;
@@ -962,6 +968,14 @@ bool Flash::set_option(const std::string& name,const std::string& value,std::str
     return true;
   }
   if(name=="head_topk") return (head_topk=std::min(std::stoi(value),ScreenHead::KMAX)),true;  // Want::TOPK's k
+  if(name=="run_ahead") {  // > 0: run ahead one layer while a step waits on reads
+    if(!core) return (err="run_ahead: bind the model first"),false;
+    const int k=std::stoi(value);
+    if(k<=0) return (core->run_ahead=nullptr),true;
+    if(k>16) return (err="run_ahead: at most 16"),false;
+    core->run_ahead=[this](int step,const float* yp,int32_t* pk,int maxk) { return run_ahead_step(step,yp,pk,maxk); };
+    return true;
+  }
   if((name=="prefill_batched_always" && std::stoi(value)==0) || (name=="prefill_record" && value.empty())) return true;  // off
   if(name=="prefill_batched_always" || name=="prefill_record")  // refused, not ignored
     return (err=name+": not implemented for deepseek_v41's prefill"),false;
@@ -990,6 +1004,42 @@ std::string Flash::stats_json(int) const {  // the screened head's and the verif
 void Flash::reset_stats() {
   sh.reset_stats();
   ver.passes=ver.positions=ver.rollbacks=ver.res_bytes=ver.head_bytes=0;
+}
+int Flash::run_ahead_step(int l,const float* ypart,int32_t* picks,int maxk) {
+  const int l1=l+1;
+  if(l1>=NL || !ra_hist || maxk<=0 || core->ra_stopped()) return 0;
+  if((int)ra_h.size()!=4*H) { ra_h.resize(4*H); ra_xv.resize(H); ra_lg.resize(mi.experts); }
+  hc_post(h.data(),ypart,ra_post,ra_comb,ra_h.data());
+  const Layer& w1=layers[l1];
+  if(w1.table) {
+    const int ek=std::max(1,(ng-1)*nh*ed);
+    if((int)ra_er.size()<ek) ra_er.resize(ek), ra_ek.resize(5*H);
+    engram_rows(w1,ra_tok,ra_hist,ra_er.data());
+    { Job j{&w1.ekv,&xb.q,ra_er.data(),ra_ek.data()}; rows(&j,1,32,ra_er.data(),(ng-1)*nh*ed); }
+    engram_gate(w1,ra_h.data(),ra_ek.data());
+    if(core->ra_stopped()) return 0;
+  }
+  float z1[24],pre1[4],post1[4],comb1[16];
+  std::memcpy(pre1,ra_next,sizeof(pre1));
+  // skip attention core on run-ahead (compute mHC mixes to reach layer l+1's MoE input fast without mutating KV/cache)
+  { Job j{&w1.hc[0],&xb.q,ra_h.data(),z1}; rows(&j,1,8,ra_h.data(),4*H); }
+  hc_finish(w1,0,ra_h.data(),z1,pre1,post1,comb1);
+  if(core->ra_stopped()) return 0;
+  { Job j{&w1.hc[1],&xb.q,ra_h.data(),z1}; rows(&j,1,8,ra_h.data(),4*H); }
+  hc_finish(w1,1,ra_h.data(),z1,pre1,post1,comb1);
+  hc_pre(ra_h.data(),pre1,ra_xv.data()); rms(ra_xv.data(),w1.norm[1],H,eps);
+  { Job j{&w1.router,&xb.q,ra_xv.data(),ra_lg.data()}; rows(&j,1,16,ra_xv.data(),H); }
+  const int NE=w1.router.rows;
+  for(int e=0;e<NE;++e) {
+    const float x=ra_lg[e];
+    const float sp=x>20.f?x:std::log1pf(std::exp(x));
+    ra_lg[e]=std::sqrt(std::max(sp,0.f))+(w1.bias?w1.bias[e]:0.f);
+  }
+  const int m=std::min(maxk,NE);
+  std::vector<int> idx(NE); std::iota(idx.begin(),idx.end(),0);
+  std::partial_sort(idx.begin(),idx.begin()+m,idx.end(),[&](int a,int b) { return ra_lg[a]>ra_lg[b]; });
+  for(int i=0;i<m;++i) picks[i]=idx[i];
+  return m;
 }
 }  // namespace dm::deepseek_v41
 

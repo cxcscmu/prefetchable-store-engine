@@ -25,6 +25,7 @@
 #include "dmeng/prefill.h"
 #include "dmeng/sampler.h"
 #include "ink_draft.h"
+#include "../../core/gpu_half.h"
 #include "../../core/gpu_split.h"
 
 namespace dm {
@@ -274,6 +275,7 @@ struct Inkling : Model {
   PrefillOpts po;
   GpuShare gpu;
   GpuSplitAcct gacct;
+  bool pf_fast = false;
   // the batched path's wall ms by part, accumulated (the prefill JSON's ms_by_stage reports a prompt's share): the MoE
   // call per expert format [0] NVFP4 / [1] MXFP8 and its experts' compute part, the attention core of sliding / global
   // applications, the message gates, the projections of the attention input / output
@@ -2054,7 +2056,13 @@ void Inkling::layer_chunk(int v, int i0, int n, bool msgs) {
   jb[nj++] = {&W.v, n, xqv.data(), vi.data(), ov.data(), pv_};
   jb[nj++] = {&W.r, n, xqa.data(), qi.data(), orr.data(), pa};
   GpuGemm* const G = gpu && po.gpu_frac > 0 && n >= po.gpu_min ? gpu.get() : nullptr;
-  run_rows_n_split(pool, G, po.gpu_frac, jb, nj, 32, ref, &T->bytes_res, &gacct);
+  GpuHalf* const GH = pf_fast ? gpu.half() : nullptr;
+  if (GH) {
+    if (!run_rows_n_half(pool, GH, jb, nj, 32, &T->bytes_res))
+      run_rows_n(pool, jb, nj, 32, ref, &T->bytes_res);
+  } else {
+    run_rows_n_split(pool, G, po.gpu_frac, jb, nj, 32, ref, &T->bytes_res, &gacct);
+  }
   auto t3 = clk::now();
   T->attn_proj += ms_between(t2, t3);
   pf_proj_in_ms += ms_between(t2, t3);
@@ -2178,7 +2186,13 @@ void Inkling::layer_chunk(int v, int i0, int n, bool msgs) {
     }
     JobN jo = {&W.o, n, xo.data(), fo.data(), oa.data(), pe};
     auto to = clk::now();
-    run_rows_n_split(pool, gpu && po.gpu_frac > 0 && n >= po.gpu_min ? gpu.get() : nullptr, po.gpu_frac, &jo, 1, 32, ref, &T->bytes_res, &gacct);
+    GpuHalf* const GH = pf_fast ? gpu.half() : nullptr;
+    if (GH) {
+      if (!run_rows_n_half(pool, GH, &jo, 1, 32, &T->bytes_res))
+        run_rows_n(pool, &jo, 1, 32, ref, &T->bytes_res);
+    } else {
+      run_rows_n_split(pool, gpu && po.gpu_frac > 0 && n >= po.gpu_min ? gpu.get() : nullptr, po.gpu_frac, &jo, 1, 32, ref, &T->bytes_res, &gacct);
+    }
     pf_proj_out_ms += ms_since(to);
   }
   stage_mark(ST_CONV);
@@ -2568,6 +2582,17 @@ bool Inkling::prefill(State& s0, const int32_t* ids, int n, bool want_logits, co
   const long c0 = n_chunks;
   const std::vector<uint32_t> nr0 = st ? core->cache.n_reads : std::vector<uint32_t>();  // reads per record before
   if (gpu) gpu->set_kernel(po.gpu_kernel);
+  bool fast = po.fast && core->ns.on && !ref;
+  if (fast && !gpu.half()) {
+    bool handled = false;
+    std::string e;
+    if (!prefill_option("prefill_fast", "1", po, gpu, R.base, R.size, core, handled, e)) {
+      fprintf(stderr, "dmeng: inkling fast prompt path is off (%s)\n", e.c_str());
+      po.fast = false;
+    }
+    fast = po.fast && gpu.half();
+  }
+  pf_fast = fast;
   const GpuSplitAcct ga0 = gacct;
   const double me_w0 = core->moe_gpu_wait_ms, me_s0 = core->moe_gpu_stage_ms, me_m0 = core->moe_gpu_macs, me_c0 = core->moe_cpu_macs;
   const uint64_t me_n0 = core->moe_gpu_sets, me_f0 = core->moe_gpu_failed;
@@ -2585,7 +2610,10 @@ bool Inkling::prefill(State& s0, const int32_t* ids, int n, bool want_logits, co
   const int sub = plan.chunk, span = std::max(sub, plan.span);
   PrefillOpts o = po;
   o.span = span;
-  if (plan.lend && gpu) gpu->touch();  // (the GPU's first use of its wrapped buffers before the loan)
+  if (plan.lend) {
+    if (fast && gpu.half()) gpu.half()->touch();
+    if (gpu) gpu->touch();  // (the GPU's first use of its wrapped buffers before the loan)
+  }
   PromptLoan loan(*core, plan.lend);
   int spans = 0;
   const bool ok = prefill_spans(*core, n, capture, cancel, o, [&](int done, int m, bool last, const std::vector<int>& cap_rel) {
@@ -2608,6 +2636,8 @@ bool Inkling::prefill(State& s0, const int32_t* ids, int n, bool want_logits, co
     r.prog_total = n;
     return forward_chunk(ids + done, m, last && want_logits, false, false, sub, &r);
   }, st, &spans);
+  pf_fast = false;
+  if (po.release && gpu.half()) gpu.half()->trim();
   if (st) {
     const int done = st->positions;
     st->chunks = (int)(n_chunks - c0);

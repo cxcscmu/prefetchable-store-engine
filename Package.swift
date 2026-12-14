@@ -32,7 +32,7 @@ let package = Package(
       name: "CDmeng",
       dependencies: ["DmengFormat"],
       path: ".",
-      // Directory sources include gpu_half.mm, qwen4_exp/gpu_decode.mm and future families
+      // Directory sources include gpu_half.mm and future families
       // (including deepseek_v41) on iOS too. Exclude only the SME benchmark and the
       // textual defaults include, which Xcode otherwise treats as an unhandled source.
       exclude: ["src/core/kernels_sme.cpp", "src/core/published_defaults.inc"],

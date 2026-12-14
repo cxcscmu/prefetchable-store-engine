@@ -2156,6 +2156,7 @@
   "dn_rows": 64,
   "apart": 1,
   "drop_upto": 64,
+  "fast": 1,
   "notes": "the batched prompt path (dmeng/prefill.h): application-major spans of 8192 in sub-chunks of 256 (at most 512), the next application named whole in spans of several sub-chunks, else (a span of one sub-chunk) its released router's picks on this application's MoE inputs (short_names, as the 35B and Flash-Next), the last span joined under a quarter span, the GPU's share from sub-chunks of 64 (as Flash-Next; measured on a base M4: 192-token prompts 6.0 -> 4.3 s for the 35B, 9.7 -> 8.3 s for Inkling against 256); the prompt's memory as every family's (prompt_plan): a scratch bound of 768 MB (scratch_mb: the sub-chunk at most a quarter, the span the rest, equal spans) and the transient buffers lent by the cache with prefill_release (lend), as Flash-Next; the experts in waves as they land (a wave on the GPU from 128 rows), packed kernels from one user where the format has them (NVFP4 keeps its own threshold; MXFP8 has none), down projections in 64-row jobs, as the 35B; the prompt kept apart from the decode's cache statistics (apart, the hazard policy only: placement), as Flash-Next; fast mode: a prompt of at most 64 positions keeps the decode's leave-out rule in its batched pass (drop_upto 64, the value Flash-Next declares), longer prompts lossless (iPhone 15 Plus, phone-small, fast, against the lossless pass: a new chat's first token 15.9 -> 11.8 s, a follow-up 17.9 -> 6.8 s, 10.8 / 9.3 -> 6.0 / 4.8 GB read for 24 / 21 positions)"
  },
  "drafting": {

@@ -550,11 +550,13 @@ void Core::moe_chunk(int step, int n, const float* const* x, float* const* y, co
       for (size_t k = 0; k < run.size(); k++) {
         Chunk::Ent& E = C.ent[run[k]];
         const bool nv = E.gu.kind == Weight::NVFP4 && E.dn.kind == Weight::NVFP4;
+        const bool mx4 = E.gu.kind == Weight::MXFP4 && E.dn.kind == Weight::MXFP4 && (E.up.kind == Weight::NONE || E.up.kind == Weight::MXFP4) &&
+                         E.gu.cols % XB == 0 && E.dn.cols % XB == 0;
         // ModelInfo::chunk_aff4: the GPU's affine bits are gemm_aff4_i16's / gemm_aff8_i16's, the one-vector kernel's only for
         // inputs a multiple of 64 (gate / up here; the down rows below likewise)
         const bool af = affine(E.gu.kind) && E.dn.kind == E.gu.kind && E.up.kind == E.gu.kind && E.gu.cols % XB == 0;
         const bool mx = mxfp8(E);
-        if (!mx && (!E.packed || !(nv || af))) continue;
+        if (!mx && (!E.packed || !(nv || af || mx4))) continue;
         const int nch = E.inter / XB, cg = (int)(nch * moe_gpu_frac), nu = (int)E.users.size();
         if (cg <= 0) continue;
         const bool fused = E.up.kind == Weight::NONE;
@@ -590,6 +592,9 @@ void Core::moe_chunk(int step, int n, const float* const* x, float* const* y, co
           const int bits = E.gu.kind == Weight::AFF8 ? 8 : 4;
           r.tg = G->add(bits, E.gu.c, (const _Float16*)E.gu.s, (const _Float16*)E.gu.b, E.gu.cols, cg * XB, nu, s, gm);
           if (r.tg >= 0) r.tu = G->add(bits, E.up.c, (const _Float16*)E.up.s, (const _Float16*)E.up.b, E.up.cols, cg * XB, nu, s, gm);
+        } else if (mx4) {
+          r.tg = G->add_mxfp4(E.gu.c, (const uint8_t*)E.gu.s, E.gu.cols, fused ? 2 * cg * XB : cg * XB, nu, s, gm);
+          if (r.tg >= 0 && !fused) r.tu = G->add_mxfp4(E.up.c, (const uint8_t*)E.up.s, E.up.cols, cg * XB, nu, s, gm);
         } else {
           r.tg = G->add_nvfp4(E.gu.c, (const uint8_t*)E.gu.s, E.gu.gmul, E.gu.cols, fused ? 2 * cg * XB : cg * XB, nu, s, gm);
           if (r.tg >= 0 && !fused) r.tu = G->add_nvfp4(E.up.c, (const uint8_t*)E.up.s, E.up.gmul, E.up.cols, cg * XB, nu, s, gm);
@@ -690,7 +695,9 @@ void Core::moe_chunk(int step, int n, const float* const* x, float* const* y, co
         }
         r.td = affine(E.dn.kind)
                    ? G->add(E.dn.kind == Weight::AFF8 ? 8 : 4, E.dn.c, (const _Float16*)E.dn.s, (const _Float16*)E.dn.b, E.dn.cols, r.rd, (int)E.users.size(), G->stage(E.xd))
-                   : G->add_nvfp4(E.dn.c, (const uint8_t*)E.dn.s, E.dn.gmul, E.dn.cols, r.rd, (int)E.users.size(), G->stage(E.xd));
+                   : (E.dn.kind == Weight::MXFP4
+                          ? G->add_mxfp4(E.dn.c, (const uint8_t*)E.dn.s, E.dn.cols, r.rd, (int)E.users.size(), G->stage(E.xd))
+                          : G->add_nvfp4(E.dn.c, (const uint8_t*)E.dn.s, E.dn.gmul, E.dn.cols, r.rd, (int)E.users.size(), G->stage(E.xd)));
         if (r.td < 0) continue;
         X.dlo[r.k] = r.rd;
         gd.push_back(r);

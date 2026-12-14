@@ -23,7 +23,6 @@
 // V and the raw indexer keys in fp16 (fp32 in the reference path, --prec f32).
 #pragma once
 #include <array>
-#include "gpu_decode.h"
 #include <atomic>
 #include <memory>
 #include <string>
@@ -209,8 +208,6 @@ struct Flash : Model {
   bool fast_head = false;
   int head_topk = 0;
   ScreenHead sh;
-  std::unique_ptr<GpuDecode> gd_gpu;
-  bool gpu_decode_on = false;
   // run-ahead (Core::run_ahead)
   std::vector<float> ra_hyp, ra_mix, ra_blk, ra_lg, ra_inj2;
   XBuf ra_xq;

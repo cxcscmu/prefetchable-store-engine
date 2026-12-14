@@ -188,5 +188,12 @@ struct Flash final : Model {
   double sub_bytes_per_pos() const;
   double span_bytes_per_pos() const;
   size_t span_bytes() const;
+
+  // ---- run-ahead while a step waits on expert reads (Core::run_ahead; one layer ahead, zero state mutation)
+  int ra_tok = 0;
+  const int64_t* ra_hist = nullptr;
+  float ra_post[4]{}, ra_comb[16]{}, ra_next[4]{};
+  std::vector<float> ra_h, ra_xv, ra_lg, ra_er, ra_ek;
+  int run_ahead_step(int l, const float* ypart, int32_t* picks, int maxk);
 };
 }  // namespace dm::deepseek_v41

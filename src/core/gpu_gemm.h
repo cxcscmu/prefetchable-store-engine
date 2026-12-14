@@ -52,6 +52,9 @@ struct GpuGemm {
   // rows [0, R) of a K-input NVFP4 matrix (E2M1 codes, an E4M3 scale per 16 inputs, a global multiplier): the bits of
   // gemm_nvfp4_i16 (kernels_batch.h); -1: not taken (not wrapped, or no matrix-unit kernel on this device)
   int add_nvfp4(const uint8_t* codes, const uint8_t* scales_e4m3, float gmul, int K, int R, int n, int s, const int* map = nullptr);
+  // rows [0, R) of a K-input MXFP4 matrix (E2M1 codes, a UE8M0 scale per 32 inputs): the bits of mv_mxfp4 (Prec::I16);
+  // -1: not taken (not wrapped, or no matrix-unit kernel on this device)
+  int add_mxfp4(const uint8_t* codes, const uint8_t* scales_e8m0, int K, int R, int n, int s, const int* map = nullptr);
   // an fp16 stage: n rows of K halves (an XQ's natural-order fp16 plane, XQ::fn; copied by copy()); the rows must stay
   // valid until copy() has run
   int stage_f16(const _Float16* const* rows, int n, int K);
@@ -87,6 +90,7 @@ struct GpuGemm {  // built without Metal: never ok, so never used
   int stage(const XQB&) { return -1; }
   int add(int, const uint8_t*, const _Float16*, const _Float16*, int, int, int, int, const int* = nullptr) { return -1; }
   int add_nvfp4(const uint8_t*, const uint8_t*, float, int, int, int, int, const int* = nullptr) { return -1; }
+  int add_mxfp4(const uint8_t*, const uint8_t*, int, int, int, int, const int* = nullptr) { return -1; }
   int stage_f16(const _Float16* const*, int, int) { return -1; }
   int add_mxfp8(const uint8_t*, const uint8_t*, int, int, int, int, const int* = nullptr) { return -1; }
   int prepare() { return 0; }

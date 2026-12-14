@@ -381,6 +381,66 @@ std::string gpu_gemm_selftest(int threads, double secs, std::string* text) {
     }
     A.off = 0;
   }
+  // 1d. MXFP4 (DeepSeek-V4.1's experts): gm4 against mv_mxfp4 (Prec::I16), random codes, UE8M0 scales including 0 and 255, mapped and direct
+  if (complete) {
+    struct MX4 {
+      int R, K, n, src_n;
+      bool mapped;
+    };
+    const std::vector<MX4> m4 = {{512, 2048, 37, 37, false}, {256, 2048, 300, 300, false}, {1024, 512, 6, 6, false},
+                                 {768, 2304, 19, 40, true},  {128, 5120, 1, 1, false},   {896, 2304, 16, 256, true}};
+    A.off = 0;
+    std::normal_distribution<float> nd(0.f, 1.f);
+    std::vector<std::vector<XBuf>> xb(m4.size());
+    std::vector<XQB> xs(m4.size());
+    std::vector<std::vector<int>> maps(m4.size());
+    std::vector<const uint8_t*> cs(m4.size()), ss(m4.size());
+    std::vector<int> tk(m4.size());
+    g.begin();
+    for (size_t i = 0; i < m4.size(); i++) {
+      const MX4& p = m4[i];
+      cs[i] = A.raw((size_t)p.R * p.K / 2);
+      uint8_t* sc = A.raw((size_t)p.R * p.K / 32);
+      for (size_t u = 0; u < (size_t)p.R * p.K / 32; u++) {
+        const uint32_t r = A.rng() % 20;
+        sc[u] = r == 0 ? 0 : (r == 1 ? 255 : (uint8_t)(120 + A.rng() % 15));
+      }
+      ss[i] = sc;
+      xb[i].resize(p.src_n);
+      xs[i].reserve(p.K, p.src_n);
+      std::vector<float> xv(p.K);
+      for (int q = 0; q < p.src_n; q++) {
+        for (int j = 0; j < p.K; j++) xv[j] = nd(A.rng);
+        xb[i][q].init(p.K, Prec::I16);
+        xb[i][q].prep(xv.data(), p.K);
+        xqb_set_from(xs[i], q, xb[i][q].q);
+      }
+      xqb_pad(xs[i]);
+      if (p.mapped) {
+        maps[i].resize(p.n);
+        for (auto& m : maps[i]) m = (int)(A.rng() % p.src_n);
+      }
+      tk[i] = g.add_mxfp4(cs[i], ss[i], p.K, p.R, p.n, g.stage(xs[i]), p.mapped ? maps[i].data() : nullptr);
+      if (tk[i] < 0) tx << "MXFP4 case " << i << " not taken\n", bad++;
+    }
+    run_set(g);
+    if (!g.finish()) complete = false;
+    for (size_t i = 0; complete && i < m4.size(); i++) {
+      if (tk[i] < 0) continue;
+      const MX4& p = m4[i];
+      const float* y = g.out(tk[i]);
+      std::vector<float> ref(p.R);
+      long b = 0;
+      for (int q = 0; q < p.n; q++) {
+        mv_mxfp4(cs[i], ss[i], p.K, 0, p.R, xb[i][p.mapped ? maps[i][q] : q].q, ref.data());
+        for (int r = 0; r < p.R; r++) b += std::memcmp(&ref[r], &y[(size_t)q * p.R + r], 4) != 0;
+      }
+      if (b) tx << "MXFP4 case " << i << " (R " << p.R << ", K " << p.K << ", n " << p.n << "): " << b << " differ\n";
+      checked += (long)p.n * p.R;
+      bad += b;
+    }
+    A.off = 0;
+  }
   const bool exact = complete && bad == 0 && checked > 0 && cpu_bad == 0;
   js << "{\"gpu\":true,\"exact\":" << (exact ? "true" : "false") << ",\"outputs_compared\":" << checked << ",\"outputs_differ\":" << bad
      << ",\"complete\":" << (complete ? "true" : "false");

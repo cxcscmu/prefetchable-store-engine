@@ -142,8 +142,8 @@
    "names": {"rule": "confidence", "tau": 0.55, "candidates": 12},
    "cache": "auto",
    "cache_rule": "locked; size chosen from free memory at start (ceiling = physical memory - 5.5 GB - the process's other memory, the Engram rows' mapped pages included); shrinks 1 GB per check under memory pressure and grows back",
-   "prefill_gpu": {"projections": 0.4, "experts": 0, "note": "Metal GPU split for AFF8 resident projections; MXFP4_G32 experts stay on NEON CPU"},
-   "run_ahead": {"picks": 0, "note": "off: src/models/deepseek_v41 has no run-ahead step (Model::set_option run_ahead) yet"},
+   "prefill_gpu": {"projections": 0.4, "experts": 0.4, "note": "Metal GPU split for AFF8 resident projections and MXFP4_G32 experts"},
+   "run_ahead": {"picks": 6, "depth": 1, "note": "one-layer lookahead enabled via Flash::run_ahead_step"},
    "carried": "names and lag from bench/sim_dsv41_mac.py's planner sweep (simulated, not measured on a Mac)"
   }
  },

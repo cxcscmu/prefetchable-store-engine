@@ -552,6 +552,117 @@ static void gx_impl(device const uchar* w, device const uchar* st, device const 
   }
 GX(gx64x16, 64, 16)
 GX(gx32x32, 32, 32)
+
+// MXFP4: E2M1 codes (two per byte), one UE8M0 exponent per 32 inputs, against XQB 15-bit integer activations;
+// bit-for-bit identical to mv_mxfp4 (Prec::I16).
+template <uint SR, uint SQ>
+static void gmx4_impl(device const uchar* w, device const uchar* st, device const Job* jobs, device const uint* tj, device float* out,
+                      uint t, uint tid, uint sg, uint ln, threadgroup float* wt, threadgroup float* xt, threadgroup uint* src) {
+  constexpr uint TR = 16 * SR, TQ = 16 * SQ, NT = 128;
+  const Job j = jobs[tj[t]];
+  const uint R = j.R, K = j.K, N = j.N, NB = K / 64, NS = K / 32, KB = K / 8, local = t - j.tbase;
+  const uint rt = local % j.tr, qt = local / j.tr;
+  const ulong rb = (ulong)K / 2;
+  device const uchar* codes = w + j.co;
+  device const uchar* scl = w + j.so;
+  device const char* XH = (device const char*)(st + j.xh);
+  device const char* XL = (device const char*)(st + j.xl);
+  device const float* d = (device const float*)(st + j.xd);
+  const bool mapped = j.xm != 0xFFFFFFFFFFFFFFFFul;
+  device const uint* xm = (device const uint*)(st + (mapped ? j.xm : 0ul));
+  for (uint u = tid; u < TQ; u += NT) {
+    const uint qq = qt * TQ + u;
+    src[u] = qq < N ? (mapped ? xm[qq] : qq) : 0u;
+  }
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  const uint sr = (sg % SR) * 16, sp = (sg / SR) * 16;
+  const uint qid = ln / 4, fm = (qid & 4) + ((ln / 2) % 4), fn = (qid & 2) * 2 + (ln % 2) * 2;
+  uint rows[2], poss[4];
+  for (uint a = 0; a < 2; a++) rows[a] = rt * TR + sr + 8 * a + fm;
+  for (uint c = 0; c < 2; c++)
+    for (uint k = 0; k < 2; k++) poss[2 * c + k] = sp + 8 * c + fn + k;
+  float sum[8];
+  for (uint i = 0; i < 8; i++) sum[i] = 0.0f;
+  for (uint b = 0; b < NB; b++) {
+    for (uint k = tid; k < TR * 8; k += NT) {
+      const uint rr = k / 8, wq = k % 8, row = rt * TR + rr;
+      uint by4 = 0;
+      if (row < R) by4 = *(device const uint*)(codes + (ulong)row * rb + b * 32 + wq * 4);
+      threadgroup float* o = wt + rr * 64 + wq * 8;
+      for (uint e = 0; e < 8; e++) o[e] = float(NVX2[(by4 >> (4 * e)) & 15u]);
+    }
+    for (uint k = tid; k < TQ * 8; k += NT) {
+      const uint pp = k / 8, kq = k % 8, pos = qt * TQ + pp;
+      uint2 h = uint2(0), l = uint2(0);
+      if (pos < N) {
+        const uint q = src[pp];
+        const ulong o = ((ulong)(q >> 1) * KB + b * 8 + kq) * 16 + (q & 1) * 8;
+        h = *(device const uint2*)(XH + o);
+        l = *(device const uint2*)(XL + o);
+      }
+      for (uint e = 0; e < 8; e++) {
+        const uint sh = 8 * (e & 3);
+        const int hv = (int)(char)(((e < 4 ? h.x : h.y) >> sh) & 255u), lv = (int)(char)(((e < 4 ? l.x : l.y) >> sh) & 255u);
+        xt[(kq * 8 + e) * TQ + pp] = float(hv * 256 + lv);
+      }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    float2 sc[2];
+    for (uint a = 0; a < 2; a++) {
+      for (uint g = 0; g < 2; g++) {
+        const uint e = rows[a] < R ? uint(scl[(ulong)rows[a] * NS + b * 2 + g]) : 255u;
+        sc[a][g] = e == 0u ? as_type<float>(0x00400000u) : (e < 255u ? as_type<float>(e << 23) : 0.0f);
+      }
+    }
+    float dp[4];
+    for (uint u = 0; u < 4; u++) dp[u] = qt * TQ + poss[u] < N ? d[(ulong)src[poss[u]] * NB + b] : 0.0f;
+    for (uint g = 0; g < 2; g++) {
+      float d32[8] = {0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
+      for (uint s = 2 * g; s < 2 * g + 2; s++) {
+        simdgroup_float8x8 acc[2][2];
+        for (uint a = 0; a < 2; a++)
+          for (uint c = 0; c < 2; c++) acc[a][c] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
+        for (uint k8 = 0; k8 < 16; k8 += 8) {
+          simdgroup_float8x8 A[2], B[2];
+          for (uint a = 0; a < 2; a++) simdgroup_load(A[a], wt + (sr + 8 * a) * 64 + s * 16 + k8, 64);
+          for (uint c = 0; c < 2; c++) simdgroup_load(B[c], xt + (s * 16 + k8) * TQ + sp + 8 * c, TQ);
+          for (uint a = 0; a < 2; a++)
+            for (uint c = 0; c < 2; c++) simdgroup_multiply_accumulate(acc[a][c], A[a], B[c], acc[a][c]);
+        }
+        for (uint a = 0; a < 2; a++)
+          for (uint c = 0; c < 2; c++) {
+            const float2 e2 = float2(acc[a][c].thread_elements()[0], acc[a][c].thread_elements()[1]);
+            for (uint k = 0; k < 2; k++) d32[4 * a + 2 * c + k] += e2[k];
+          }
+      }
+      for (uint a = 0; a < 2; a++)
+        for (uint c = 0; c < 2; c++)
+          for (uint k = 0; k < 2; k++) {
+            const uint i = 4 * a + 2 * c + k;
+            sum[i] = sum[i] + (d32[i] * (0.5f * dp[2 * c + k])) * sc[a][g];
+          }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+  }
+  for (uint a = 0; a < 2; a++)
+    for (uint c = 0; c < 2; c++)
+      for (uint k = 0; k < 2; k++) {
+        const uint i = 4 * a + 2 * c + k, row = rows[a], pos = qt * TQ + poss[2 * c + k];
+        if (row < R && pos < N) out[j.y + (ulong)pos * R + row] = sum[i];
+      }
+}
+#define GMX4(NAME, SR, SQ)                                                                                                        \
+  kernel void NAME(device const uchar* w [[buffer(0)]], device const uchar* st [[buffer(1)]], device const Job* jobs [[buffer(2)]], \
+                   device const uint* tj [[buffer(3)]], device float* out [[buffer(4)]], constant uint& t0 [[buffer(5)]],          \
+                   uint3 tgi [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]],                          \
+                   uint sg [[simdgroup_index_in_threadgroup]], uint ln [[thread_index_in_simdgroup]]) {                           \
+    threadgroup float wt[16 * SR * 64];                                                                                            \
+    threadgroup float xt[64 * 16 * SQ];                                                                                            \
+    threadgroup uint src[16 * SQ];                                                                                                 \
+    gmx4_impl<SR, SQ>(w, st, jobs, tj, out, t0 + tgi.x, tid, sg, ln, wt, xt, src);                                                \
+  }
+GMX4(gm4_2x2, 2, 2)
+GMX4(gm4_4x1, 4, 1)
 )";
 
 namespace {
@@ -568,7 +679,7 @@ struct GImpl {
   id<MTLCommandQueue> q;
   // gd (int dots, 16 x 16 tiles), gm2x2 (matrix units, 32 x 32), gm4x1 (64 x 16), gn (NVFP4, the first kernel), gn2x2
   // (NVFP4, 32 x 32), gn4x1 (NVFP4, 64 x 16)
-  id<MTLComputePipelineState> ps[8];  // + gx64x16, gx32x32 (MXFP8)
+  id<MTLComputePipelineState> ps[10];  // + gx64x16, gx32x32 (MXFP8), gm4_2x2, gm4_4x1 (MXFP4)
   int nv_kernel = 2;  // NVFP4: 2 the one-product kernels (gn2x2 / gn4x1 by positions), 1 gn (DMENG_GPU_NV=1: the first kernel)
   int kernel = 1;
   size_t page = 16384, max_len = 0;
@@ -637,8 +748,8 @@ bool GpuGemm::init() {
       delete g;
       return false;
     }
-    NSString* names[8] = {@"gd", @"gm2x2", @"gm4x1", @"gn", @"gn2x2", @"gn4x1", @"gx64x16", @"gx32x32"};
-    for (int i = 0; i < 8; i++) g->ps[i] = [g->dev newComputePipelineStateWithFunction:[lib newFunctionWithName:names[i]] error:&err];
+    NSString* names[10] = {@"gd", @"gm2x2", @"gm4x1", @"gn", @"gn2x2", @"gn4x1", @"gx64x16", @"gx32x32", @"gm4_2x2", @"gm4_4x1"};
+    for (int i = 0; i < 10; i++) g->ps[i] = [g->dev newComputePipelineStateWithFunction:[lib newFunctionWithName:names[i]] error:&err];
     g->q = [g->dev newCommandQueue];
     if (!g->ps[0] || !g->q || g->ps[0].maxTotalThreadsPerThreadgroup < 256) {
       delete g;
@@ -875,6 +986,46 @@ int GpuGemm::add_nvfp4(const uint8_t* codes, const uint8_t* scales_e4m3, float g
   return (int)g.jobs.size() - 1;
 }
 
+int GpuGemm::add_mxfp4(const uint8_t* codes, const uint8_t* scales_e8m0, int K, int R, int n, int s, const int* map) {
+  GImpl& g = *(GImpl*)impl;
+  if (R <= 0 || n <= 0 || K % 64 || s < 0 || !g.ps[8] || !g.ps[9] || g.ps[8].maxTotalThreadsPerThreadgroup < 128 ||
+      g.ps[9].maxTotalThreadsPerThreadgroup < 128)
+    return -1;
+  const size_t cb = (size_t)R * (K / 2), sb = (size_t)R * (K / 32);
+  int w = -1;
+  for (size_t i = 0; i < g.wb.size() && w < 0; i++) {
+    const GImpl::WB& b = g.wb[i];
+    auto in = [&](const void* p, size_t nb) { return (const uint8_t*)p >= b.base && (const uint8_t*)p + nb <= b.base + b.len; };
+    if (in(codes, cb) && in(scales_e8m0, sb)) w = (int)i;
+  }
+  if (w < 0) return -1;
+  const uint8_t* B = g.wb[w].base;
+  Job j{};
+  j.co = (uint64_t)(codes - B);
+  j.so = (uint64_t)(scales_e8m0 - B);
+  j.xm = (uint64_t)s;
+  j.R = (uint32_t)R;
+  j.K = (uint32_t)K;
+  j.N = (uint32_t)n;
+  j.fmt = 9;
+  const int var = n <= 16 ? 9 : 8;
+  j.tr = (uint32_t)((R + (var == 9 ? 63 : 31)) / (var == 9 ? 64 : 32));
+  int mi = -1;
+  if (map) {
+    for (size_t i = 0; i < g.maps.size() && mi < 0; i++)
+      if (g.maps[i].p == map && g.maps[i].n == n) mi = (int)i;
+    if (mi < 0) {
+      g.maps.push_back({map, n, 0});
+      mi = (int)g.maps.size() - 1;
+    }
+  }
+  g.job_var.push_back(var);
+  g.jobs.push_back(j);
+  g.job_wb.push_back(w);
+  g.job_map.push_back(mi);
+  return (int)g.jobs.size() - 1;
+}
+
 int GpuGemm::prepare() {
   GImpl& g = *(GImpl*)impl;
   if (g.jobs.empty()) return 0;
@@ -905,7 +1056,7 @@ int GpuGemm::prepare() {
   std::stable_sort(order.begin(), order.end(), [&](int a, int b) {
     return g.job_wb[a] != g.job_wb[b] ? g.job_wb[a] < g.job_wb[b] : g.job_var[a] < g.job_var[b];
   });
-  static const uint32_t TQv[8] = {16, 32, 16, 32, 32, 16, 16, 32};
+  static const uint32_t TQv[10] = {16, 32, 16, 32, 32, 16, 16, 32, 32, 16};
   for (size_t i = 0; i < g.jobs.size(); i++) {
     Job& j = g.jobs[i];
     const GImpl::Stage& S = g.stages[(size_t)j.xm];

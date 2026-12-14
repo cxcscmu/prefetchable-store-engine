@@ -58,12 +58,13 @@ static const char* PUBLISHED_DEFAULTS = R"JSON({
      "tau": 0.55
     },
     "prefill_gpu": {
-     "experts": 0,
+     "experts": 0.4,
      "projections": 0.4
     },
     "resident": "resident_q8",
     "run_ahead": {
-     "picks": 0
+     "depth": 1,
+     "picks": 6
     }
    }
   }
@@ -106,6 +107,7 @@ static const char* PUBLISHED_DEFAULTS = R"JSON({
    "chunk": 256,
    "dn_rows": 64,
    "drop_upto": 64,
+   "fast": 1,
    "gpu_min": 64,
    "gpu_min_wave": 128,
    "join": 0.25,
