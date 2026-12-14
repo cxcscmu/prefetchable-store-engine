@@ -236,10 +236,13 @@ bool Core::init(const ModelInfo& info, const CoreOpts& opts, const std::string& 
   nwait_unnamed_step.assign(steps, 0);
   holds.assign(mi.layers, {});
   used_tok.assign(mi.layers, {});
-  if (const char* cp = getenv("DMENG_COMP_PATH")) {
-    comp.load(cp, mi.layers, H);
-  } else {
-    comp.load(dir + "/comp.bin", mi.layers, H);
+  if (const char* cp = getenv("DMENG_COMP_PATH") ? getenv("DMENG_COMP_PATH") : getenv("DMENG_RESCOMP_PATH")) {
+    if (comp.load(cp, mi.layers, H))
+      fprintf(stderr, "dmeng: loaded ResComp %s (%dx%dx%d)\n", cp, comp.nl, comp.d, comp.inter);
+    else
+      fprintf(stderr, "dmeng: warning: failed to load ResComp %s (expect nl=%d d=%d)\n", cp, mi.layers, H);
+  } else if (comp.load(dir + "/comp.bin", mi.layers, H)) {
+    fprintf(stderr, "dmeng: loaded ResComp %s/comp.bin (%dx%dx%d)\n", dir.c_str(), comp.nl, comp.d, comp.inter);
   }
   return true;
 }
@@ -1615,7 +1618,8 @@ bool Core::ResComp::load(const std::string& path, int expect_nl, int expect_d) {
   int fd = open(path.c_str(), O_RDONLY);
   if (fd < 0) return false;
   uint32_t hdr[4] = {0, 0, 0, 0};
-  if (pread(fd, hdr, sizeof(hdr), 0) != (ssize_t)sizeof(hdr) || hdr[0] != 0x444D4331u ||
+  if (pread(fd, hdr, sizeof(hdr), 0) != (ssize_t)sizeof(hdr) ||
+      (hdr[0] != 0x31434D44u && hdr[0] != 0x444D4331u) ||
       (int)hdr[1] != expect_nl || (int)hdr[2] != expect_d || hdr[3] == 0) {
     close(fd);
     return false;
@@ -1624,18 +1628,36 @@ bool Core::ResComp::load(const std::string& path, int expect_nl, int expect_d) {
   d = (int)hdr[2];
   inter = (int)hdr[3];
   const size_t n_elems = (size_t)nl * 3 * (size_t)inter * (size_t)d;
-  w.resize(n_elems);
-  size_t got = 0, want = n_elems * sizeof(_Float16);
-  uint8_t* dst = (uint8_t*)w.data();
-  while (got < want) {
-    ssize_t r = pread(fd, dst + got, want - got, (off_t)sizeof(hdr) + (off_t)got);
-    if (r <= 0) break;
-    got += (size_t)r;
-  }
-  close(fd);
-  if (got != want) {
-    w.clear();
+  const off_t fsz = lseek(fd, 0, SEEK_END);
+  const bool is_f32 = (fsz == (off_t)(sizeof(hdr) + n_elems * sizeof(float)));
+  const bool is_f16 = (fsz == (off_t)(sizeof(hdr) + n_elems * sizeof(_Float16)));
+  if (!is_f32 && !is_f16) {
+    close(fd);
     return false;
+  }
+  w.resize(n_elems);
+  if (is_f16) {
+    size_t got = 0, want = n_elems * sizeof(_Float16);
+    uint8_t* dst = (uint8_t*)w.data();
+    while (got < want) {
+      ssize_t r = pread(fd, dst + got, want - got, (off_t)sizeof(hdr) + (off_t)got);
+      if (r <= 0) break;
+      got += (size_t)r;
+    }
+    close(fd);
+    if (got != want) { w.clear(); return false; }
+  } else {
+    std::vector<float> tmp(n_elems);
+    size_t got = 0, want = n_elems * sizeof(float);
+    uint8_t* dst = (uint8_t*)tmp.data();
+    while (got < want) {
+      ssize_t r = pread(fd, dst + got, want - got, (off_t)sizeof(hdr) + (off_t)got);
+      if (r <= 0) break;
+      got += (size_t)r;
+    }
+    close(fd);
+    if (got != want) { w.clear(); return false; }
+    for (size_t i = 0; i < n_elems; i++) w[i] = (_Float16)tmp[i];
   }
   loaded = true;
   return true;

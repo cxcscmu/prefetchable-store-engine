@@ -598,7 +598,7 @@ void Flash::span_alloc(int n,int sub) {
 // input's rows are mv's on that input alone (run_rows_n / split / half), so a chunk's products are the single steps'
 void Flash::rows_n(JobN* jb,int nj,int chunk,const float* base,size_t stride_,int K,int m,bool packed) {
   Span& P=*sp;
-  GpuHalf* const GH=pf_fast && !pf_verify?gpu.half():nullptr;
+  GpuHalf* const GH=pf_fast?gpu.half():nullptr;
   if(GH) {
     bool qz=false;
     for(int k=0;k<nj;++k) qz|=jb[k].w->quantised() && !GH->holds(*jb[k].w);
@@ -926,7 +926,16 @@ bool Flash::verify(State& st,const int32_t* ids,int n,Want want) {
   if(ver.embs.size()!=size_t(TMAX)*H) ver.embs.assign(size_t(TMAX)*H,0.f);
   ver.want=want; ver.pos0=s.pos; ver.n=0; ver.live=false;
   const double r0=core->t.bytes_res;
+  const bool prev_fast=pf_fast;
+  bool fast=po.fast && core->ns.on && !ref && n>=2;
+  if(fast && !gpu.half()) {
+    bool handled=false; std::string e;
+    if(!prefill_option("prefill_fast","1",po,gpu,R.base,R.size,core,handled,e)) fast=false;
+    else fast=gpu.half()!=nullptr;
+  }
+  pf_fast=fast;
   span_run(s,ids,n,n,false,true,nullptr,nullptr,nullptr,nullptr,0,n);
+  pf_fast=prev_fast;
   ver.res_bytes+=core->t.bytes_res-r0-ver.hb_last;  // the resident matrices' bytes (the head's apart)
   ver.n=n; ver.live=true;
   ver.passes++; ver.positions+=n;

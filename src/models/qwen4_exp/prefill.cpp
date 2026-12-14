@@ -95,7 +95,7 @@ bool Flash::span_run(const int32_t* ids, int n, bool want_last, const std::vecto
                      const std::atomic<bool>* cancel, const PrefillProgress* progress, int prog_base, int prog_total, Ver* ver) {
   const int H = c.H, N = c.N(), NL = c.NL, sub = ver ? n : std::max(1, std::min(po.chunk, n));
   Pool& pool = *core->pool;
-  GpuHalf* const GH = px.fast && !ver ? gpu.half() : nullptr;  // the fast path: half-precision products on the GPU
+  GpuHalf* const GH = px.fast && (!ver || n >= 2) ? gpu.half() : nullptr;  // the fast path: half-precision products on the GPU
   if (!sp) sp = std::make_shared<Span>();
   Span& P = *sp;
   // sub-chunk boundaries: every `sub` positions and at each capture position (a layer's state is delivered there)
@@ -364,7 +364,7 @@ bool Flash::span_run(const int32_t* ids, int n, bool want_last, const std::vecto
         const float* Sin = S->ls[L].S.data();
         float* Sst = ver ? ver->alts[L].data() : S->ls[L].S.data();
         // the fast path: the heads on the GPU (fp32, positions in order); else head by head on the CPU
-        const bool gpu_heads = GH && GH->gdn(pool, m, c.NKH, c.NVH, c.DK, c.DV, Sst, CV, C, PJ, (int)PW, C, C + ZD, C + ZD + c.NVH, P.att.data(), ZD,
+        const bool gpu_heads = !ver && GH && GH->gdn(pool, m, c.NKH, c.NVH, c.DK, c.DV, Sst, CV, C, PJ, (int)PW, C, C + ZD, C + ZD + c.NVH, P.att.data(), ZD,
                                              W.g.A_log, W.g.dt_bias, W.g.gnorm, gd.sigmoid_gate, gd.eps);
         if (!gpu_heads)
         parallel_for(pool, c.NVH, [&](int h) {  // the heads: head by head, positions in order (gdn::head_io, as decode)
@@ -488,7 +488,13 @@ bool Flash::span_run(const int32_t* ids, int n, bool want_last, const std::vecto
           core->span_next = L + 1;
           core->span_next_router = names == 2;
         }
+        if (ver && ver_ra) {
+          ngs.wait(*P.rows);
+          rac_.hyp = P.hyp.data() + (size_t)b0 * N, rac_.inj = P.inj2s.data() + (size_t)b0 * 64, rac_.pos0 = S->pos + b0, rac_.n = pm;
+          rac_.ng = P.rows->data.data() + (size_t)b0 * c.heads() * c.ng_bpr;
+        }
         core->moe_chunk(L, pm, xm.data(), ym.data(), views[L], nullptr, nullptr, b0);
+        rac_ = RaChunk();
         core->moe_half = nullptr;
         const auto tj = clk::now();
         parallel_for(pool, pm, [&](int i) {  // h_s += inj_s * y
@@ -499,6 +505,33 @@ bool Flash::span_run(const int32_t* ids, int n, bool want_last, const std::vecto
             for (int k = 0; k < H; k++) h[(size_t)s * H + k] = __builtin_fmaf(yy[k], jj[s], h[(size_t)s * H + k]);
         });
         T->misc += ms_since(tj);
+      }
+      if (ver && L + 1 == NL) {
+        const auto th = clk::now();
+        if (!ref && n <= HC_MULTI) {
+          const float* hy[HC_MULTI];
+          float *no[HC_MULTI], *lw_[HC_MULTI], *uo[HC_MULTI], *mo[HC_MULTI];
+          for (int i = 0; i < n; i++) {
+            hy[i] = P.hyp.data() + (size_t)i * N, no[i] = P.nrm.data() + (size_t)i * N, lw_[i] = P.lo.data() + (size_t)i * c.LOW;
+            uo[i] = P.up.data() + (size_t)i * N, mo[i] = ver->fx.data() + (size_t)i * H;
+          }
+          hc_multi(fin, n, hy, no, P.xa.data(), P.xb.data(), lw_, uo, mo, nullptr);
+        } else {
+          std::vector<const float*> xf_(n);
+          std::vector<float*> o1_(n);
+          parallel_for(pool, n, [&](int i) { hc_norm(fin, P.hyp.data() + (size_t)i * N, P.nrm.data() + (size_t)i * N); });
+          for (int i = 0; i < n; i++) xf_[i] = P.nrm.data() + (size_t)i * N, o1_[i] = P.lo.data() + (size_t)i * c.LOW;
+          JobN jd = {&fin.down, n, nullptr, xf_.data(), o1_.data(), nullptr};
+          if (!run_rows_n_half(pool, GH, &jd, 1, 16, &T->bytes_res)) run_rows_n(pool, &jd, 1, 16, ref, &T->bytes_res);
+          parallel_for(pool, n, [&](int i) { hc_lo(P.lo.data() + (size_t)i * c.LOW); });
+          for (int i = 0; i < n; i++) xf_[i] = P.lo.data() + (size_t)i * c.LOW, o1_[i] = P.up.data() + (size_t)i * N;
+          JobN ju = {&fin.up, n, nullptr, xf_.data(), o1_.data(), nullptr};
+          if (!run_rows_n_half(pool, GH, &ju, 1, 32, &T->bytes_res)) run_rows_n(pool, &ju, 1, 32, ref, &T->bytes_res);
+          parallel_for(pool, n, [&](int i) {
+            hc_mix(P.nrm.data() + (size_t)i * N, P.up.data() + (size_t)i * N, nullptr, ver->fx.data() + (size_t)i * H, nullptr);
+          });
+        }
+        T->msg += ms_since(th);
       }
     }
     core->span_unname(L);  // its union pins and its names
@@ -745,7 +778,20 @@ bool Flash::verify(State& s0, const int32_t* ids, int n, Want want) {
     }
   W8.want = want;
   W8.pos0 = S->pos;
+  const bool prev_fast = px.fast;
+  const int prev_mb = px.moe_block;
+  bool fast = po.fast && core->ns.on && !ref && n >= 2;
+  if (fast && !gpu.half()) {
+    bool handled = false;
+    std::string e;
+    if (!prefill_option("prefill_fast", "1", po, gpu, R.base, R.size, core, handled, e)) fast = false;
+    else fast = gpu.half() != nullptr;
+  }
+  px.fast = fast;
+  px.moe_block = n;
   span_run(ids, n, false, nullptr, nullptr, nullptr, nullptr, 0, n, &W8);
+  px.fast = prev_fast;
+  px.moe_block = prev_mb;
   W8.n = n;
   W8.live = true;
   W8.steps++;

@@ -1,0 +1,585 @@
+{
+  "model": "Qwen4-35B-A3B",
+  "device": "Base M4 16GB",
+  "verify_bench": [
+    "verify_bench v1   median   44.57 ms  mean   52.07  ratio 0.975  res 1812 MB  exp 562 MB",
+    "verify_bench step median   45.70 ms  mean   49.63  ratio 1.000  res 1833 MB  exp 368 MB",
+    "verify_bench 2    median   57.95 ms  mean   61.11  ratio 1.268  res 1833 MB  exp 833 MB",
+    "verify_bench 3    median   73.85 ms  mean   74.32  ratio 1.616  res 1833 MB  exp 1034 MB",
+    "verify_bench 4    median  106.24 ms  mean  103.53  ratio 2.325  res 1833 MB  exp 1400 MB",
+    "verify_bench 6    median  145.48 ms  mean  171.24  ratio 3.183  res 1833 MB  exp 1729 MB",
+    "verify_bench 8    median  176.33 ms  mean  175.84  ratio 3.858  res 1833 MB  exp 1924 MB",
+    "{\"engine\":\"dmeng\",\"family\":\"qwen4_moe\",\"capabilities\":{\"verify\":true,\"ref_path\":true},\"mode\":\"generate\",\"accuracy\":\"approx:drop:w=0.15:beta=0.35:depth=1:unbiasw=1:dynk=0.72\",\"preset\":{\"profile\":\"mac\",\"profile_why\":\"macOS\",\"mode\":\"approx:drop:w=0.15:beta=0.35:depth=1:unbiasw=1:dynk=0.72\",\"engine_mode\":\"approx:drop:w=0.15:beta=0.35:depth=1:unbiasw=1:dynk=0.72\",\"engine_mode_from\":\"given\",\"resident\":\"resident_q8\",\"resident_from\":\"profiles.mac\",\"resident_bits\":8,\"resident_modes\":{\"fast\":\"resident_q4m\"},\"cache\":\"auto\",\"cache_start\":\"headroom:3\",\"routers\":\"linear_k2\",\"routers_file\":\"/Users/jalenluorion/Documents/research-playground/deep-memory/local/q4/hub4/.dmeng/router.linear_k2.q8.dmr1.unknown.bin\",\"names\":{\"rule\":\"confidence\",\"tau\":0.500000,\"candidates\":16},\"cross_token\":\"\",\"cross_token_file\":\"\",\"priority_reads\":true,\"eviction\":\"auto\",\"layer_caps\":\"\",\"drafts\":{\"lookup\":false,\"head\":true,\"max\":3},\"prefill_gpu\":{\"projections\":0.4,\"experts\":0.4},\"run_ahead\":{\"picks\":8,\"depth\":1,\"budget\":0,\"max_tok\":0,\"sat_skip\":false},\"readers\":0,\"notes\":[]},\"resolved\":{\"profile\":\"mac\",\"mode\":\"approx:drop:w=0.15:beta=0.35:depth=1:unbiasw=1:dynk=0.72\",\"routers\":\"/Users/jalenluorion/Documents/research-playground/deep-memory/local/q4/hub4/.dmeng/router.linear_k2.q8.dmr1.unknown.bin\",\"names\":{\"rule\":\"confidence\",\"tau\":0.500000,\"candidates\":16},\"cross_token\":\"\",\"cache_gb\":6.6,\"cache_auto\":false,\"cache_start\":null,\"eviction\":\"auto\",\"drafts\":{\"lookup\":false,\"head\":true},\"draft\":\"head\",\"prefill_gpu\":{\"projections\":0.4,\"experts\":0.4},\"run_ahead\":{\"picks\":8,\"depth\":1,\"budget\":0,\"max_tok\":0,\"sat_skip\":false},\"readers\":4,\"background\":{\"ranks\":0,\"gate\":0},\"layer_caps\":\"\",\"cross_token_tau\":0.5,\"priority_reads\":1,\"prefill_chunk\":0,\"resident\":\"resident_q8\",\"resident_bits\":8,\"draft_max\":3},\"prefill_declared\":{\"chunk\":\"512\",\"span\":\"8192\",\"whole_from\":\"1000\",\"short_names\":\"router\",\"join\":\"0\",\"gpu_min\":\"64\",\"waves\":\"1\",\"gpu_min_wave\":\"128\",\"pack_min\":\"1\",\"dn_rows\":\"64\",\"scratch_mb\":\"768\",\"lend\":\"1\",\"apart\":\"0\",\"drop_upto\":\"64\"},\"cache_auto\":null,\"prefetch\":\"router\",\"lead\":\"2\",\"m\":8,\"cache_gb\":6.6000,\"slots\":[3729],\"threads\":8,\"readers\":4,\"split\":1,\"mem\":\"mlock\",\"res_mem\":\"mlock\",\"prec\":\"i16\",\"skip_reads\":false,\"loop_hold\":true,\"ctx\":16384,\"temp\":0.0000,\"load_s\":1.9395,\"start_pos\":0,\"prompt_tokens\":34,\"prefill_s\":1.8997,\"prefill_tok_s\":17.8974,\"prefill_mb_read\":1836.7119,\"prefill_hits\":6981,\"prefill_misses\":3710,\"prefill_wait_ms\":246.0156,\"tokens\":1,\"hold_releases\":0,\"union_batches\":0,\"draft\":{\"mode\":\"lookup\",\"max\":3,\"steps\":0,\"tokens\":0,\"tokens_per_step\":0.0000,\"verifies\":0,\"drafted\":0,\"accepted\":0,\"prenamed_steps\":0,\"explored\":0,\"probes_held\":0,\"probe_budget_ms\":0.0000,\"probe_budget_mb\":0.0000,\"offered\":0,\"declined\":0,\"probes\":0,\"copy_unrationed\":0,\"copy_kept_share\":-1.0000,\"cost_prior\":[1,1.33,1.72,2.11,2.6,3.05,3.5,3.95],\"cost_prior_source\":\"manifest\",\"cost_file\":\"\",\"steps_by_positions\":[0,0,0,0,0,0,0,0],\"verifies_by_source\":{\"lookup\":0,\"skeleton\":0,\"extra\":0},\"accepted_by_source\":{\"lookup\":0,\"skeleton\":0,\"extra\":0},\"cost_ratio\":[1.0000,1.3300,1.7200,2.1100,2.6000,3.0500,3.5000,3.9500],\"one_position_ms\":0.0000,\"ms_per_step\":0.0000,\"model\":{\"on\":true,\"margin\":0.0500,\"plain_compute_ms\":0.0000,\"plain_wait_ms\":-1.0000,\"plain_mb_urgent\":-1.0000,\"widths\":[],\"fit\":{\"rho_at2\":1.3300,\"rho_per_position\":0.3900,\"mb_urgent_at2\":0.0000,\"mb_urgent_per_position\":0.0000,\"wait_ms_per_urgent_mb\":0.0000,\"wait_ms_at2\":0.0000,\"next_excess_wait_ms\":0.0000}},\"by_depth\":{\"verified\":[0,0,0,0,0,0,0],\"kept\":[0,0,0,0,0,0,0]},\"reads\":{\"plain\":{\"steps\":0.0000,\"positions\":0.0000,\"tokens\":0.0000,\"misses_per_step\":0.0000,\"late_per_step\":0.0000,\"misses_per_token\":0.0000,\"mb_urgent_per_token\":0.0000,\"mb_named_per_token\":0.0000,\"mb_total_per_token\":0.0000,\"mb_urgent_per_step\":0.0000},\"verify\":{\"steps\":0.0000,\"positions\":0.0000,\"tokens\":0.0000,\"misses_per_step\":0.0000,\"late_per_step\":0.0000,\"misses_per_token\":0.0000,\"mb_urgent_per_token\":0.0000,\"mb_named_per_token\":0.0000,\"mb_total_per_token\":0.0000,\"mb_urgent_per_step\":0.0000},\"verify_extra_mb\":-1.0000,\"verify_extra_mb_per_token\":-1.0000,\"all\":{\"tokens\":0.0000,\"misses_per_token\":0.0000,\"mb_urgent_per_token\":0.0000,\"mb_total_per_token\":0.0000}},\"head\":{\"thr\":0,\"backoff\":[32,256],\"runs\":0,\"offers\":0,\"steps\":0,\"accepted\":0,\"lost\":0,\"skipped_backoff\":0,\"skipped_lookup\":0,\"declined\":0,\"ms_total\":0,\"ms_per_run\":0,\"memory_gb\":0.550241,\"rule\":\"cost\",\"ms_per_draft\":0,\"scale\":1,\"value\":1,\"stopped\":0,\"first_declined\":0,\"calibration\":[0.4,0.55,0.65,0.78,0.88,0.96],\"load_s\":0.333602}},\"verify_bench\":{\"rounds\":5,\"tokens\":[1032,361,9377,29,198,1032,361,1551],\"by_width\":{\"v1\":{\"ms_median\":44.57,\"ms_mean\":52.07,\"ratio_to_step\":0.9753,\"res_mb\":1812,\"exp_mb\":561.6,\"stages_ms\":{\"embed\":0.0181,\"depth_attn\":0.0000,\"message_gates_norms\":7.8732,\"attn_proj\":14.8206,\"attn_core\":3.0540,\"attn_out\":5.8929,\"moe_router\":1.1914,\"experts\":13.1109,\"run_ahead\":0.0000,\"wait\":0.0000,\"cache_mgmt\":0.1567,\"prefetch_hooks\":0.0023,\"post_mlp\":0.7050,\"head\":4.6456}},\"step\":{\"ms_median\":45.7,\"ms_mean\":49.63,\"ratio_to_step\":1,\"res_mb\":1833,\"exp_mb\":368.1,\"stages_ms\":{\"embed\":0.0251,\"depth_attn\":0.0000,\"message_gates_norms\":9.3856,\"attn_proj\":14.6954,\"attn_core\":2.3720,\"attn_out\":6.0942,\"moe_router\":1.8019,\"experts\":7.8168,\"run_ahead\":0.0000,\"wait\":0.0000,\"cache_mgmt\":0.1972,\"prefetch_hooks\":1.2846,\"post_mlp\":0.7442,\"head\":4.3480}},\"2\":{\"ms_median\":57.95,\"ms_mean\":61.11,\"ratio_to_step\":1.268,\"res_mb\":1833,\"exp_mb\":833.4,\"stages_ms\":{\"embed\":0.0897,\"depth_attn\":0.0000,\"message_gates_norms\":9.6787,\"attn_proj\":14.7285,\"attn_core\":3.9097,\"attn_out\":5.3493,\"moe_router\":1.7514,\"experts\":17.6028,\"run_ahead\":0.0000,\"wait\":0.0000,\"cache_mgmt\":0.2691,\"prefetch_hooks\":1.1872,\"post_mlp\":0.5544,\"head\":5.1681}},\"3\":{\"ms_median\":73.85,\"ms_mean\":74.32,\"ratio_to_step\":1.616,\"res_mb\":1833,\"exp_mb\":1034,\"stages_ms\":{\"embed\":0.0193,\"depth_attn\":0.0000,\"message_gates_norms\":11.8208,\"attn_proj\":15.5474,\"attn_core\":5.6058,\"attn_out\":6.1047,\"moe_router\":2.1129,\"experts\":21.5780,\"run_ahead\":0.0000,\"wait\":0.0000,\"cache_mgmt\":0.3244,\"prefetch_hooks\":1.6374,\"post_mlp\":1.2432,\"head\":7.3074}},\"4\":{\"ms_median\":106.2,\"ms_mean\":103.5,\"ratio_to_step\":2.325,\"res_mb\":1833,\"exp_mb\":1400,\"stages_ms\":{\"embed\":0.0262,\"depth_attn\":0.0000,\"message_gates_norms\":16.6651,\"attn_proj\":20.0127,\"attn_core\":7.7929,\"attn_out\":8.6001,\"moe_router\":2.4046,\"experts\":31.9717,\"run_ahead\":0.0000,\"wait\":0.0000,\"cache_mgmt\":1.0421,\"prefetch_hooks\":2.6743,\"post_mlp\":1.3547,\"head\":10.1645}},\"6\":{\"ms_median\":145.5,\"ms_mean\":171.2,\"ratio_to_step\":3.183,\"res_mb\":1833,\"exp_mb\":1729,\"stages_ms\":{\"embed\":0.0277,\"depth_attn\":0.0000,\"message_gates_norms\":27.7570,\"attn_proj\":39.0686,\"attn_core\":16.1389,\"attn_out\":14.0554,\"moe_router\":4.3419,\"experts\":45.1156,\"run_ahead\":0.0000,\"wait\":0.0000,\"cache_mgmt\":0.8603,\"prefetch_hooks\":3.0069,\"post_mlp\":1.2610,\"head\":16.6094}},\"8\":{\"ms_median\":176.3,\"ms_mean\":175.8,\"ratio_to_step\":3.858,\"res_mb\":1833,\"exp_mb\":1924,\"stages_ms\":{\"embed\":0.0729,\"depth_attn\":0.0000,\"message_gates_norms\":25.3128,\"attn_proj\":35.1809,\"attn_core\":15.3555,\"attn_out\":12.7355,\"moe_router\":4.1697,\"experts\":50.2423,\"run_ahead\":0.0000,\"wait\":0.0000,\"cache_mgmt\":0.8697,\"prefetch_hooks\":5.0443,\"post_mlp\":1.5475,\"head\":21.8921}}}},\"prefill_chunk\":0,\"prefill_detail\":{\"chunk\":320,\"chunk_asked\":512,\"span\":8192,\"span_asked\":8192,\"spans\":1,\"union_batches\":0,\"mb_read\":1836.71,\"read_mb_per_pos\":54.0209,\"expert_touched_mb_per_pos\":53.0321,\"resident_touched_mb_per_pos\":69.1752,\"wait_ms\":246.016,\"ngram_mb\":8.92928,\"stages_ms\":{\"embed\":13.3773,\"depth_attn\":0.0000,\"message_gates_norms\":96.5490,\"attn_proj\":133.1959,\"attn_core\":61.0055,\"attn_out\":54.5270,\"moe_router\":12.3705,\"experts\":200.1203,\"run_ahead\":0.0000,\"wait\":246.0156,\"cache_mgmt\":4.8100,\"prefetch_hooks\":10.7246,\"post_mlp\":124.6663,\"head\":7.3346},\"attn_core_ms\":{\"gated_deltanet\":54.2424,\"qsa\":6.76312},\"wait_ms_by_layer\":[23,6,7,5,5,4,2,0,1,1,3,2,3,5,17,8,1,2,19,3,1,4,0,7,4,3,14,11,5,0,3,3,0,5,3,15,6,1,15,12],\"gpu\":{\"kernel\":\"matrix\",\"attn\":{\"frac\":0.4,\"gmac_gpu\":0,\"gmac_cpu\":0,\"wait_ms\":0,\"sets\":0,\"failed\":0},\"experts\":{\"frac\":0.4,\"gmac_gpu\":0,\"gmac_cpu\":0,\"wait_ms\":0,\"sets\":0,\"failed\":0}},\"held_mb\":{\"scratch\":18.5956,\"gpu_split\":0,\"gpu_half\":0,\"lent\":0}},\"prefill_gpu_frac\":0.4000,\"prefill_gpu_experts\":0.4000,\"decode_steps\":0,\"decode_s\":0.0000,\"tok_s\":0.0000,\"ms_per_token\":0.0000,\"ms_per_token_median\":0.0000,\"compute_ms_per_token\":0.0000,\"wait_ms_per_token\":0.0000,\"policy_ms_per_token\":0.0000,\"by_stage_ms_per_token\":{\"embed\":0.0000,\"depth_attn\":0.0000,\"message_gates_norms\":0.0000,\"attn_proj\":0.0000,\"attn_core\":0.0000,\"attn_out\":0.0000,\"moe_router\":0.0000,\"experts\":0.0000,\"run_ahead\":0.0000,\"wait\":0.0000,\"cache_mgmt\":0.0000,\"prefetch_hooks\":0.0000,\"post_mlp\":0.0000,\"head\":0.0000,\"sample\":0.0000},\"weight_mb_touched_per_token\":{\"resident\":0.0000,\"experts\":0.0000},\"mb_read_per_token\":0.0000,\"mb_read_urgent_per_token\":0.0000,\"mb_read_prefetch_per_token\":0.0000,\"drive\":{\"idle_ms_per_token\":3.6522,\"idle_nothing_queued_ms_per_token\":3.6522,\"one_read_ms_per_token\":0.0000,\"effective_gb_s\":0.0000,\"gb_s_while_busy\":0.0000,\"mb_background_per_token\":0.0000,\"background\":{\"ranks\":0,\"gate\":0,\"split\":2,\"issued_per_token\":0.0000,\"refused_per_token\":0.0000,\"used_per_token\":0.0000,\"evicted_unused_per_token\":0.0000}},\"picks\":0,\"hit_rate\":0.0000,\"late_rate\":0.0000,\"miss_rate\":0.0000,\"hit_rate_looped\":0.0000,\"hit_rate_other\":0.0000,\"looped_picks_used_by_an_earlier_pass\":0.0000,\"cache_lock\":{\"locked\":true,\"locked_gb\":6.5984,\"budget_gb\":6.5984,\"refused\":0},\"pf_issued_per_token\":0.0000,\"pf_dropped_per_token\":0.0000,\"pf_gated_per_token\":0.0000,\"pf_evicted_unused_per_token\":0.0000,\"pf_stolen_per_token\":0.0000,\"purged\":0,\"held_at_end\":[1883],\"held_gb\":3.3319,\"mb_preads_per_token\":0.0000,\"pageins\":6,\"faults_per_token\":137.0000,\"compute_faults_per_token\":137.0000,\"compute_pageins_per_token\":6.0000,\"mb_issued_per_token\":0.0000,\"slab_drops_per_token\":0.0000,\"cpu\":{\"process_ms_per_token\":2.481,\"process_sys_ms_per_token\":1.101,\"read_ms_per_token\":0.000,\"read_sys_ms_per_token\":0.000,\"probation_read_ms_per_token\":0.000,\"probation_read_sys_ms_per_token\":0.000,\"promote_copy_ms_per_token\":0.000,\"promote_copy_sys_ms_per_token\":0.000,\"drop_ms_per_token\":0.000,\"drop_sys_ms_per_token\":0.000,\"outside_readers_ms_per_token\":2.481,\"probes_per_token\":0.000,\"probe_ms_per_token\":0.000,\"expert_calls\":{\"slab_only\":{\"calls\":0,\"ms\":0.0,\"gb_s\":0.00},\"mixed\":{\"calls\":0,\"ms\":0.0,\"gb_s\":0.00,\"file_share\":0.000},\"file_only\":{\"calls\":0,\"ms\":0.0,\"gb_s\":0.00}}},\"footprint_gb\":10.0064,\"footprint_peak_gb\":10.0064,\"compressed_gb\":0.0461,\"resident_gb\":9.9629,\"footprint_after_load_gb\":9.7640,\"wait_ms_by_group\":{\"before_loop\":0.0000,\"looped\":0.0000,\"after_loop\":0.0000},\"misses_by_group\":{\"before_loop\":0.0000,\"looped\":0.0000,\"after_loop\":0.0000},\"wait_ms_by_step\":[0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000],\"misses_by_step\":[0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000],\"wait_not_named_ms_by_step\":[0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000],\"waits_not_named_by_step\":[0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000],\"read_queue\":{\"prio\":1,\"excl\":0,\"spec_max\":0,\"cancel_stale\":1,\"evict\":\"auto\",\"evict_policy\":\"hazard\",\"layer_caps\":false,\"ranker_choices\":0,\"ranker_shortlist\":0.0000,\"ranker_evals_per_token\":0.0000,\"wait_miss_ms_per_token\":0.0000,\"wait_late_ms_per_token\":0.0000,\"wait_runnable_ms_per_token\":0.0000,\"expert_spin_thread_ms_per_token\":0.0000,\"expert_calls_jobs_calls_gb_s\":{\"no_wait\":[],\"after_wait\":[]},\"rerun_ab_calls_gb_s\":[0.0000,0.0000,0.0000,0.0000,0],\"misses_per_token\":0.0000,\"cap_borrow_per_token\":0.0000,\"late_per_token\":0.0000,\"late_still_queued_per_token\":0.0000,\"miss_after_evict_per_token\":0.0000,\"miss_after_pf_evict_per_token\":0.0000,\"pf_cancelled_per_token\":0.0000,\"misses_by_planner_p_per_token\":[0.0000,0.0000,0.0000,0.0000,0.0000,0.0000],\"bg_jobs\":0,\"bg_promoted\":0,\"bg_queue_ms\":0.0000,\"urgent_jobs\":0,\"urgent_queue_ms\":0.0000,\"urgent_service_ms\":0.0000,\"spec_inflight_at_urgent_start\":0.0000,\"spec_jobs\":0,\"spec_queue_ms\":0.0000,\"spec_service_ms\":0.0000,\"drive_busy_ms_per_token\":0.0000,\"drive_depth\":0.0000,\"reader_idle_ms_per_token\":4.3960,\"reader_idle_queued_ms_per_token\":0.0000,\"in_flight_1_2_3_4plus_ms_per_token\":[0.0000,0.0000,0.0000,0.0000],\"read_bursts_per_token\":0.0000},\"approx\":{\"on\":true,\"late_ms\":1000.0000,\"read_w\":0.1500,\"read_mass\":2.0000,\"weight_replaced\":0.0000,\"replaced_per_token\":0.0000,\"steps_with_a_replacement\":0.0000,\"max_replaced_weight\":0.0000,\"read_now_per_token\":0.0000,\"weight_read_now\":0.0000,\"late_waited_per_token\":0.0000,\"late_dropped_per_token\":0.0000,\"beta\":0.35,\"depth\":1,\"unbiasw\":1,\"dynk\":0.72,\"k1\":0,\"prog_fine\":0,\"gate_thr\":0,\"bdrop\":0,\"nvi8\":0,\"i8_experts\":0,\"replaced_by_weight_per_token\":[0.0000,0.0000,0.0000,0.0000,0.0000,0.0000],\"weight_left_out_per_token_mean\":0.0000,\"weight_left_out_per_token_p90\":0.0000,\"steps_with_a_drop_share\":0.0000,\"picks_read_and_waited_per_token\":0.0000},\"routers\":{\"lag\":2,\"m\":8,\"tau\":0.5,\"bits\":8,\"split\":false,\"ecache\":0,\"ecache_hit_rate\":0,\"active\":true,\"router_ms_per_token\":0,\"router_weight_mb_per_token\":65.7326,\"first\":{\"steps\":1,\"top_k_in_named8\":0,\"top_k_in_named12\":0,\"top_k_in_named16\":0,\"weight_in_named8\":0,\"weight_in_named12\":0,\"weight_in_named16\":0},\"lagged\":{\"steps\":1,\"top_k_in_named8\":0,\"top_k_in_named12\":0,\"top_k_in_named16\":0,\"weight_in_named8\":0,\"weight_in_named12\":0,\"weight_in_named16\":0},\"all\":{\"steps\":1,\"top_k_in_named8\":0,\"top_k_in_named12\":0,\"top_k_in_named16\":0,\"weight_in_named8\":0,\"weight_in_named12\":0,\"weight_in_named16\":0},\"lead\":{\"one_position_names\":0,\"one_position_lead_ms\":0,\"verify_names\":0,\"verify_lead_ms\":0},\"verify_top_k_in_named8_by_position\":[0,0,0,0,0,0,0,0],\"verify_top_k_in_named16_by_position\":[0,0,0,0,0,0,0,0],\"verify_steps_by_position\":[0,0,0,0,0,0,0,0]},\"model\":{\"ngram\":{\"rows_per_token\":0,\"reads_per_token\":0,\"mb_read_per_token\":0,\"wait_ms_per_use\":0,\"lead_ms_per_use\":0,\"uses\":0},\"fast_head\":{\"candidates_per_token\":0,\"coarse_ms\":0,\"exact_ms\":0},\"verify\":{\"steps\":42,\"positions\":168,\"rollbacks\":0,\"ms_rollback\":0},\"draft_head\":{\"kind\":\"mtp\",\"calls\":0,\"drafted_by_depth\":[0,0,0,0,0,0,0,0],\"positions_full\":0,\"positions_kv_only\":0,\"ms_draft\":0,\"ms_feed\":0,\"ms_draft_per_call\":0,\"ms_feed_per_token\":0,\"stages_ms_per_call\":{\"embed\":0.0000,\"depth_attn\":0.0000,\"message_gates_norms\":0.0000,\"attn_proj\":0.0000,\"attn_core\":0.0000,\"attn_out\":0.0000,\"moe_router\":0.0000,\"experts\":0.0000,\"run_ahead\":0.0000,\"wait\":0.0000,\"cache_mgmt\":0.0000,\"prefetch_hooks\":0.0000,\"post_mlp\":0.0000,\"head\":0.0000},\"kv_only\":true,\"head_k\":1,\"memory_gb\":0.550241}},\"run_ahead\":{\"events\":0,\"ms_per_event\":0.000,\"ms_total\":0.0,\"aborted\":0,\"overrun_ms_total\":0.00,\"top8_overlap\":0.0000,\"would_read\":0,\"found\":0,\"found_share\":0.0000,\"lead_ms\":0.000,\"issued\":0,\"refused\":0,\"wasted\":0,\"withheld\":0,\"skip_budget\":0,\"skip_saturated\":0,\"steps\":0,\"steps_no_wait\":0,\"steps_wait_named\":0,\"steps_wait_not_named\":0,\"wait_named_ms\":0.0,\"wait_not_named_ms\":0.0}}"
+  ],
+  "runs": [
+    {
+      "label": "code_exact_6.6",
+      "prompt": "code",
+      "resident": "resident_q8",
+      "cache_gb": 6.6,
+      "tok_s": 15.43,
+      "compute_ms": 50.59,
+      "wait_ms": 4.78,
+      "ssd_mb_tok": 53.67,
+      "verifies": 0,
+      "drafted": 0,
+      "accepted": 0,
+      "by_depth": {}
+    },
+    {
+      "label": "code_fast_6.6",
+      "prompt": "code",
+      "resident": "resident_q8",
+      "cache_gb": 6.6,
+      "tok_s": 18.13,
+      "compute_ms": 53.5,
+      "wait_ms": 0.84,
+      "ssd_mb_tok": 33.03,
+      "verifies": 0,
+      "drafted": 0,
+      "accepted": 0,
+      "by_depth": {}
+    },
+    {
+      "label": "code_fast_mtp3_6.6",
+      "prompt": "code",
+      "resident": "resident_q8",
+      "cache_gb": 6.6,
+      "tok_s": 19.67,
+      "compute_ms": 49.91,
+      "wait_ms": 0.7,
+      "ssd_mb_tok": 35.72,
+      "verifies": 51,
+      "drafted": 91,
+      "accepted": 71,
+      "by_depth": {
+        "verified": [
+          51,
+          27,
+          13,
+          0,
+          0,
+          0,
+          0
+        ],
+        "kept": [
+          47,
+          20,
+          4,
+          0,
+          0,
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "label": "code_fast_mtp5_6.6",
+      "prompt": "code",
+      "resident": "resident_q8",
+      "cache_gb": 6.6,
+      "tok_s": 12.52,
+      "compute_ms": 78.17,
+      "wait_ms": 0.82,
+      "ssd_mb_tok": 33.54,
+      "verifies": 9,
+      "drafted": 16,
+      "accepted": 15,
+      "by_depth": {
+        "verified": [
+          9,
+          6,
+          1,
+          0,
+          0,
+          0,
+          0
+        ],
+        "kept": [
+          9,
+          6,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "label": "code_fast_both5_6.6",
+      "prompt": "code",
+      "resident": "resident_q8",
+      "cache_gb": 6.6,
+      "tok_s": 13.46,
+      "compute_ms": 73.04,
+      "wait_ms": 0.87,
+      "ssd_mb_tok": 36.48,
+      "verifies": 49,
+      "drafted": 92,
+      "accepted": 74,
+      "by_depth": {
+        "verified": [
+          49,
+          41,
+          2,
+          0,
+          0,
+          0,
+          0
+        ],
+        "kept": [
+          46,
+          27,
+          1,
+          0,
+          0,
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "label": "code_exact_2.2",
+      "prompt": "code",
+      "resident": "resident_q8",
+      "cache_gb": 2.2,
+      "tok_s": 11.68,
+      "compute_ms": 47.63,
+      "wait_ms": 21.35,
+      "ssd_mb_tok": 179.76,
+      "verifies": 0,
+      "drafted": 0,
+      "accepted": 0,
+      "by_depth": {}
+    },
+    {
+      "label": "code_fast_2.2",
+      "prompt": "code",
+      "resident": "resident_q8",
+      "cache_gb": 2.2,
+      "tok_s": 13.83,
+      "compute_ms": 69.11,
+      "wait_ms": 1.37,
+      "ssd_mb_tok": 83.71,
+      "verifies": 0,
+      "drafted": 0,
+      "accepted": 0,
+      "by_depth": {}
+    },
+    {
+      "label": "code_fast_mtp3_2.2",
+      "prompt": "code",
+      "resident": "resident_q8",
+      "cache_gb": 2.2,
+      "tok_s": 27.62,
+      "compute_ms": 31.81,
+      "wait_ms": 4.12,
+      "ssd_mb_tok": 78.33,
+      "verifies": 50,
+      "drafted": 85,
+      "accepted": 73,
+      "by_depth": {
+        "verified": [
+          50,
+          31,
+          4,
+          0,
+          0,
+          0,
+          0
+        ],
+        "kept": [
+          47,
+          26,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "label": "code_fast_mtp5_2.2",
+      "prompt": "code",
+      "resident": "resident_q8",
+      "cache_gb": 2.2,
+      "tok_s": 12.55,
+      "compute_ms": 72.64,
+      "wait_ms": 5.92,
+      "ssd_mb_tok": 93.8,
+      "verifies": 34,
+      "drafted": 66,
+      "accepted": 60,
+      "by_depth": {
+        "verified": [
+          34,
+          27,
+          5,
+          0,
+          0,
+          0,
+          0
+        ],
+        "kept": [
+          34,
+          24,
+          2,
+          0,
+          0,
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "label": "code_fast_both5_2.2",
+      "prompt": "code",
+      "resident": "resident_q8",
+      "cache_gb": 2.2,
+      "tok_s": 21.98,
+      "compute_ms": 36.41,
+      "wait_ms": 8.74,
+      "ssd_mb_tok": 111.84,
+      "verifies": 45,
+      "drafted": 90,
+      "accepted": 76,
+      "by_depth": {
+        "verified": [
+          45,
+          30,
+          11,
+          3,
+          1,
+          0,
+          0
+        ],
+        "kept": [
+          43,
+          25,
+          7,
+          1,
+          0,
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "label": "code_exact_1.4",
+      "prompt": "code",
+      "resident": "resident_q8",
+      "cache_gb": 1.4,
+      "tok_s": 10.99,
+      "compute_ms": 42.45,
+      "wait_ms": 30.57,
+      "ssd_mb_tok": 225.36,
+      "verifies": 0,
+      "drafted": 0,
+      "accepted": 0,
+      "by_depth": {}
+    },
+    {
+      "label": "code_fast_1.4",
+      "prompt": "code",
+      "resident": "resident_q8",
+      "cache_gb": 1.4,
+      "tok_s": 21.39,
+      "compute_ms": 42.99,
+      "wait_ms": 1.82,
+      "ssd_mb_tok": 60.05,
+      "verifies": 0,
+      "drafted": 0,
+      "accepted": 0,
+      "by_depth": {}
+    },
+    {
+      "label": "code_fast_mtp3_1.4",
+      "prompt": "code",
+      "resident": "resident_q8",
+      "cache_gb": 1.4,
+      "tok_s": 17.06,
+      "compute_ms": 47.37,
+      "wait_ms": 10.96,
+      "ssd_mb_tok": 106.41,
+      "verifies": 56,
+      "drafted": 69,
+      "accepted": 65,
+      "by_depth": {
+        "verified": [
+          56,
+          9,
+          4,
+          0,
+          0,
+          0,
+          0
+        ],
+        "kept": [
+          55,
+          7,
+          3,
+          0,
+          0,
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "label": "code_fast_mtp5_1.4",
+      "prompt": "code",
+      "resident": "resident_q8",
+      "cache_gb": 1.4,
+      "tok_s": 23.27,
+      "compute_ms": 32.28,
+      "wait_ms": 10.33,
+      "ssd_mb_tok": 113.16,
+      "verifies": 50,
+      "drafted": 83,
+      "accepted": 72,
+      "by_depth": {
+        "verified": [
+          50,
+          29,
+          4,
+          0,
+          0,
+          0,
+          0
+        ],
+        "kept": [
+          48,
+          24,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "label": "code_fast_both5_1.4",
+      "prompt": "code",
+      "resident": "resident_q8",
+      "cache_gb": 1.4,
+      "tok_s": 21.82,
+      "compute_ms": 36.08,
+      "wait_ms": 9.52,
+      "ssd_mb_tok": 117.79,
+      "verifies": 50,
+      "drafted": 91,
+      "accepted": 73,
+      "by_depth": {
+        "verified": [
+          50,
+          33,
+          5,
+          2,
+          1,
+          0,
+          0
+        ],
+        "kept": [
+          46,
+          25,
+          1,
+          1,
+          0,
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "label": "prose_fast_6.6",
+      "prompt": "prose",
+      "resident": "resident_q8",
+      "cache_gb": 6.6,
+      "tok_s": 18.91,
+      "compute_ms": 50.37,
+      "wait_ms": 1.25,
+      "ssd_mb_tok": 37.2,
+      "verifies": 0,
+      "drafted": 0,
+      "accepted": 0,
+      "by_depth": {}
+    },
+    {
+      "label": "prose_fast_mtp3_6.6",
+      "prompt": "prose",
+      "resident": "resident_q8",
+      "cache_gb": 6.6,
+      "tok_s": 23.01,
+      "compute_ms": 42.39,
+      "wait_ms": 0.62,
+      "ssd_mb_tok": 38.58,
+      "verifies": 48,
+      "drafted": 65,
+      "accepted": 43,
+      "by_depth": {
+        "verified": [
+          48,
+          16,
+          1,
+          0,
+          0,
+          0,
+          0
+        ],
+        "kept": [
+          34,
+          9,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "label": "q4m_code_fast_6.6",
+      "prompt": "code",
+      "resident": "resident_q4m",
+      "cache_gb": 6.6,
+      "tok_s": 23.84,
+      "compute_ms": 40.45,
+      "wait_ms": 0.71,
+      "ssd_mb_tok": 33.94,
+      "verifies": 0,
+      "drafted": 0,
+      "accepted": 0,
+      "by_depth": {}
+    },
+    {
+      "label": "q4m_code_fast_mtp3_6.6",
+      "prompt": "code",
+      "resident": "resident_q4m",
+      "cache_gb": 6.6,
+      "tok_s": 16.74,
+      "compute_ms": 57.26,
+      "wait_ms": 1.36,
+      "ssd_mb_tok": 34.37,
+      "verifies": 4,
+      "drafted": 7,
+      "accepted": 6,
+      "by_depth": {
+        "verified": [
+          4,
+          2,
+          1,
+          0,
+          0,
+          0,
+          0
+        ],
+        "kept": [
+          4,
+          2,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "label": "q4m_code_fast_2.2",
+      "prompt": "code",
+      "resident": "resident_q4m",
+      "cache_gb": 2.2,
+      "tok_s": 19.59,
+      "compute_ms": 46.37,
+      "wait_ms": 2.2,
+      "ssd_mb_tok": 76.48,
+      "verifies": 0,
+      "drafted": 0,
+      "accepted": 0,
+      "by_depth": {}
+    },
+    {
+      "label": "q4m_code_fast_mtp3_2.2",
+      "prompt": "code",
+      "resident": "resident_q4m",
+      "cache_gb": 2.2,
+      "tok_s": 21.21,
+      "compute_ms": 42.44,
+      "wait_ms": 4.37,
+      "ssd_mb_tok": 83.14,
+      "verifies": 56,
+      "drafted": 78,
+      "accepted": 66,
+      "by_depth": {
+        "verified": [
+          56,
+          16,
+          6,
+          0,
+          0,
+          0,
+          0
+        ],
+        "kept": [
+          53,
+          12,
+          1,
+          0,
+          0,
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "label": "q4m_code_fast_1.4",
+      "prompt": "code",
+      "resident": "resident_q4m",
+      "cache_gb": 1.4,
+      "tok_s": 20.74,
+      "compute_ms": 40.27,
+      "wait_ms": 3.4,
+      "ssd_mb_tok": 54.76,
+      "verifies": 0,
+      "drafted": 0,
+      "accepted": 0,
+      "by_depth": {}
+    },
+    {
+      "label": "q4m_code_fast_mtp3_1.4",
+      "prompt": "code",
+      "resident": "resident_q4m",
+      "cache_gb": 1.4,
+      "tok_s": 16.33,
+      "compute_ms": 47.77,
+      "wait_ms": 12.61,
+      "ssd_mb_tok": 114.39,
+      "verifies": 59,
+      "drafted": 73,
+      "accepted": 62,
+      "by_depth": {
+        "verified": [
+          59,
+          12,
+          2,
+          0,
+          0,
+          0,
+          0
+        ],
+        "kept": [
+          53,
+          8,
+          1,
+          0,
+          0,
+          0,
+          0
+        ]
+      }
+    }
+  ]
+}

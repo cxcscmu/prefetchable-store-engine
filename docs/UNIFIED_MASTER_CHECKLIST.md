@@ -10,7 +10,7 @@
 ### Bucket 1 — Industry-Grade Systems & Engine Optimizations (`exact` 0-Loss + Shared Speedups)
 | Lever | `Qwen4-35B-A3B` | `Inkling 2 Mini` | `Qwen3.8-Flash-Next 180B` | `DeepSeek-V4.1-Flash 510B` |
 |---|---|---|---|---|
-| **Decode Path & `verify()`/`commit()`** | CPU SME + `verify()`/`commit()` (`21.75` exact / `28.54–32.09` fast) | CPU+GPU split + `verify()`/`commit()` (`19.94` fast) | Shared `qwen4_exp` CPU SME + `verify()`/`commit()` (slow `gpu_decode` removed) | `verify()`/`commit()` + `run_ahead_step` (`picks: 6, depth: 1`) |
+| **Decode Path & Metal `GpuHalf` `verify()`** | CPU SME + Metal `GpuHalf` `verify()` (`26.59–27.62 tok/s` code w/ `MTP3`, `28.54–32.09` prose) | CPU+GPU split + Metal `GpuHalf` `verify()` (`19.94` fast) | Shared `qwen4_exp` CPU SME + Metal `GpuHalf` `verify()` | Metal `GpuHalf` `verify()` + `run_ahead_step` (`picks: 6, depth: 1`) |
 | **Batched `prefill()` + Half-Precision `prefill.fast: 1`** | `165.7 tok/s` (`2048` tok), `152.5` (`1024`), `58.7` (`64` tok `drop_upto`) | Batched `prefill()` + `prefill.fast: 1` (`1024` tok `65.38 → 73.80 tok/s`) | Batched `prefill()` + `prefill.fast: 1` | Batched `prefill()` + `prefill.fast: 1` + Metal `add_mxfp4` (`experts: 0.4`) |
 | **Agentic Multi-Turn Serving (`dmserve.py --demo`)** | Prefix cache (`2,276` pos reused; `6.62 s → 0.99 s` TTFT) + `/v1/messages` | Prefix cache + `/v1/messages` | Prefix cache + `/v1/messages` | Prefix cache + `deepseek_v41` + `/v1/messages` |
 | **`ScreenHead` Exact Top-K Head + Compact `fp16` KV** | Done | Done | Done | Done (`4×` smaller sparse KV; `48/48` greedy) |
@@ -24,7 +24,7 @@
 | **Unbiased Depth-Weighted Sticky (`:beta:depth:unbiasw=1`)** | `beta=0.35` (`Core`) | `beta=0.05` (`Core`) | `beta=0.35` (`Core`) | `beta=0.35` (`Core`) |
 | **Scale-Normalized Dynamic-K (`:dynk` / `:k1`)** | `dynk=0.72` (sum `1.0`) | `dynk=0.80` (sum `8.0`) | `dynk=0.72` (sum `1.0`) | `dynk=0.72` (sum `1.5`) |
 | **Universal `0%`-Bloat 2-Plane Progressive Store** | `AFF4_MSB2` Done | `NVFP4_MSB2` Done (`nv_i16_check` PASS) | `AFF4_MSB2` Done | `MXFP4_MSB2` Done (`mxfp4_check` PASS) |
-| **`ResComp` (`DMC1`) + Unified Trainer (`train_rescomp.py`)** | C++ hook + `--tiny` PASS | C++ hook + `--tiny` PASS | C++ hook + `--tiny` PASS | C++ hook + `--tiny` PASS |
+| **`ResComp` (`DMC1`) + `train_rescomp.py` + `train_dflash.py`** | `DMC1` f32/f16 loader + `--tiny` PASS | `DMC1` f32/f16 loader + `--tiny` PASS | `DMC1` f32/f16 loader + `--tiny` PASS | `DMC1` f32/f16 loader + `--tiny` PASS |
 | **`CompDraft` + `EVICT` + Batch Tail Drop (`:bdrop=1`)** | Done (`draft.cpp` / `moe_chunk.cpp`) | Done (`Core`) | Done (`Core`) | Done (`Core`) |
 | **Real-Weight Babel `< W3_g64` Proof** | `W3_g64`: `0.2016` KL (`81.5%`); native `fast` `87.9–88.3%` top-1, `-0.012` ΔNLL (`6.6 GB`) | `dynk=0.80:nvi8=1`: **`0.03375` KL / `93.63%` top-1** vs `W3_g64` `0.03632` / `92.02%` | Same `qwen4_exp` stack (`4.3–4.4` / `5.9–6.0 tok/s`) | Prior closed-loop router (`+0.0016` ΔNLL) + `sim` (`1.62 → 2.54 tok/s` / `3.27` 2P) |
 

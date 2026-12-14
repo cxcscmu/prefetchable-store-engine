@@ -2528,7 +2528,17 @@ bool Inkling::verify(State& s0, const int32_t* ids, int n, Want want) {
   ver_want = want;
   const double r0 = T->bytes_res;
   ver_hb_full_ = 0;
+  const bool prev_fast = pf_fast;
+  bool fast = po.fast && core->ns.on && !ref && n >= 2;
+  if (fast && !gpu.half()) {
+    bool handled = false;
+    std::string e;
+    if (!prefill_option("prefill_fast", "1", po, gpu, R.base, R.size, core, handled, e)) fast = false;
+    else fast = gpu.half() != nullptr;
+  }
+  pf_fast = fast;
   forward_chunk(ids, n, false, true, true);
+  pf_fast = prev_fast;
   ver_res_bytes += T->bytes_res - r0 - ver_hb_full_;  // (the full head's bytes are in bytes_res too)
   ver_passes += 1;
   ver_positions += n;
