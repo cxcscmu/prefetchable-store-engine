@@ -60,6 +60,7 @@ bool Approx::preset(const std::string& spec) {
   sticky_unbiasw = 1;
   prog_fine = 0;
   gate_thr = 0;
+  dynk_thr = 0;
   for (size_t i = c == std::string::npos ? spec.size() : c + 1; i < spec.size();) {
     size_t j = spec.find(':', i);
     if (j == std::string::npos) j = spec.size();
@@ -83,6 +84,7 @@ bool Approx::preset(const std::string& spec) {
     else if (k == "unbiasw" && (v == 0 || v == 1)) sticky_unbiasw = (int)v;
     else if (k == "prog" && v >= 0 && v <= MAXK && v == std::floor(v)) prog_fine = (int)v;
     else if (k == "gate" && v >= 0 && v <= 1) gate_thr = v;
+    else if (k == "dynk" && v > 0 && v <= 1) dynk_thr = v;
     else return false;
     i = j + 1;
   }
@@ -1278,7 +1280,23 @@ void Core::approx(int step, const float* x, float* y, const MoeView& v) {
   const int32_t* pk = picks.data() + (size_t)step * K;
   const float* pwl = pw.data() + (size_t)step * K;
   const float wscale = v.rule == MoeView::SOFTMAX_TOPK_RENORM ? 1.f : v.route_scale;
-  const int k_eff = (ns.k1 > 0 && ns.k1 < K) ? ns.k1 : K;
+  int k_eff = (ns.k1 > 0 && ns.k1 < K) ? ns.k1 : K;
+  if (ns.dynk_thr > 0) {
+    double ds = 1.0;
+    if (ns.sticky_depth) {
+      const double q = (double)L / std::max(1, mi.layers);
+      ds = q < 0.25 ? 0.5 : (q < 0.50 ? 1.0 : (q < 0.75 ? 1.5 : 1.0));
+    }
+    const double tau_L = std::min(0.995, ns.dynk_thr / std::max(0.5, ds));
+    double csum = 0;
+    int kd = 0;
+    for (int j = 0; j < k_eff; j++) {
+      if (csum >= tau_L && kd > 0) break;
+      csum += pwl[j] / wscale;
+      kd++;
+    }
+    k_eff = std::max(1, kd);
+  }
   auto& S = cache.st;
   if (cache.learn_on) cache.learn_use(L, pk, tok_clock);
   if (cache.hazard_evict) cache.pre_use(L, pk, k_eff, tok_clock);

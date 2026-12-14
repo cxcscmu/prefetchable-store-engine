@@ -357,6 +357,18 @@ bool Flash::bind(Core& cr, std::string& err) {
     }
   fixed_ple = off;
   fixed_ng = off + (size_t)c.pstate() * N * 4;
+  if (const char* ge = getenv("DMENG_GPU_DECODE")) {
+    if (std::atoi(ge) != 0 && !ref) {
+      std::unique_ptr<GpuDecode> gd_tmp(new GpuDecode());
+      std::string gerr;
+      if (gd_tmp->init(*this, gerr)) {
+        gd_gpu = std::move(gd_tmp);
+        gpu_decode_on = true;
+      } else if (!gerr.empty()) {
+        fprintf(stderr, "dmeng: gpu_decode disabled (%s)\n", gerr.c_str());
+      }
+    }
+  }
   (void)err;
   return true;
 }
@@ -1166,6 +1178,85 @@ void Flash::step(State& s0, int32_t tok, Want want) {
   T->embed += ms_since(t0);
   core->token_start(S->pos, tok, emb.data());
   float inj1[64], inj2[64];
+  if (gpu_decode_on && gd_gpu && !ref && S->pos < c.budget) {
+    static const bool chk_on = getenv("DMENG_GPU_DECODE_CHECK") && atoi(getenv("DMENG_GPU_DECODE_CHECK")) != 0;
+    static bool checked_once = false;
+    if (chk_on && !checked_once) {
+      checked_once = true;
+      auto hyp0 = hyp;
+      auto ls0 = S->ls[0];
+      std::vector<float> cpu_mix0, cpu_blk0;
+      hc_step(lw[0].ahc, hyp.data(), mix.data(), inj1);
+      cpu_mix0 = mix;
+      gdn_step(0, mix.data(), blk.data());
+      cpu_blk0 = blk;
+      hyp = hyp0;
+      S->ls[0] = ls0;
+      gd_gpu->ensure_state(S);
+      GpuDecode::RunOut rchk;
+      gd_gpu->run_range(*this, 0, 1, S->pos, false, rchk);
+      float dhyp = 0.f;
+      if (rchk.miss_layer < 0) {
+        // compare vs full CPU L=0 only if no miss, else print route miss
+        fprintf(stderr, "gpu_decode_check L0: completed on GPU (no miss)\n");
+      } else {
+        float dmix = 0.f;
+        // mix is mhc output; just check it's finite and print range
+        for (float v : mix) dmix = std::max(dmix, std::fabs(v));
+        fprintf(stderr, "gpu_decode_check L0: miss at L=%d, max|mhc_mix|=%.4f, cpu_ahc_mix[0..2]=(%.4f,%.4f,%.4f), cpu_gdn_blk[0..2]=(%.4f,%.4f,%.4f)\n",
+                rchk.miss_layer, dmix, cpu_mix0[0], cpu_mix0[1], cpu_mix0[2], cpu_blk0[0], cpu_blk0[1], cpu_blk0[2]);
+      }
+      hyp = hyp0;
+      S->ls[0] = ls0;
+      gd_gpu->ensure_state(S);
+      (void)dhyp;
+    }
+    bool fin_ran = false;
+    int L = 0;
+    while (L < c.NL) {
+      if (L == c.ple && lw[L].ple) {
+        ple_step(L, hyp.data(), ple_out.data(), true);
+        for (int i = 0; i < N; i++) hyp[i] = hyp[i] + ple_out[i];
+      }
+      const int L_end = (L < c.ple) ? c.ple : c.NL;
+      const bool do_fin = (L_end == c.NL && want != Want::NONE);
+      GpuDecode::RunOut rout;
+      if (!gd_gpu->run_range(*this, L, L_end, S->pos, do_fin, rout)) {
+        fprintf(stderr, "dmeng: gpu_decode run_range failed at L=%d\n", L);
+        abort();
+      }
+      for (int k = 0; k < rout.done_layers; k++) {
+        const int Lk = L + k;
+        int32_t pk[16], sl[16];
+        float pw[16];
+        int n_out = 0;
+        gd_gpu->layer_picks(Lk, pk, sl, pw, n_out);
+        if (core->cache.hazard_evict && n_out > 0) core->cache.pre_use(Lk, pk, n_out, core->tok_clock);
+        for (int j = 0; j < n_out; j++) {
+          if (sl[j] >= 0) core->cache.use(Lk, sl[j], core->tok_clock, Lk);
+        }
+        core->cache.st.n_hit += n_out;
+      }
+      if (rout.miss_layer >= 0) {
+        const int Lm = rout.miss_layer;
+        std::memcpy(inj2, rout.inj2, sizeof(inj2));
+        cur_inj2 = inj2;
+        core->moe_step(Lm, mix.data(), blk.data(), views[Lm]);
+        for (int s = 0; s < c.HC; s++)
+          for (int i = 0; i < H; i++) hyp[(size_t)s * H + i] = __builtin_fmaf(blk[i], inj2[s], hyp[(size_t)s * H + i]);
+        L = Lm + 1;
+      } else {
+        if (rout.fin_done) fin_ran = true;
+        L = L_end;
+      }
+    }
+    cur_inj2 = nullptr;
+    if (mtp) mtp_tap(S->pos, hyp.data());
+    if (want != Want::NONE) {
+      if (!fin_ran) hc_step(fin, hyp.data(), x.data(), nullptr);
+      head_step(x.data(), want);
+    }
+  } else {
   for (int L = 0; L < c.NL; L++) {
     const Lw& W = lw[L];
     if (W.ple) {
@@ -1190,6 +1281,7 @@ void Flash::step(State& s0, int32_t tok, Want want) {
   if (want != Want::NONE) {
     hc_step(fin, hyp.data(), x.data(), nullptr);
     head_step(x.data(), want);
+  }
   }
   S->ng_ctx[0] = S->ng_ctx[1];
   S->ng_ctx[1] = tok;

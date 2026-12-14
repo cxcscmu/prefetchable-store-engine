@@ -66,6 +66,66 @@ static double wv(const Weight& w, int r, int k) {
 }
 
 int main(int argc, char** argv) {
+  if (argc > 1 && std::strcmp(argv[1], "--bench-chain") == 0) {
+    GpuHalf g;
+    if (!g.init()) return printf("{\"gpu\":false}\n"), 0;
+    Pool pool(8);
+    std::mt19937 rng(42);
+    const size_t REG = (size_t)768 << 20;
+    uint8_t* reg = region(REG);
+    if (!reg || !g.wrap(reg, REG)) return printf("wrap failed\n"), 1;
+    // 10 distinct Qwen4-35B-sized layers (> 500 MB, far exceeding SLC), cycled 4x = 40 layers in 1 CB
+    constexpr int NL_U = 10, NL_RUN = 40;
+    struct LayerW { Weight qkv, z, o, g[8], u[8], d[8]; };
+    std::vector<LayerW> lw(NL_U);
+    size_t off = 0, per_layer_bytes = 0;
+    for (int l = 0; l < NL_U; l++) {
+      size_t s0 = off;
+      off += make(reg + off, 4, 6144, 2048, rng, lw[l].qkv);
+      off += make(reg + off, 4, 4096, 2048, rng, lw[l].z);
+      off += make(reg + off, 4, 2048, 4096, rng, lw[l].o);
+      for (int k = 0; k < 8; k++) {
+        off += make(reg + off, 4, 512, 2048, rng, lw[l].g[k]);
+        off += make(reg + off, 4, 512, 2048, rng, lw[l].u[k]);
+        off += make(reg + off, 4, 2048, 512, rng, lw[l].d[k]);
+      }
+      if (l == 0) per_layer_bytes = off - s0;
+    }
+    const double total_gb = (double)NL_RUN * (double)per_layer_bytes / 1e9;
+    std::vector<float> x2048(4 * 2048, 0.1f), x4096(4 * 4096, 0.1f), x512(4 * 512, 0.1f);
+    for (int n : {1, 2, 4}) {
+      const float *p2048[4], *p4096[4], *p512[4];
+      for (int i = 0; i < n; i++) {
+        p2048[i] = x2048.data() + i * 2048;
+        p4096[i] = x4096.data() + i * 4096;
+        p512[i] = x512.data() + i * 512;
+      }
+      double best_ms = 1e30, best_gpu_ms = 1e30;
+      for (int rep = 0; rep < 5; rep++) {
+        g.begin();
+        int in2 = g.input(p2048, n, 2048), in4 = g.input(p4096, n, 4096), in5 = g.input(p512, n, 512);
+        for (int l = 0; l < NL_RUN; l++) {
+          const auto& L = lw[l % NL_U];
+          g.add(L.qkv, L.qkv.rows, in2, n);
+          g.add(L.z, L.z.rows, in2, n);
+          g.add(L.o, L.o.rows, in4, n);
+          for (int k = 0; k < 8; k++) {
+            g.add(L.g[k], L.g[k].rows, in2, n);
+            g.add(L.u[k], L.u[k].rows, in2, n);
+            g.add(L.d[k], L.d[k].rows, in5, n);
+          }
+        }
+        const double g0 = g.ms_gpu;
+        auto t0 = hc::now();
+        if (!g.run(pool)) return printf("chain run failed\n"), 1;
+        best_ms = std::min(best_ms, std::chrono::duration<double, std::milli>(hc::now() - t0).count());
+        best_gpu_ms = std::min(best_gpu_ms, g.ms_gpu - g0);
+      }
+      printf("{\"n\":%d,\"layers\":%d,\"gb\":%.3f,\"ms\":%.2f,\"gpu_ms\":%.2f,\"gb_s\":%.2f,\"gpu_gb_s\":%.2f}\n",
+             n, NL_RUN, total_gb, best_ms, best_gpu_ms, total_gb * 1000.0 / best_ms, total_gb * 1000.0 / best_gpu_ms);
+    }
+    return 0;
+  }
   const int reps = argc > 1 ? atoi(argv[1]) : 5;
   GpuHalf g;
   if (!g.init()) {

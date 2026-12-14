@@ -114,6 +114,7 @@ struct Approx {
   int sticky_unbiasw = 1;  // 1: bias selection only, compute weights from raw logits; 0: legacy biased weights
   int prog_fine = 0;       // Paper 2 progressive: ranks < prog_fine use full AFF4; >= prog_fine use 2-bit MSB Plane 0
   double gate_thr = 0;     // Paper 2 confidence gate: if frac[0] >= gate_thr, skip uncached tail at j >= max(1, prog_fine)
+  double dynk_thr = 0;     // Paper 2 dynamic k: keep fewest top picks reaching cumulative mass >= tau_L (:dynk=T)
   bool prio = true, cancel = true;  // reader settings that go with it: nearest step first, stale reads dropped
   // the mix rule (approx:mix, a folder with light copies, ModelInfo::lite): a released pick whose full record is in memory
   // (or in flight) is computed from it; a missing one is read in full when it is among the top k8 picks or its released

@@ -162,85 +162,128 @@ HG(hg_a2, 64, 64, 2, 2, 2)
 HG(hg_b2, 128, 32, 4, 1, 2)
 HG(hg_c2, 128, 16, 4, 1, 2)
 
-// Dedicated bandwidth-optimal Matvec (n = 1..4): 4 simdgroups/TG, 1 row/simdgroup, 32 lanes x 2 elems = 64-group.
+// Dedicated coalesced Matvec (n = 1..4): 4 simdgroups/TG, 2 rows/simdgroup (8 rows/TG), 32 lanes x 8 elems = 256/iter.
 template <uint MODE>
 inline void hmv_impl(device const uchar* w, device uchar* st, device const HJob* jobs, device const uint* tj, uint t, uint tid, uint sg) {
   const uint lane = tid & 31u;
   const HJob j = jobs[tj[t]];
   const uint local = t - j.tbase, rt = local % j.tr, kp = local / j.tr;
-  const uint r = rt * 4u + sg;
-  if (r >= j.R) return;
+  const uint r0 = rt * 8u + sg * 2u, r1 = r0 + 1u;
+  if (r0 >= j.R) return;
+  const bool has_r1 = r1 < j.R;
   const uint K = j.K, Kp = K / j.ks, ka = kp * Kp, kb = ka + Kp, NG = K / 64u;
   const uint n = min(j.N, 4u);
-  uint src[4], dstr[4];
-  for (uint q = 0; q < n; q++) {
-    src[q] = j.xm != NOMAP ? ((device const uint*)(st + j.xm))[q] : q;
-    if (MODE != 0) dstr[q] = ((device const uint*)(st + j.ym))[q];
-  }
-  float acc0[4] = {0.f, 0.f, 0.f, 0.f};
-  float acc1[4] = {0.f, 0.f, 0.f, 0.f};
-  device const half* s_ptr = (device const half*)(w + j.so) + (ulong)r * NG;
-  device const half* b_ptr = (device const half*)(w + j.bo) + (ulong)r * NG;
-  device const half* s2_ptr = MODE == 1 ? (device const half*)(w + j.so2) + (ulong)r * NG : nullptr;
-  device const half* b2_ptr = MODE == 1 ? (device const half*)(w + j.bo2) + (ulong)r * NG : nullptr;
-  for (uint k0 = ka; k0 < kb; k0 += 64u) {
-    const uint g = k0 / 64u, k = k0 + lane * 2u;
-    const float s = float(s_ptr[g]), b = float(b_ptr[g]);
-    float w0, w1, w20 = 0.f, w21 = 0.f;
-    if (j.fmt == 8) {
-      device const uchar* p = w + j.co + (ulong)r * K + k;
-      w0 = fma(float(p[0]), s, b);
-      w1 = fma(float(p[1]), s, b);
-      if (MODE == 1) {
-        const float s2 = float(s2_ptr[g]), b2 = float(b2_ptr[g]);
-        device const uchar* p2 = w + j.co2 + (ulong)r * K + k;
-        w20 = fma(float(p2[0]), s2, b2);
-        w21 = fma(float(p2[1]), s2, b2);
-      }
-    } else if (j.fmt == 2) {
-      const uchar by = w[j.co + (ulong)r * (K / 2u) + k / 2u];
-      w0 = fma(float(by & 12u) + 1.5f, s, b);
-      w1 = fma(float((by >> 4) & 12u) + 1.5f, s, b);
-      if (MODE == 1) {
-        const float s2 = float(s2_ptr[g]), b2 = float(b2_ptr[g]);
-        const uchar by2 = w[j.co2 + (ulong)r * (K / 2u) + k / 2u];
-        w20 = fma(float(by2 & 12u) + 1.5f, s2, b2);
-        w21 = fma(float((by2 >> 4) & 12u) + 1.5f, s2, b2);
-      }
-    } else {
-      const uchar by = w[j.co + (ulong)r * (K / 2u) + k / 2u];
-      w0 = fma(float(by & 15u), s, b);
-      w1 = fma(float(by >> 4), s, b);
-      if (MODE == 1) {
-        const float s2 = float(s2_ptr[g]), b2 = float(b2_ptr[g]);
-        const uchar by2 = w[j.co2 + (ulong)r * (K / 2u) + k / 2u];
-        w20 = fma(float(by2 & 15u), s2, b2);
-        w21 = fma(float(by2 >> 4), s2, b2);
-      }
+  const uint s0 = j.xm != NOMAP ? ((device const uint*)(st + j.xm))[0] : 0u;
+  const uint s1 = n > 1u ? (j.xm != NOMAP ? ((device const uint*)(st + j.xm))[1] : 1u) : 0u;
+  const uint s2 = n > 2u ? (j.xm != NOMAP ? ((device const uint*)(st + j.xm))[2] : 2u) : 0u;
+  const uint s3 = n > 3u ? (j.xm != NOMAP ? ((device const uint*)(st + j.xm))[3] : 3u) : 0u;
+  float a0 = 0.f, a1 = 0.f, a2 = 0.f, a3 = 0.f;
+  float b0 = 0.f, b1 = 0.f, b2 = 0.f, b3 = 0.f;
+  float u0 = 0.f, u1 = 0.f, u2 = 0.f, u3 = 0.f;
+  float v0 = 0.f, v1 = 0.f, v2 = 0.f, v3 = 0.f;
+
+  device const half* sp0 = (device const half*)(w + j.so) + (ulong)r0 * NG;
+  device const half* bp0 = (device const half*)(w + j.bo) + (ulong)r0 * NG;
+  device const half* sp1 = sp0 + NG;
+  device const half* bp1 = bp0 + NG;
+  device const half* sp20 = MODE == 1 ? (device const half*)(w + j.so2) + (ulong)r0 * NG : nullptr;
+  device const half* bp20 = MODE == 1 ? (device const half*)(w + j.bo2) + (ulong)r0 * NG : nullptr;
+  device const half* sp21 = MODE == 1 ? sp20 + NG : nullptr;
+  device const half* bp21 = MODE == 1 ? bp20 + NG : nullptr;
+
+  const ulong stride_w = j.fmt == 8 ? (ulong)K : (ulong)(K / 2u);
+  device const uchar* w0p = w + j.co + (ulong)r0 * stride_w;
+  device const uchar* w1p = w0p + stride_w;
+  device const uchar* w20p = MODE == 1 ? w + j.co2 + (ulong)r0 * stride_w : nullptr;
+  device const uchar* w21p = MODE == 1 ? w20p + stride_w : nullptr;
+  device const half* xb = (device const half*)(st + j.x);
+
+  for (uint k0 = ka; k0 < kb; k0 += 256u) {
+    const uint k = k0 + lane * 8u;
+    if (k >= kb) continue;
+    const uint g = k / 64u;
+    const float4 x0_0 = float4(*(device const half4*)(xb + (ulong)s0 * K + k));
+    const float4 x1_0 = float4(*(device const half4*)(xb + (ulong)s0 * K + k + 4u));
+    const float xs0 = (x0_0.x + x0_0.y + x0_0.z + x0_0.w) + (x1_0.x + x1_0.y + x1_0.z + x1_0.w);
+    float4 x0_1 = 0.f, x1_1 = 0.f, x0_2 = 0.f, x1_2 = 0.f, x0_3 = 0.f, x1_3 = 0.f;
+    float xs1 = 0.f, xs2 = 0.f, xs3 = 0.f;
+    if (n > 1u) {
+      x0_1 = float4(*(device const half4*)(xb + (ulong)s1 * K + k));
+      x1_1 = float4(*(device const half4*)(xb + (ulong)s1 * K + k + 4u));
+      xs1 = (x0_1.x + x0_1.y + x0_1.z + x0_1.w) + (x1_1.x + x1_1.y + x1_1.z + x1_1.w);
     }
-    const half wh0 = half(w0), wh1 = half(w1);
-    const half wh20 = half(w20), wh21 = half(w21);
-    for (uint q = 0; q < n; q++) {
-      device const half* xr = (device const half*)(st + j.x) + (ulong)src[q] * K + k;
-      const float x0 = float(xr[0]), x1 = float(xr[1]);
-      acc0[q] = fma(float(wh0), x0, fma(float(wh1), x1, acc0[q]));
-      if (MODE == 1) acc1[q] = fma(float(wh20), x0, fma(float(wh21), x1, acc1[q]));
+    if (n > 2u) {
+      x0_2 = float4(*(device const half4*)(xb + (ulong)s2 * K + k));
+      x1_2 = float4(*(device const half4*)(xb + (ulong)s2 * K + k + 4u));
+      xs2 = (x0_2.x + x0_2.y + x0_2.z + x0_2.w) + (x1_2.x + x1_2.y + x1_2.z + x1_2.w);
+    }
+    if (n > 3u) {
+      x0_3 = float4(*(device const half4*)(xb + (ulong)s3 * K + k));
+      x1_3 = float4(*(device const half4*)(xb + (ulong)s3 * K + k + 4u));
+      xs3 = (x0_3.x + x0_3.y + x0_3.z + x0_3.w) + (x1_3.x + x1_3.y + x1_3.z + x1_3.w);
+    }
+
+    auto accum_row = [&](device const uchar* wp, float sc, float bi, thread float& r_a0, thread float& r_a1, thread float& r_a2, thread float& r_a3) {
+      float4 c0, c1;
+      if (j.fmt == 8) {
+        c0 = float4(*(device const uchar4*)(wp + k));
+        c1 = float4(*(device const uchar4*)(wp + k + 4u));
+      } else {
+        const uint pk = *(device const uint*)(wp + k / 2u);
+        if (j.fmt == 2) {
+          c0 = float4(float((pk & 12u)) + 1.5f, float(((pk >> 4) & 12u)) + 1.5f, float(((pk >> 8) & 12u)) + 1.5f, float(((pk >> 12) & 12u)) + 1.5f);
+          c1 = float4(float(((pk >> 16) & 12u)) + 1.5f, float(((pk >> 20) & 12u)) + 1.5f, float(((pk >> 24) & 12u)) + 1.5f, float(((pk >> 28) & 12u)) + 1.5f);
+        } else {
+          c0 = float4(float(pk & 15u), float((pk >> 4) & 15u), float((pk >> 8) & 15u), float((pk >> 12) & 15u));
+          c1 = float4(float((pk >> 16) & 15u), float((pk >> 20) & 15u), float((pk >> 24) & 15u), float((pk >> 28) & 15u));
+        }
+      }
+      r_a0 = fma(sc, dot(c0, x0_0) + dot(c1, x1_0), fma(bi, xs0, r_a0));
+      if (n > 1u) r_a1 = fma(sc, dot(c0, x0_1) + dot(c1, x1_1), fma(bi, xs1, r_a1));
+      if (n > 2u) r_a2 = fma(sc, dot(c0, x0_2) + dot(c1, x1_2), fma(bi, xs2, r_a2));
+      if (n > 3u) r_a3 = fma(sc, dot(c0, x0_3) + dot(c1, x1_3), fma(bi, xs3, r_a3));
+    };
+
+    accum_row(w0p, float(sp0[g]), float(bp0[g]), a0, a1, a2, a3);
+    if (has_r1) accum_row(w1p, float(sp1[g]), float(bp1[g]), b0, b1, b2, b3);
+    if (MODE == 1) {
+      accum_row(w20p, float(sp20[g]), float(bp20[g]), u0, u1, u2, u3);
+      if (has_r1) accum_row(w21p, float(sp21[g]), float(bp21[g]), v0, v1, v2, v3);
     }
   }
-  for (uint q = 0; q < n; q++) {
-    const float v0 = simd_sum(acc0[q]);
-    const float v1 = MODE == 1 ? simd_sum(acc1[q]) : 0.0f;
+
+  auto store_row = [&](uint r, float r_a0, float r_a1, float r_a2, float r_a3, float r_u0, float r_u1, float r_u2, float r_u3) {
+    const float y0 = simd_sum(r_a0), y1 = n > 1u ? simd_sum(r_a1) : 0.f, y2 = n > 2u ? simd_sum(r_a2) : 0.f, y3 = n > 3u ? simd_sum(r_a3) : 0.f;
+    const float z0 = MODE == 1 ? simd_sum(r_u0) : 0.f, z1 = (MODE == 1 && n > 1u) ? simd_sum(r_u1) : 0.f,
+                z2 = (MODE == 1 && n > 2u) ? simd_sum(r_u2) : 0.f, z3 = (MODE == 1 && n > 3u) ? simd_sum(r_u3) : 0.f;
     if (lane == 0) {
       if (MODE == 0) {
         device float* Y = (device float*)(st + j.y) + (ulong)kp * j.ps;
-        Y[(ulong)q * j.ld + r] = v0;
-      } else if (dstr[q] != 0xFFFFFFFFu) {
+        Y[r] = y0;
+        if (n > 1u) Y[(ulong)j.ld + r] = y1;
+        if (n > 2u) Y[(ulong)2u * j.ld + r] = y2;
+        if (n > 3u) Y[(ulong)3u * j.ld + r] = y3;
+      } else {
         device half* Y = (device half*)(st + j.y);
-        const float outv = MODE == 1 ? (v0 / (1.0f + exp(-v0))) * v1 : v0;
-        Y[(ulong)dstr[q] * j.ld + r] = half(outv);
+        const uint d0 = ((device const uint*)(st + j.ym))[0];
+        if (d0 != 0xFFFFFFFFu) Y[(ulong)d0 * j.ld + r] = half(MODE == 1 ? (y0 / (1.0f + exp(-y0))) * z0 : y0);
+        if (n > 1u) {
+          const uint d1 = ((device const uint*)(st + j.ym))[1];
+          if (d1 != 0xFFFFFFFFu) Y[(ulong)d1 * j.ld + r] = half(MODE == 1 ? (y1 / (1.0f + exp(-y1))) * z1 : y1);
+        }
+        if (n > 2u) {
+          const uint d2 = ((device const uint*)(st + j.ym))[2];
+          if (d2 != 0xFFFFFFFFu) Y[(ulong)d2 * j.ld + r] = half(MODE == 1 ? (y2 / (1.0f + exp(-y2))) * z2 : y2);
+        }
+        if (n > 3u) {
+          const uint d3 = ((device const uint*)(st + j.ym))[3];
+          if (d3 != 0xFFFFFFFFu) Y[(ulong)d3 * j.ld + r] = half(MODE == 1 ? (y3 / (1.0f + exp(-y3))) * z3 : y3);
+        }
       }
     }
-  }
+  };
+  store_row(r0, a0, a1, a2, a3, u0, u1, u2, u3);
+  if (has_r1) store_row(r1, b0, b1, b2, b3, v0, v1, v2, v3);
 }
 
 #define HMV(NAME, MODE)                                                                                                      \
@@ -451,8 +494,8 @@ struct HJob {  // the kernel's HJob (10 x 8 + 12 x 4 = 128 bytes)
 };
 static_assert(sizeof(HJob) == 128, "HJob layout");
 constexpr uint64_t NOMAP = ~0ull;
-constexpr int TRv[3][4] = {{64, 128, 128, 4}, {32, 32, 32, 4}, {64, 128, 128, 4}}, TQv[4] = {64, 32, 16, 4};  // output rows per tile [mode][variant]
-inline int variant(int n) { return n > 32 ? 0 : n > 16 ? 1 : n > 1 ? 2 : 3; }
+constexpr int TRv[3][4] = {{64, 128, 128, 8}, {32, 32, 32, 8}, {64, 128, 128, 8}}, TQv[4] = {64, 32, 16, 4};  // output rows per tile [mode][variant]
+inline int variant(int n) { return n > 32 ? 0 : n > 16 ? 1 : n > 4 ? 2 : 3; }
 inline size_t al(size_t n) { return (n + 255) & ~size_t(255); }
 using hclk = std::chrono::steady_clock;
 inline double ms_from(hclk::time_point a) { return std::chrono::duration<double, std::milli>(hclk::now() - a).count(); }

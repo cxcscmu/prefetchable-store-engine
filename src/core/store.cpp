@@ -1429,9 +1429,13 @@ void Cache::issue(int L, int slot, int e, bool urgent, long step, float pp) {
     S.pfifo.push_back({slot, x.pseq});
   }
   uint8_t* dst = mem == Mem::FILE || pr ? nullptr : S.row(slot);
-  static const bool pf_coarse = getenv("DMENG_2PLANE_COARSEN_PF") != nullptr;
+  static const float pf_coarse_thr = []() -> float {
+    if (const char* t = getenv("DMENG_2PLANE_COARSEN_PF_THR")) return (float)std::atof(t);
+    if (getenv("DMENG_2PLANE_COARSEN_PF")) return 1.0f;
+    return 0.0f;
+  }();
   const bool tp_ram = two_plane && tp_layer[L] && dst != nullptr;
-  const bool tp_coarse = tp_ram && (want_coarse || (!urgent && pf_coarse));
+  const bool tp_coarse = tp_ram && (want_coarse || (!urgent && pf_coarse_thr > 0.f && (pp <= 0.f || pp < pf_coarse_thr)));
   const size_t nread = tp_coarse ? tp_p0 : S.rec;
   (urgent ? st.bytes_urgent : st.bytes_pf) += nread;
   n_reads[(size_t)L * NE + e]++;
