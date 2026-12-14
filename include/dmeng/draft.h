@@ -42,11 +42,13 @@ struct Draft {
   std::vector<float> conf;
   int bucket = 0;
   long src = -1;
+  bool calibrated = false;  // conf is the source's own calibrated estimate per draft: the controller uses it as it is
   void clear() {
     toks.clear();
     conf.clear();
     bucket = 0;
     src = -1;
+    calibrated = false;
   }
 };
 
@@ -68,6 +70,9 @@ class DraftSource {
   // a generation ended (Drafter::end): state kept in the sequence's positions (a backoff until position P) means nothing
   // to the next sequence (the server's next request); what was learned about the source's accuracy stays
   virtual void restart() {}
+  // the controller weighs this source's drafts against a plain step's whole time (compute, waits and run-ahead; false:
+  // compute and waits, the earlier rule)
+  virtual bool whole_plain() const { return false; }
   bool timed = false;  // its proposal time is left out of the controller's pass costs (a source that runs a model part)
 };
 
@@ -134,8 +139,21 @@ class HeadSource : public DraftSource {
   bool ask(const std::vector<int32_t>& hist, double best_gain) override;
   bool propose(const std::vector<int32_t>& hist, int max, Draft& d) override;
   void outcome(const DraftCtl& ctl, int l, double gain, bool chosen, int accepted, double step_ms) override;
-  void restart() override { backoff = backoff0, backoff_until = 0, h_val = 1.5; }
+  void restart() override { backoff = backoff0, backoff_until = 0, h_val = 1.5, val = 1.0, win_ = 0; }
+  bool whole_plain() const override { return cost_rule; }
   std::string stats_json() const;
+  // The cost rule (the front ends set it when the model's manifest declares drafting.head_rule "cost": Qwen4's MTP, whose
+  // run is a small share of a step). The chain goes on while the next draft can pay for its own position and run
+  // (LightHeadSource's break-even rule on the controller's costs, est); a draft's confidence is its probability times a
+  // learned scale (the head's probabilities are close to calibrated: bench/q4/draft_match.py), used by the controller as
+  // it is (Draft::calibrated); the head is backed off (backoff0 doubling to backoff_max) when its running value (tokens per
+  // ms of the steps it ran in, over a plain step's whole time) is below 1 after 8 runs since it last started, and restarts
+  // from break-even. Off: thr, the bins and the backoff above, as they were.
+  bool cost_rule = false;
+  std::function<double(int)> est;  // the controller's ms of a pass of n positions (n = 1: a plain step, whole); -1: unknown
+  double scale = 1.0, val = 1.0, h_draft = 0;  // conf = scale x probability; running value; the head's ms per draft
+  int win_ = 0;                                // runs since the head was (re)started
+  long stopped = 0, first_declined = 0;        // chains ended by the rule (before max); first drafts that did not pay
   long runs = 0, offers = 0, used = 0, acc = 0, lost = 0, skipped_backoff = 0, skipped_lookup = 0, declined = 0;
   double ms_total = 0;
   // acceptance per probability bin (priors: the share kept per bin on the Pittsburgh generation and the coding answer,
@@ -145,6 +163,7 @@ class HeadSource : public DraftSource {
 
  private:
   double h_ms = 0, h_val = 1.5, last_ms = 0;  // head ms per run (running), value of running it (running, cost units)
+  double sp_ = 0, sa_ = 0;                    // the cost rule's calibration: decayed sums of probabilities and of kept drafts
   long backoff = -1, backoff_until = 0, now = 0;
   std::vector<float> prob_;  // the last proposal's probabilities
 };
@@ -270,6 +289,7 @@ struct DraftOpts {
 struct WidthStat {
   long n = 0, tokens = 0;
   double rho = -1, wait = -1, urg = -1;  // plain steps: decayed means (wait ms, urgent MB); passes: the last pass's
+  double ra = 0, d_ra = 0;               // plain steps: run-ahead ms (decayed mean, sum)
   double s_cmp = 0, s_wait = 0, s_urg = 0, s_tot = 0;  // sums (statistics): compute ms, wait ms, urgent MB, total MB (urgent + named)
   double d_n = 0, d_wait = 0, d_urg = 0, d_cmp = 0, d_ref = 0, d_tot = 0;  // decayed sums (plain steps: wait, urgent MB; passes: compute, c1 at the time, wait)
 };
@@ -302,6 +322,7 @@ class Drafter {
   // statistics
   long steps = 0, tokens = 0, verifies = 0, drafted = 0, acc_total = 0;
   long by_n[DraftCtl::DMAX + 1] = {0}, by_src_steps[4] = {0}, by_src_acc[4] = {0};
+  long off_at[DraftCtl::DMAX] = {0}, acc_at[DraftCtl::DMAX] = {0};  // per draft index: verified, kept
   long early_names = 0, early_cancelled = 0, prenamed = 0, explored = 0, probes_held = 0, copy_free_runs = 0;
   // reads by kind of step, [0] plain steps, [1] verify passes: steps, tokens produced, on-the-spot reads (misses), picks
   // late (named, still in flight), bytes read on the spot / by names
@@ -314,6 +335,7 @@ class Drafter {
   double c1 = 0;                // a plain step's compute ms (running)
   long plain_n = 0;
   double est(int n) const;      // estimated ms of a pass of n positions (1: a plain step)
+  double est_whole(int n) const;  // the same, a plain step with its run-ahead (the whole step; passes run none)
   // the compute ratios of passes measured by an earlier run (a line "draft_cost FAMILY r1 .. r8 [wait w2 .. w8]"), in place
   // of the prior (the manifest's, else the neutral one); after init. The optional wait part: a pass's wait for reads over a
   // plain step's, per width (the prior otherwise: each drafted position reads two plain steps' urgent MB, which declined
@@ -351,7 +373,7 @@ class Drafter {
   long explore_ = 0;      // the previous step's pass width (> 1: its next-step excess is measured now)
   bool prev_pass_ = false;
   long gen_steps_ = 0;  // steps run (never reset; the first two are not measured)
-  void measure(int n, int tok, double cmp, double wait, double urg, double tot);
+  void measure(int n, int tok, double cmp, double wait, double urg, double tot, double ra);
 };
 
 }  // namespace dm

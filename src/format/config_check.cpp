@@ -83,6 +83,13 @@ static const std::vector<ConfigRule> QWEN35 = {
     {"vision_start_token_id", 'a', "", "the vision tower, left out (text only)"},
     {"vision_end_token_id", 'a', "", "the vision tower, left out (text only)"},
     {"vision_config.*", 'a', "", "the vision tower, left out (text only)"},
+    // the FP8 release (Qwen3.6-35B-A3B-FP8): the converter copies the experts' E4M3 bytes and block scales into fp8_block
+    // records (the manifest's record format says how they are read) and dequantises the other FP8 matrices to bf16
+    {"quantization_config.quant_method", 'a', "", "the manifest's record format says how the expert bytes are read"},
+    {"quantization_config.fmt", 'f', "\"e4m3\"", "the fp8_block records' codes are E4M3"},
+    {"quantization_config.weight_block_size", 'f', "[128, 128]", "one scale per 128 x 128 block (fp8_block, group 128)"},
+    {"quantization_config.activation_scheme", 'a', "", "the engine quantises activations its own way (--prec)"},
+    {"quantization_config.modules_to_not_convert", 'a', "", "the vision tower's modules, left out (text only)"},
 };
 
 // ---------------------------------------------------------------------------------------------- qwen4_exp (Qwen3.8-Flash-Next)
@@ -153,7 +160,20 @@ static const std::vector<ConfigRule> QWEN4 = {
     {"text_config.output_router_logits", 'a', "", "training only"},
     {"text_config.max_position_embeddings", 'a', "", "a length limit, not part of the arithmetic (no RoPE scaling)"},
     {"text_config.mtp_num_hidden_layers", 'a', "", "the MTP head, left out by the converter"},
+    {"text_config.mtp_use_dedicated_embeddings", 'a', "", "the MTP head, left out by the converter"},
     {"text_config.mtp.*", 'a', "", "the MTP head, left out by the converter"},
+    {"language_model_only", 'a', "", "whether the release has the vision tower; the converter leaves it out either way"},
+    // the FP8 release (Qwen4-35B-A3B-FP8): the converter copies the experts' E4M3 bytes and block scales into fp8_block
+    // records and the n-gram table's E4M3 rows with its one scale (the manifest's record format and extras.ngram say how
+    // they are read); every other tensor of that release is bf16, as in the bf16 release
+    {"quantization_config.quant_method", 'a', "", "the manifest's record format and n-gram precision say how the bytes are read"},
+    {"quantization_config.fmt", 'f', "\"e4m3\"", "the fp8_block records' and the n-gram rows' codes are E4M3"},
+    {"quantization_config.weight_block_size", 'f', "[128, 128]", "one scale per 128 x 128 block (fp8_block, group 128)"},
+    {"quantization_config.weight_per_tensor", 'f', "false", "block scales for the experts (fp8_block)"},
+    {"quantization_config.act_per_tensor", 'a', "", "the engine quantises activations its own way (--prec)"},
+    {"quantization_config.activation_scheme", 'a', "", "the engine quantises activations its own way (--prec)"},
+    {"quantization_config.modules_to_convert", 'a', "", "the n-gram table in FP8 with one scale (extras.ngram precision fp8_e4m3_rows)"},
+    {"quantization_config.modules_to_not_convert", 'a', "", "the modules kept bf16, read as the bf16 release's"},
     {"eos_token_id", 'a', "", "a token id (generation)"},
     {"image_token_id", 'a', "", "the vision tower, left out (text only)"},
     {"video_token_id", 'a', "", "the vision tower, left out (text only)"},
@@ -234,10 +254,25 @@ static const std::vector<ConfigRule> INKLING = {
     {"vision_config.*", 'a', "", "the vision tower, left out (text only)"},
 };
 
+// ---------------------------------------------------------------------------------------------- qwen4_moe (Qwen4-35B-A3B)
+// transformers' Qwen4Moe classes are the Qwen4Exp classes unchanged (modular_qwen4_moe.py subclasses them without an
+// override; the text config only sets other defaults, which config.json gives explicitly or engine_cfg reads): the same
+// table, the family's own model_type strings
+static std::vector<ConfigRule> qwen4_moe_rules() {
+  std::vector<ConfigRule> r = QWEN4;
+  for (auto& x : r) {
+    if (x.path == "model_type") x.want = "\"qwen4_moe\"";
+    if (x.path == "text_config.model_type") x.want = "\"qwen4_moe_text\"";
+  }
+  return r;
+}
+static const std::vector<ConfigRule> QWEN4MOE = qwen4_moe_rules();
+
 const std::vector<ConfigRule>& config_rules(const std::string& family) {
   static const std::vector<ConfigRule> none;
   if (family == "qwen3_5_moe") return QWEN35;
   if (family == "qwen4_exp") return QWEN4;
+  if (family == "qwen4_moe") return QWEN4MOE;
   if (family == "inkling2_loop") return INKLING;
   return none;
 }

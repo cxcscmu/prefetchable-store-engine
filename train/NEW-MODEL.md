@@ -5,8 +5,8 @@ speed. The steps are in the order they are done. Training the routers is one of 
 [train/README.md](README.md) and only linked here.
 
 The three supported families are the reference implementations: `qwen3_5_moe` (Qwen3.6-35B-A3B), `inkling2_loop`
-(Inkling 2 Mini) and `qwen4_exp` (Qwen3.8-Flash-Next). `qwen3_5_moe` is the smallest and is used as the worked example
-throughout.
+(Inkling 2 Mini) and `qwen4_exp` (Qwen3.8-Flash-Next); `qwen4_moe` (Qwen4-35B-A3B) runs on `qwen4_exp`'s code (section 1).
+`qwen3_5_moe` is the smallest and is used as the worked example throughout.
 
 | step | what it makes | where |
 |---|---|---|
@@ -33,7 +33,12 @@ The family is a string. It selects the code that runs the model and the recipes 
 | a folder without a manifest run with `--profile` | `config.json` `model_type` | `config_family` (`src/core/presets.cpp`) |
 | `dmeng --family F`, `dmserve --family F` | the flag, over the above | `tools/dmeng.cpp`, `tools/dmserve.cpp` |
 
-`make_model` knows `qwen3_5_moe`, `inkling2_loop` and `qwen4_exp` and refuses anything else. The family string is also
+`make_model` knows `qwen3_5_moe`, `inkling2_loop`, `qwen4_exp` and `qwen4_moe` and refuses anything else. `qwen4_moe`
+(Qwen4-35B-A3B) is the `qwen4_exp` family's code under the release's own `model_type`: transformers' Qwen4Moe classes are
+the Qwen4Exp classes unchanged, so the model differs from Qwen3.8-Flash-Next by sizes and values only; it has its own
+`config_rules` table (the same fields, its `model_type` strings), published manifest
+(`python/convert/qwen4_moe/moved-store.json`, written by `python/convert/qwen4_exp/manifest.py --template`), chat format
+(`python/serve/qwen4_moe/`) and tiny model (`tests/qwen4_moe/`); the converter is `python/convert/qwen4_exp/convert.py`. The family string is also
 the key of `Manifest::engine_cfg`, `cfg_keys` (`src/format/manifest.cpp`), `config_rules`
 (`src/format/config_check.cpp`), `derive_resident` (`src/format/derive.cpp`), the published defaults
 (`src/core/published_defaults.inc`), `tests/tiny_manifest.py`, `train/export_routers.py` (`FEATURES`, `INDEX`) and the
@@ -86,8 +91,8 @@ output.
   theta and the partial rotary factor must agree where both `rope_parameters` and `text_config` give them (the older
   `text_config.rope_theta` is read when `rope_parameters` has none);
 - `qwen3_5_moe`: one record format for every layer, affine of 4 or 8 bits with groups of 64;
-- `qwen4_exp`: a rope type other than `default`, more than one PLE layer, or a record format other than affine 4-bit
-  group 64 is refused; `output_gate_type` must be `sigmoid` or `silu`, and when it is absent the gate is `hidden_act`,
+- `qwen4_exp`, `qwen4_moe`: a rope type other than `default`, more than one PLE layer, or a record format other than
+  affine 4- or 8-bit group 64 is refused; `output_gate_type` must be `sigmoid` or `silu`, and when it is absent the gate is `hidden_act`,
   as in transformers;
 - `inkling2_loop`: `local_layer_ids` against the layer types, `unpadded_vocab_size` against `model.vocab_unpadded`,
   `route_scale` and `mlp_gate_softcap` / `mlp_up_softcap` against the manifest's `experts.route_scale` and
@@ -117,7 +122,7 @@ No engine code changes. Everything below section 3 is for a new architecture.
 | family | converter | what it does to the experts |
 |---|---|---|
 | `qwen3_5_moe` | `convert.py`, `check.py` | quantises the bf16 experts to 4-bit affine records (8-bit with `EXPERT_BITS=8`) |
-| `qwen4_exp` | `convert.py`, `check.py`, `manifest.py` | the same, plus the n-gram table as 8-bit rows (`ngram/part_PP.bin`) |
+| `qwen4_exp` | `convert.py`, `check.py`, `manifest.py` | the same, plus the n-gram table as 8-bit rows (`ngram/part_PP.bin`), or with `NGRAM4=1` also as 4-bit affine rows (`ngram4/part_PP.bin`, a declared variant); `check.py --store DIR --quantizer Q` checks another quantiser's layer folder (e.g. `store_c3/`) structurally, and `python/convert/variants.py` declares such folders in a manifest and selects them per profile |
 | `inkling2_loop` | `convert.py`, `store.py`, `check.py` | copies the released NVFP4 / MXFP8 bytes into records, nothing re-quantised |
 
 ### The layout every converter writes
@@ -129,7 +134,8 @@ No engine code changes. Everything below section 3 is for a new architecture.
 - `store/meta.json`: the record layout (record bytes, field offsets, shapes). The manifest's `experts.formats` is built
   from it, and `tests/family_check.py` reads its `record_bytes`, `experts` and `layers`.
 - `resident.safetensors`: every tensor that is not a routed expert, as released (bf16 for the Qwen families), minus
-  skipped keys (the MTP head and the vision tower in the Qwen converters, `SKIP_KEYS`). The engine derives its in-memory
+  skipped keys (the MTP head and the vision tower in the Qwen converters, `SKIP_KEYS`; the qwen4 converter writes the MTP
+  head to `mtp.safetensors` instead, `KEEP_MTP`, the default for Qwen4-35B-A3B). The engine derives its in-memory
   file from it (section 3, `resident.q8_rule`).
 - `config.json`, `generation_config.json`, the tokenizer files, `chat_template.jinja`, the license, `sha256.txt`.
 
@@ -147,7 +153,8 @@ The expert kernels are chosen by `Fmt` (`include/dmeng/kernels.h`) through `Expe
 | `Fmt` | manifest `kind` | codes | scales | used by | kernels |
 |---|---|---|---|---|---|
 | `AFF4` | `affine`, `bits` 4, `group` 64 | two per byte, element 2j in the low nibble | f16 scale and f16 bias per group of 64: `w = code * scale + bias` (MLX affine) | `qwen3_5_moe`, `qwen4_exp` | `mv_aff4`; packed `gemm_aff4_i16` in batched passes; GPU share in prefill; the half-precision `fast` prompt path |
-| `AFF8` | `affine`, `bits` 8, `group` 64 (format id `aff8_g64`) | one per byte, element j in byte j | as `AFF4` | `qwen3_5_moe` with `EXPERT_BITS=8` in the converter | `mv_aff8`; packed `gemm_aff8_i16` in batched passes; GPU share in prefill; the half-precision `fast` prompt path |
+| `AFF8` | `affine`, `bits` 8, `group` 64 (format id `aff8_g64`) | one per byte, element j in byte j | as `AFF4` | `qwen3_5_moe`, `qwen4_exp` / `qwen4_moe` with `EXPERT_BITS=8` in the converter | `mv_aff8`; packed `gemm_aff8_i16` in batched passes; GPU share in prefill; the half-precision `fast` prompt path |
+| `FP8B` | `fp8_block`, `bits` 8, `group` 128 (format id `fp8_b128`) | E4M3, one per byte, row-major | one bf16 (or fp32, `scale_dtype`) scale per 128 x 128 block, no bias: `w = e4m3 * scale` in fp32 (the release's `weight` x `weight_scale_inv`) | `qwen3_5_moe` from an FP8 release (`Qwen/Qwen3.6-35B-A3B-FP8`), and the qwen4 families from theirs (`EXPERT_FORMAT=fp8`), bytes as released | `mv_fp8b` on the fp16 activation plane; `mv_fp8b_multi` in batched passes (bit-identical per input); no packed or GPU kernel (the GPU share and the half-precision prompt path leave it on the CPU) |
 | `NVFP4` | `nvfp4`, `bits` 4, `group` 16 | E2M1, two per byte, low nibble first | E4M3 per 16 inputs, and a 16-byte f32 trailer (amax and denominator of each matrix) giving the global scale | `inkling2_loop` layers 0-19 | `mv_nvfp4`; packed i8mm kernel from 6 users (`moe_chunk.cpp` `PACK_MIN`); GPU share in prefill |
 | `MXFP8` | `mxfp8`, `bits` 8, `group` 32 | E4M3, one per byte | E8M0 per 32 inputs | `inkling2_loop` layers 20-23 | `mv_mxfp8` on the fp16 activation plane; no packed or GPU kernel |
 
@@ -158,8 +165,9 @@ manifest `experts.layer_format`).
 
 `ExpertFormat::mats` sets the bias views for both affine formats. `qwen3_5_moe` takes either width: `engine_cfg`
 passes the cfg key `rec_bits` 8 for an 8-bit format (absent means 4, so a 4-bit folder's cfg lines are as before),
-`QCfg::from` reads it and `Qwen35::load` sets `Fmt::AFF8`. `qwen4_exp` still refuses any record format other than
-affine 4-bit group 64.
+`QCfg::from` reads it and `Qwen35::load` sets `Fmt::AFF8`. For an `fp8_block` format it passes `rec_kind` `fp8_b128`
+(`fp8_b128_f32` for fp32 scales) and `Qwen35::load` sets `Fmt::FP8B` (`ExpertFormat::scale_f32`). `qwen4_exp` / `qwen4_moe`
+take the same keys the same way (`FCfg::from`, `Flash::load`).
 
 ### Quantise or copy
 
@@ -167,7 +175,13 @@ If the release ships its experts in a format of the table, copy the bytes (as `p
 records are the release's, and `check.py` can require byte equality with it. If it ships bf16, quantise to `AFF4` with
 the Qwen converters' `q4` (`python/convert/qwen3_5_moe/convert.py`): MLX affine, scale `(max - min) / 15` and bias `min`
 rounded to f16 first, codes rounded half to even. With `EXPERT_BITS=8` the 35B's converter quantises to `AFF8` instead
-(`q8`): the same rule with scale `(max - min) / 255`, one code per byte, and `check.py` gates it the same way. 8-bit
+(`q8`): the same rule with scale `(max - min) / 255`, one code per byte, and `check.py` gates it the same way. An FP8
+release (config.json `quantization_config.quant_method` `fp8`, per-expert `weight` E4M3 and `weight_scale_inv` tensors)
+is copied: the converter writes `fp8_b128` records from the release's bytes and dequantises the release's other FP8
+matrices to bf16 for `resident.safetensors`; `check.py` requires the record bytes to equal the release's
+(Qwen4-35B-A3B-FP8 also stores its n-gram table in FP8 with one scale: its rows are copied as released too, `extras.ngram`
+`precision` `fp8_e4m3_rows`, docs/FORMAT.md section 5; the dense weights stay the release's bf16, of which the engine
+makes its own 8-bit copy as for every store). 8-bit
 records are larger, so a token reads more bytes (section 8). The tokens then follow the stored experts, not the
 release's bf16 ones; the cost is measured separately (for Qwen3.8-Flash-Next:
 `results/flash_next/quantization_loss.json`, made by `train/router_qwen4_exp.py` with `QUANT=1`).
@@ -239,7 +253,10 @@ record files (`profiles.<p>.experts`: `layer_format` and `layer_files`, applied 
 Inkling's `phone-small` uses this for NVFP4 copies of its MXFP8 layers (`python/derive/ink_mx_to_nv.py`).
 
 `modes.exact.engine` is `lossless`. `modes.fast.engine` is `approx:drop` with a weight threshold (`:w=W`); declare a
-threshold only with its measured agreement and speed, as `modes.fast.calibration` does for the three models.
+threshold only with its measured agreement and speed, as `modes.fast.calibration` does for the three models. The
+experimental `approx:mix` rule (MANIFEST-PRESETS.md) reads light copies of the experts (`experts.lite`: an FP8 store's
+`aff4_g64` copies from `python/convert/qwen3_5_moe/lite.py`) for light picks; `Core::mix_setup` (`src/core/moe.cpp`) splits
+the budget and `LiteStore` (`include/dmeng/store.h`, `src/core/lite.cpp`) holds and reads them.
 
 ### The engine's view: `engine_cfg`
 
@@ -334,7 +351,7 @@ Optional, each adding a capability:
 | `prefill(...)` | a batched prompt pass. The default (`Model::prefill`, `src/core/model_lm.cpp`) runs single steps and is exact, only slow | `Qwen35::prefill`, `Prefill::forward_chunk` (`prefill.cpp`) |
 | `verify`, `commit`, `logits_at` | up to 8 positions in one pass with rollback: drafting | `src/models/qwen3_5_moe/verify.cpp` |
 | `final_hidden`, `embed_row`, `head_argmax` | a light draft head trained outside the model (`dmeng --draft-light`) | `verify.cpp` |
-| `draft_head`, `draft_head_feed`, `draft_head_bytes`, `taps` | the model's own draft head (Inkling's MTP) | `src/models/inkling2_loop/ink_draft.cpp` |
+| `draft_head`, `draft_head_feed`, `draft_head_bytes`, `taps` | the model's own draft head (Inkling's MTP; Qwen4's MTP layer: `src/models/qwen4_exp/mtp.cpp`) | `src/models/inkling2_loop/ink_draft.cpp` |
 
 ### The MoE block goes through the core
 
@@ -562,7 +579,7 @@ The model's weight repository needs phone profiles in its manifest:
   measured on the device.
 - `resident_q4`, the 4-bit in-memory weights the built-in `phone-small` profile uses: `ms_derive resident DIR --bits 4`
   (plain), or with `--from-calibrated FILE --out FILE` from a calibrated export (`train/q4c_qwen3_5_moe.py`,
-  `train/q4c_inkling2_loop.py`). `derive_resident` has a 4-bit recipe for `qwen3_5_moe` and `inkling2_loop` only; a new
+  `train/q4c_inkling2_loop.py`). `derive_resident` has a 4-bit recipe for `qwen3_5_moe`, `inkling2_loop` and the qwen4 families only; a new
   family adds one.
 - `embeddings.safetensors`, the embedding table alone (`ms_derive embeddings DIR --out FILE`), so the phone does not
   hold the bf16 resident file.

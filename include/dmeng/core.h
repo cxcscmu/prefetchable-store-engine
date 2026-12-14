@@ -36,6 +36,10 @@ struct ModelInfo {
   std::vector<ExpertFormat> formats;         // record formats (one slot pool each)
   std::vector<int> layer_fmt;                // [layers] index into formats
   std::vector<double> pool_share;            // default budget share per format
+  // light copies of the experts (fast mode's mix rule, approx:mix; LiteStore in store.h): their record format (rec 0:
+  // none) and layer files (printf pattern relative to the model folder)
+  ExpertFormat lite;
+  std::string lite_layer_file;
   std::string layer_file;                    // printf pattern relative to the model folder, e.g. store/layer_%02d.bin
   std::vector<std::string> layer_paths;      // per layer, relative to the folder (a profile's own files); empty = layer_file
   int eos = -1;
@@ -104,7 +108,23 @@ struct Approx {
   // Flash-Next's capped form (approx:drop:w=W:mass=M:late=-1), kept until it is recalibrated:
   double read_mass = 2;    // ... then the largest missing picks until the step's missing released weight <= read_mass
   double late_ms = 1000;   // a light pick (weight <= read_w) still in flight: >= 1000 waited for; < 0 left out at once
+  double sticky_beta = 0;  // Paper 2 Law 1: cache-aware logit bias for resident experts (:beta=B)
+  int sticky_depth = 0;    // depth-weighted quartile scale (:depth=0|1)
+  int k1 = 0;              // Paper 2 decoupled routing gain: active experts kept (0 = all K; 1..K)
+  int sticky_unbiasw = 1;  // 1: bias selection only, compute weights from raw logits; 0: legacy biased weights
+  int prog_fine = 0;       // Paper 2 progressive: ranks < prog_fine use full AFF4; >= prog_fine use 2-bit MSB Plane 0
+  double gate_thr = 0;     // Paper 2 confidence gate: if frac[0] >= gate_thr, skip uncached tail at j >= max(1, prog_fine)
+  double dynk_thr = 0;     // Paper 2 dynamic k: keep fewest top picks reaching cumulative mass >= tau_L (:dynk=T)
   bool prio = true, cancel = true;  // reader settings that go with it: nearest step first, stale reads dropped
+  // the mix rule (approx:mix, a folder with light copies, ModelInfo::lite): a released pick whose full record is in memory
+  // (or in flight) is computed from it; a missing one is read in full when it is among the top k8 picks or its released
+  // weight is over w8; else its light copy is computed (held, or read now when its weight is over read_w), and a light
+  // pick with no copy held is left out. Names ranked k8n and below read light copies. share: the light copies' part of the
+  // expert budget. The kept picks keep their released weights, as in the drop rule.
+  bool mix = false;
+  double w8 = 0.25, share = 0.5;
+  int k8 = 1, k8n = 2;
+  double n_full = 0, n_lite = 0, n_lite_read = 0;  // picks computed from a full record / a light copy; light copies read for a pick
   // statistics (the picks left out are counted under the "replaced" keys the JSON reports)
   double steps = 0, w_replaced = 0, n_replaced = 0, n_read_now = 0, w_read_now = 0, n_late_waited = 0, n_late_dropped = 0,
          steps_replaced = 0, w_replaced_max = 0;
@@ -112,7 +132,8 @@ struct Approx {
   double w_tok_cur = 0;          // released weight left out in the current token (summed over its steps)
   std::vector<float> w_tok;      // ... per finished token since the last reset (mean and p90 in the stats)
   void reset_stats();
-  // "drop", optionally followed by :w=W (and Flash-Next's :mass=M:late=-1); false if the name, a key or a value is unknown
+  // "drop", optionally followed by :w=W (and Flash-Next's :mass=M:late=-1), or "mix" with :w=W:w8=X:k8=K:k8n=K:share=F
+  // (and :mass=M); false if the name, a key or a value is unknown
   bool preset(const std::string& spec);
   // the engine's mode string: "lossless" (nothing left out) or "approx:" + a preset; false if it is neither (every front
   // end's --mode / mode, after resolve_run)
@@ -161,6 +182,7 @@ class Core {
   ModelInfo mi;
   CoreOpts o;
   std::unique_ptr<Pool> pool;
+  LiteStore lite;  // fast mode's light copies (before the cache: its readers stop before the copies' memory goes)
   Cache cache;
   Hook* hook = nullptr;
   Approx ns;
@@ -195,6 +217,14 @@ class Core {
   // Only reads change: the model must leave its state as it was. Off unless the model sets it.
   std::function<int(int step, const float* ypart, int32_t* picks, int maxk)> run_ahead;
   std::vector<float> ra_lgv;  // the run-ahead's router logits (the model fills NE): fast mode names by their routing weights
+  // A verify pass's run-ahead (moe_chunk, passes of at most 8 positions): when the pass is about to wait for a read, the
+  // model runs every position's next step from its approximate output (ypart[i]: the experts in memory only) and returns
+  // each one's picks (picks [n][maxk], np[i] of them; the return value: positions done, 0 when it gave up); the absent
+  // ones are named for the next step (span_names, released after it). Gives up when the awaited read lands. Only reads
+  // change. Off unless the model sets it.
+  std::function<int(int step, int n, const float* const* ypart, int32_t* picks, int* np, int maxk)> run_ahead_chunk;
+  double cra_ms = 0, cra_events = 0, cra_pos = 0, cra_named = 0, cra_aborted = 0;  // its time, passes, positions run, names, give-ups
+  void chunk_ra(int step, int n, const MoeView& v, const uint8_t* keep);
   std::atomic<int64_t> exp_spin_ns{0};
   // the expert step's fork-joins in place: per number of jobs in the call (0..MAXK + 1), and split by whether a wait on a
   // read came between the call and the one before it: calls, ns, weight bytes
@@ -354,6 +384,15 @@ class Core {
   bool looped(int step) const { return mi.step_pass[step] >= 0; }
   void reset_stats();                 // cache, approximate mode, per-step counters, times
 
+  // Optional Resident SwiGLU Compensator (comp.bin or DMENG_COMP_PATH): adds compact dense compensation in approx mode.
+  struct ResComp {
+    bool loaded = false;
+    int nl = 0, d = 0, inter = 0;
+    std::vector<_Float16> w;  // [nl] layers of: gate [inter, d], up [inter, d], down [d, inter]
+    bool load(const std::string& path, int expect_nl, int expect_d);
+    void add(int L, const float* x, float* y) const;
+  } comp;
+
  private:
   using ExpJob = ExpertJob;
   std::vector<XBuf> act;              // [K + 1] expert activations, quantised (K = shared expert)
@@ -371,6 +410,9 @@ class Core {
   void ra_where(int step, double wait_ms);  // where this step's wait sits
   void ra_score(int step, const int32_t* pk);                                     // the real picks of a step named ahead
   void approx(int step, const float* x, float* y, const MoeView& v);
+  void mix_setup();  // the mix rule's light copies, at its first step: the budget split, the files opened
+  bool mix_tried_ = false;
+  std::string dir_;
   int take_slot(int L, int e, int step);  // a slot for a miss read now (urgent): pins it
   ExpJob shared_job(const MoeView& v) const;
   float shw_ = 0.f, mx_ = 0.f;

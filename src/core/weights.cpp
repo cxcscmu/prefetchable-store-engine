@@ -52,9 +52,11 @@ size_t Weight::bytes() const {
   switch (kind) {
     case AFF8:
     case AFF8S: return (size_t)rows * cols + (size_t)rows * (cols / 64) * 4;
-    case AFF4: return (size_t)rows * cols / 2 + (size_t)rows * (cols / 64) * 4;
+    case AFF4:
+    case AFF4_MSB2: return (size_t)rows * cols / 2 + (size_t)rows * (cols / 64) * 4;
     case NVFP4: return (size_t)rows * cols / 2 + (size_t)rows * (cols / 16);
     case MXFP8: return (size_t)rows * cols + (size_t)rows * (cols / 32);
+    case FP8B: return (size_t)rows * cols + (size_t)(rows / 128) * (cols / 128) * (s32 ? 4 : 2);
     case BF16: return (size_t)rows * cols * 2;
     case F32: return (size_t)rows * cols * 4;
     default: return 0;
@@ -66,6 +68,9 @@ void mv(const Weight& w, int r0, int r1, const XQ* xq, const float* xf, float* y
     case Weight::AFF4:
       if (ref && xf) kref_aff4(w, r0, r1, xf, y);
       else mv_aff4(w.c, (const _Float16*)w.s, (const _Float16*)w.b, w.cols, r0, r1, *xq, y);
+      break;
+    case Weight::AFF4_MSB2:
+      mv_aff4_msb2(w.c, (const _Float16*)w.s, (const _Float16*)w.b, w.cols, r0, r1, *xq, y);
       break;
     case Weight::AFF8S:
       if (!ref && xq && xq->prec == Prec::I16) {
@@ -87,6 +92,10 @@ void mv(const Weight& w, int r0, int r1, const XQ* xq, const float* xf, float* y
     case Weight::MXFP8:
       if (ref && xf) kref_mxfp8(w.c, (const uint8_t*)w.s, w.cols, r0, r1, xf, y);
       else mv_mxfp8(w.c, (const uint8_t*)w.s, w.cols, r0, r1, *xq, y);
+      break;
+    case Weight::FP8B:
+      if (ref && xf) kref_fp8b(w.c, w.s, w.s32, w.cols, r0, r1, xf, y);
+      else mv_fp8b(w.c, w.s, w.s32, w.cols, r0, r1, *xq, y);
       break;
     case Weight::BF16:
       for (int r = r0; r < r1; r++) y[r - r0] = dot_bf16((const uint16_t*)w.w + (size_t)r * w.cols, xf, w.cols);
@@ -572,8 +581,13 @@ void mv_multi(const Weight& w, int r0, int r1, const XQ* const* xq, const float*
     DM_WC("mv_multi.other.calls", 1);
   }
   const bool i16 = !ref && n > 1 && xq && xq[0]->prec == Prec::I16;
-  for (int k0 = 0; k0 < n; k0 += 8) {
-    const int k = std::min(8, n - k0);
+  // AFF8: up to 4 inputs per pass over the rows (5-8: two passes, the second from cache): mv_aff8_multi keeps 4 inputs'
+  // sums beside the weights in registers; 6 or 8 at once ran at half the speed (tests/kernels/bench_vmulti.cpp). The
+  // other formats: 8 per pass, as measured for them
+  const bool aff8 = w.kind == Weight::AFF8 || w.kind == Weight::AFF8S;
+  const int per = !aff8 ? 8 : n <= 4 ? n : (n + 1) / 2;
+  for (int k0 = 0; k0 < n; k0 += per) {
+    const int k = std::min(per, n - k0);
     float* ys[8];
     for (int i = 0; i < k; i++) ys[i] = y[k0 + i];
     if (w.kind == Weight::AFF8S) {  // the rows' AFF8 bytes rebuilt, then the AFF8 paths
@@ -588,6 +602,8 @@ void mv_multi(const Weight& w, int r0, int r1, const XQ* const* xq, const float*
       mv_nvfp4_multi(w.c, (const uint8_t*)w.s, w.gmul, w.cols, r0, r1, xq + k0, k, ys);
     } else if (i16 && w.kind == Weight::MXFP8) {
       mv_mxfp8_multi(w.c, (const uint8_t*)w.s, w.cols, r0, r1, xq + k0, k, ys);
+    } else if (!ref && n > 1 && xq && w.kind == Weight::FP8B) {  // (the fp16 plane: every precision has it)
+      mv_fp8b_multi(w.c, w.s, w.s32, w.cols, r0, r1, xq + k0, k, ys);
     } else {
       for (int i = 0; i < k; i++) mv(w, r0, r1, xq ? xq[k0 + i] : nullptr, xf ? xf[k0 + i] : nullptr, ys[i], ref);
     }
@@ -609,6 +625,7 @@ void phase_rows_n(void* p, int, int) {
   static thread_local std::vector<float> tmp;
   static thread_local std::vector<float*> ys;
   for (int ch; (ch = C.next.fetch_add(1, std::memory_order_relaxed)) < total;) {
+    if (rows_stop()) break;  // (a run-ahead's products: what the read it waits for made moot)
     int i = 0;
     while (ch >= C.start[i + 1]) i++;
     const JobN& J = C.j[i];
@@ -759,6 +776,28 @@ void kref_nvfp4(const uint8_t* codes, const uint8_t* sc, float gmul, int K, int 
       t += d * e4m3(s[g]);
     }
     y[r - r0] = t * gmul;
+  }
+}
+
+void kref_fp8b(const uint8_t* codes, const void* sc, bool f32, int K, int r0, int r1, const float* x, float* y) {
+  const int NB = K / 128;
+  for (int r = r0; r < r1; r++) {
+    const uint8_t* c = codes + (size_t)r * K;
+    const size_t s0 = (size_t)(r / 128) * NB;
+    float t = 0;
+    for (int b = 0; b < NB; b++) {
+      float d = 0;
+      for (int i = 0; i < 128; i++) d += e4m3(c[128 * b + i]) * x[128 * b + i];
+      float scale;
+      if (f32) {
+        scale = ((const float*)sc)[s0 + b];
+      } else {
+        const uint32_t u = (uint32_t)((const uint16_t*)sc)[s0 + b] << 16;
+        std::memcpy(&scale, &u, 4);
+      }
+      t += d * scale;
+    }
+    y[r - r0] = t;
   }
 }
 

@@ -71,7 +71,8 @@ constexpr double SPARE_GB_DEFAULT = 6.0;
 
 // One record layout (FORMAT.md section 2.3): the offsets of its fields and the kernels that read them.
 struct ExpertFormat {
-  Fmt fmt = Fmt::AFF4;      // AFF4 | AFF8 | NVFP4 | MXFP8
+  Fmt fmt = Fmt::AFF4;      // AFF4 | AFF8 | NVFP4 | MXFP8 | FP8B
+  bool scale_f32 = false;   // FP8B: fp32 block scales (else bf16, as Qwen3.6-35B-A3B-FP8 stores them)
   size_t rec = 0;           // record bytes
   int H = 0, I = 0;         // hidden size, expert intermediate size
   bool fused = false;       // one gate_up matrix [2I, H], row 2j = gate j, row 2j + 1 = up j
@@ -97,6 +98,8 @@ struct Readers {
     long step = 0;      // speculative reads: the step (token * steps + step index) they serve
     float pp = 0.f;     // ... and the probability a planner gave them
     int64_t t_sub = 0;  // submit time (ns, steady clock)
+    uint8_t tp_mode = 0;  // 0: standard, 1: 2-plane full reconstruct, 2: 2-plane coarse Plane 0 only
+    size_t tp_codes = 0, tp_sb = 0;
   };
   void start(int n, std::atomic<int>** pending, bool skip);  // pending[pool][slot]: parts of a record still unread
   void stop();
@@ -268,6 +271,63 @@ struct CacheStats {
   uint64_t n_prob_checks = 0, prob_check_ns = 0;  // the use-time residency probes of probation records, their time
 };
 
+struct Cache;
+
+// The light copies (fast mode's mix rule, approx:mix): a second, smaller record of every expert in its own layer files
+// (e.g. aff4_g64 beside fp8_b128 records), read and held apart from the main cache: per physical layer `per` slots of
+// `rec` bytes in one slab, a decayed use count (half-life in tokens) with free slots first, pins for the step running now
+// and for names. Reads go through the main cache's readers as their pool `pool_id` (urgent: a pick read now; speculative:
+// a name). Only fast mode reads it: exact outputs never use a light copy.
+struct LiteStore {
+  int NL = 0, NE = 0, K = 0, per = 0, pool_id = -1, split = 1;
+  size_t rec = 0;
+  uint8_t* slab = nullptr;
+  size_t slab_bytes = 0;
+  Mem mem = Mem::PLAIN;
+  bool skip_reads = false;
+  double half_life = 8.0;
+  std::vector<int> fds;
+  std::vector<int32_t> tab;  // [NL * NE] -> slot (L * per + i), -1
+  struct S {
+    int e = -1;
+    double key = -1e300;  // log2(decayed use count) + t / half-life: larger = keep
+    int pins = 0, pf_pins = 0;
+    bool pf_unused = false;
+  };
+  std::vector<S> s;  // [NL * per]
+  std::unique_ptr<std::atomic<int>[]> pending;
+  Readers* rd = nullptr;
+  // statistics: picks served from a held copy (landed / in flight), copies read for a pick (urgent) or a name, names
+  // refused (no slot), names evicted unused, bytes read (urgent, names)
+  uint64_t n_hit = 0, n_late = 0, n_read = 0, n_pf_issued = 0, n_pf_dropped = 0, n_pf_unused_evicted = 0, n_dropped_for_full = 0;
+  uint64_t bytes_urgent = 0, bytes_pf = 0;
+  double wait_ms = 0;
+  // the files (pattern relative to dir, printf with the layer), the slab of `bytes` (per layer: bytes / NL / rec slots,
+  // at least K + 2); the readers' pool index pool_id < 4 and its pending counts registered by the caller
+  bool init(int NL_, int NE_, int K_, const std::string& dir, const std::string& layer_file, size_t rec_, int64_t bytes, Mem m,
+            std::string& err);
+  ~LiteStore();
+  int slot_of(int L, int e) const { return tab[(size_t)L * NE + e]; }
+  uint8_t* rec_of(int slot) const { return slab + (size_t)slot * rec; }
+  bool ready(int slot) const { return pending[slot].load(std::memory_order_acquire) == 0; }
+  int take(int L, int e, long step);  // a pick read now (urgent, pinned); -1: every slot of the layer pinned or in flight
+  int name(int L, int e, long step);  // a name (speculative, pinned as a name); -1: refused
+  void unpin(int slot) {
+    if (s[slot].pins > 0) s[slot].pins--;
+  }
+  void unpin_pf(int L, int slot, int e);
+  void use(int slot, long t);
+  void wait(int slot);
+  void drop(int L, int e);            // the copy goes (a full record of the expert landed); only an unpinned, landed one
+  void cancelled(int slot);           // the readers removed its queued read (Cache::cancel_stale)
+  int held() const;
+  int64_t bytes() const { return (int64_t)slab_bytes; }
+
+ private:
+  int victim(int L, int keep_free);
+  void issue(int L, int slot, int e, bool urgent, long step);
+};
+
 struct Cache {
   static constexpr int MAXP = 4;
   int NL = 0, NE = 0, K = 0, steps = 0;
@@ -280,6 +340,12 @@ struct Cache {
   std::vector<int> fds_nc;       // the spare tier: the layer files again, F_NOCACHE (slab reads); empty with it off
   Readers rd;
   Mem mem = Mem::PLAIN;
+  // Live 2-plane progressive store (DMENG_2PLANE_DIR): [Plane 0 (codes/2 + sb)][Plane 1 (codes/2)]
+  bool two_plane = false, want_coarse = false;
+  size_t tp_codes = 0, tp_sb = 0, tp_p0 = 0;
+  std::vector<uint8_t> tp_layer;     // [NL] 1 if layer L is opened from DMENG_2PLANE_DIR
+  std::vector<uint8_t> tp_tier[MAXP];  // per slot: 0=none, 1=coarse(MSB2), 2=full(AFF4)
+  void ensure_full(int L, int slot);
   // Mem::FILE
   std::vector<uint8_t*> fmap;    // [NL] the layer files mapped PROT_READ, MAP_SHARED
   std::vector<size_t> fmap_bytes;
@@ -648,6 +714,14 @@ struct Cache {
     Slot& x = pool(L).s[slot];
     if (x.pins > 0) x.pins--;
   }
+  // the light copies (fast mode's mix rule): set by the core when the rule is on. A name made while name_rank >=
+  // lite_k8n (the naming hook's rank of the name; -1: no rank, the main cache) for an expert the main cache does not hold
+  // goes to the light copies; its slot is returned tagged with LITE_TAG, and unpin_pf / drop_name route it back there.
+  // budget_reserved: bytes the light copies took from the budget (a run-time budget is applied less this)
+  static constexpr int LITE_TAG = 1 << 29;
+  LiteStore* lite = nullptr;
+  int name_rank = -1, lite_k8n = 1 << 30;
+  int64_t budget_reserved = 0;
   void unpin_pf(int L, int slot, int e);                      // a name's pin, if the slot still holds that expert
   bool cancel(int L, int slot);                               // undo a speculative read that has not started
   // a name no longer wanted (e.g. for a position a verify rolled back): its pin goes, and its read too if it has not

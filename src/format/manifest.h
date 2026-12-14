@@ -26,6 +26,7 @@ struct MatrixLayout {
 struct RecordFormat {
   std::string id, kind;
   int bits = 0, group = 0;
+  std::string scale_dtype;  // fp8_block: bfloat16 (default) or float32
   int64_t record_bytes = 0, record_bytes_used = 0, align = 0;
   std::vector<MatrixLayout> matrices;
   int64_t trailer = -1;
@@ -58,6 +59,8 @@ struct Manifest {
   std::string layer_types, emb_file, emb_tensor, emb_dtype;
   // experts
   std::string layer_file;  // "store/layer_{L:02d}.bin"
+  // optional light copies of the experts (experts.lite: fast mode's mix rule): their record format id and layer files
+  std::string lite_format, lite_layer_file;
   int64_t experts = 0, top_k = 0, page = 0;
   std::string router_rule, activation;
   double route_scale = 1.0;
@@ -65,6 +68,15 @@ struct Manifest {
   // per physical layer, relative to the folder: a profile's own record files (profiles.<name>.experts.layer_files);
   // empty = layer_file for every layer
   std::vector<std::string> layer_paths;
+  // the quantiser that made the expert codes the engine reads (experts.quantizer, or the selected variant's): "minmax"
+  // (absent: the converters' min/max affine rule, which check.py re-derives bit for bit) or another rule whose codes
+  // decode the same way (e.g. "c3": importance-weighted, error feedback). Descriptive: the engine decodes every affine
+  // record as w = code x scale + bias whatever made it.
+  std::string quantizer = "minmax";
+  // a profile's selections among the folder's declared alternatives (apply_profile_experts / apply_profile_ngram):
+  // experts.variants.<id> (another layer folder of byte-compatible records) and extras.ngram.variants.<id> (the n-gram
+  // table in another row format); "" = the folder's own
+  std::string experts_variant, ngram_variant;
   std::vector<RecordFormat> formats;      // manifest order
   std::vector<RouterEntry> routers;
   std::vector<Derived> derived;
@@ -73,7 +85,13 @@ struct Manifest {
   // profiles.<name>.experts, when present: its layer_format (one id per physical layer) replaces the folder's, and its
   // layer_files ({"20": "store_nv4/layer_20.bin", ...}) name that profile's own files for those layers (e.g. Inkling's
   // phone-small: layers 20-23 rewritten as NVFP4, the originals untouched). No experts entry: nothing changes.
+  // Also profiles.<name>.experts.variant: the id of an experts.variants entry ({layer_file, format, quantizer}) whose
+  // layer files replace the folder's for every layer. A variant none of whose files is in the folder is not applied (one
+  // line on stderr; the folder's own records are read); some but not all of them present is an error.
   bool apply_profile_experts(const std::string& profile, std::string& err);
+  // profiles.<name>.ngram: the id of an extras.ngram.variants entry (FORMAT.md section 5) whose keys (files,
+  // bytes_per_row, precision, ...) replace extras.ngram's in `raw` for that profile; the same presence rule as above.
+  bool apply_profile_ngram(const std::string& profile, std::string& err);
   const Part* part(const std::string& path) const;
   const RecordFormat* format(const std::string& id) const;
   const RouterEntry* router(const std::string& id) const;  // "" = the default router
@@ -97,10 +115,11 @@ struct Manifest {
   // The configuration today's engines read from the cfg lines of their resident file, built from the manifest,
   // config.json and the resident safetensors header (the embedding offset), in the order the converters write it.
   bool engine_cfg(Cfg& out, std::string& err) const;
+  bool lite_cfg(Cfg& out, std::string& err) const;  // experts.lite's cfg lines (engine_cfg of the families that read them)
 };
 
 // The cfg keys each family's Cfg::from reads, and how it reads them ('i' geti / strtol, 'f' getf / strtod -> float,
-// 'd' getf -> double, 's' gets; 'I' an optional integer, absent meaning the family's default).
+// 'd' getf -> double, 's' gets; 'I' an optional integer, 'S' an optional string, absent meaning the family's default).
 const std::vector<std::pair<std::string, char>>& cfg_keys(const std::string& family);
 
 // What a family does with each field of a release's config.json (src/format/config_check.cpp, one table per family):

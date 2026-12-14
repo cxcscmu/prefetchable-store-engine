@@ -100,7 +100,7 @@ struct Args {
   int check_gen = 16, bench_rep = 1;
   int ref_chunk = 1;
   std::string draft = "none";  // draft and verify for greedy requests: none | lookup (controller) | fixed
-  double draft_thr = 0.9;              // the model's draft head: as dmeng --draft-thr / --head-backoff
+  double draft_thr = -1;               // the model's draft head: as dmeng --draft-thr / --head-backoff (-1: the rule's default)
   int head_backoff0 = 32, head_backoff_max = 256;
   int draft_max = 7, early = 0, probe_every = 48, verify_names = 1, draft_gate = 1, copy_free = 1;
   std::string draft_cost;  // the measured pass costs: read at start (when present), written after each drafted request
@@ -687,7 +687,8 @@ int main(int argc, char** argv) {
       return 1;
     }
     hs.M = M.get();
-    hs.thr = (float)a.draft_thr;
+    hs.cost_rule = draft_head_rule(a.model) == "cost";
+    hs.thr = (float)(a.draft_thr >= 0 ? a.draft_thr : hs.cost_rule ? 0.0 : 0.9);
     hs.backoff0 = a.head_backoff0;
     hs.backoff_max = a.head_backoff_max;
   }
@@ -707,6 +708,7 @@ int main(int argc, char** argv) {
   }
   dr.init(M->info().family, a.early > 0 && a.draft != "none" ? &C : nullptr, draft_cost_prior(a.model));
   dr.reads = &C;
+  if (hs.cost_rule) hs.est = [&dr](int n) { return dr.est_whole(n); };
   if (dr.on() && !a.draft_cost.empty()) {  // the pass costs an earlier session measured, in place of the family's prior
     struct stat sb;
     std::string e;
@@ -732,7 +734,7 @@ int main(int argc, char** argv) {
            r.cache = a.cache_auto ? r.cache : "fixed";
            r.rd_prio = C.cache.rd.prio ? 1 : 0;  // in force
            Resolved x = r.resolved(a.cache_gb);
-           x.set_resident(lo.resident_id);  // the in-memory weights opened
+           x.set_resident(lo.resident_id, lo.resident);  // the in-memory weights opened
            return x.json();
          }()
       << ",\"prefill_declared\":" << prefill_json(lo.prefill) << ",\"screened_head\":" << (screened ? "true" : "false") << ",\"mem\":" << lm.mem_json() << ",\"routers_file_mb\":" << [&] {

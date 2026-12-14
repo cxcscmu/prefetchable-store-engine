@@ -8,6 +8,12 @@ script replaces what depends on the folder: the parts (every file, its size and 
 `experts` from config.json and store/meta.json), the routers the folder holds, `extras` and `derived`. A profile's own
 record files (Inkling's phone-small NVFP4 layers) and its part lists are left out: a tiny folder has neither.
 
+Declared variants (python/convert/variants.py): a folder with ngram4/meta.json (4-bit n-gram rows) or store_c3/meta.json
+(expert codes of another quantiser) declares them as extras.ngram.variants.aff4 / experts.variants.c3, and keeps the
+published profiles' selections of them (phone-small: the 4-bit rows); a folder whose _tiny_main.json (make_tiny.py
+TINY_VARIANTS_MAIN=1) names them makes them the folder's own files instead (extras.ngram and experts.layer_file), so every
+run reads them. Without the files, the published variants and the selections are left out.
+
 --derived-sha FILE: a `sha256sum` list of the engine-ready files (`ms_derive` output in MODEL_DIR/.dmeng/), written into
 `derived[].sha256` so the engine checks each file it uses against it. Without it the hashes are left null (the
 engine then derives without a check), as they are before the first derivation.
@@ -16,6 +22,8 @@ import argparse, hashlib, json, os, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
+sys.path.insert(0, os.path.join(REPO, "python", "convert"))
+import variants  # noqa: E402  (python/convert/variants.py)
 ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
 ap.add_argument("dir")
 ap.add_argument("--derived-sha", default=None)
@@ -38,7 +46,7 @@ def sha(path):
 
 ROLE = {"config.json": "config", "generation_config.json": "config", "hf_quant_config.json": "config", "tokenizer.json": "tokenizer",
         "tokenizer_config.json": "tokenizer", "vocab.json": "tokenizer", "merges.txt": "tokenizer", "chat_template.jinja": "chat_template",
-        "store/meta.json": "meta", "ngram/meta.json": "meta", "resident.safetensors": "resident", "mtp.safetensors": "extra",
+        "store/meta.json": "meta", "store_lite/meta.json": "meta", "ngram/meta.json": "meta", "ngram4/meta.json": "meta", "store_c3/meta.json": "meta", "resident.safetensors": "resident", "mtp.safetensors": "extra",
         "vision.safetensors": "legacy", "sha256.txt": "checksums"}
 parts = []
 for root, dirs, files in os.walk(D):
@@ -47,7 +55,7 @@ for root, dirs, files in os.walk(D):
         rel = os.path.relpath(os.path.join(root, f), D)
         if rel == "moved-store.json" or f.startswith(("_", ".")):
             continue
-        role = ROLE.get(rel) or ("experts" if rel.startswith("store/layer_") else "extra" if rel.startswith("ngram/part_")
+        role = ROLE.get(rel) or ("experts" if rel.startswith(("store/layer_", "store_lite/layer_", "store_c3/layer_")) else "extra" if rel.startswith(("ngram/part_", "ngram4/part_"))
                                  else "router" if rel.startswith("routers") and rel.endswith((".safetensors", ".npz")) else "legacy")
         prec = {"experts": None, "resident": "bf16", "router": "f16+f32"}.get(role, "text")
         parts.append({"path": rel, "bytes": os.path.getsize(os.path.join(D, rel)), "sha256": sha(os.path.join(D, rel)), "role": role, "precision": prec})
@@ -61,19 +69,24 @@ if a.derived_sha:
             known[os.path.basename(p[1])] = p[0]
 
 # ---------------------------------------------------------------- geometry: config.json and store/meta.json
-if fam in ("qwen3_5_moe", "qwen4_exp"):
+if fam in ("qwen3_5_moe", "qwen4_exp", "qwen4_moe"):
     letter = "F" if fam == "qwen3_5_moe" else "Q"
     types = "".join("L" if t == "linear_attention" else letter for t in tc["layer_types"])
     m["model"].update({"hidden": tc["hidden_size"], "vocab": tc["vocab_size"], "physical_layers": NL, "steps": NL, "step_layer": None,
                        "step_pass": None, "layer_types": types})
     off, soff, boff, shp = meta["offsets"], meta["scale_offsets"], meta["bias_offsets"], meta["shapes"]
-    bits = meta.get("bits", 4)  # the converter's EXPERT_BITS (qwen3_5_moe): 8 = one code per byte, format aff8_g64
+    bits = meta.get("bits", 4)  # the converter's EXPERT_BITS (qwen3_5_moe, qwen4_exp / qwen4_moe): 8 = one code per byte, format aff8_g64
     fid = f"aff{bits}_g64"
     f = dict(m["experts"]["formats"]["aff4_g64"])
-    if bits != 4:
+    if meta.get("format") == "fp8_b128":  # the FP8 release's bytes (convert.py on a quantization_config fp8 release)
+        fid = "fp8_b128"
+        f = {"kind": "fp8_block", "bits": 8, "group": meta["group"], "code_dtype": "float8_e4m3fn", "scale_dtype": meta["scale_dtype"],
+             "code_packing": "one per byte, row-major", "scale_layout": "[rows / 128, cols / 128], row-major",
+             "dequant": "w = e4m3 x scale[row // 128, col // 128] (fp32)", "align": 64}
+    elif bits != 4:
         f.update({"bits": bits, "code_packing": "one per byte, element i in byte i"})
     f.update({"record_bytes": meta["record_bytes"], "record_bytes_used": meta.get("record_bytes_used", meta["record_bytes"]),
-              "matrices": [{"name": n, "shape": shp[k], "codes": off[k], "scales": soff[k], "biases": boff[k]}
+              "matrices": [{"name": n, "shape": shp[k], "codes": off[k], "scales": soff[k], **({"biases": boff[k]} if boff else {})}
                            for n, k in (("gate", "gate_proj"), ("up", "up_proj"), ("down", "down_proj"))]})
     m["experts"]["formats"] = {fid: f}
     m["experts"].update({"experts_per_layer": tc["num_experts"], "top_k": tc["num_experts_per_tok"], "page": meta.get("page", 16384),
@@ -81,6 +94,18 @@ if fam in ("qwen3_5_moe", "qwen4_exp"):
     for p in parts:
         if p["role"] == "experts":
             p["precision"] = fid
+    lp = os.path.join(D, "store_lite", "meta.json")
+    if os.path.exists(lp):  # light copies (python/convert/qwen3_5_moe/lite.py: fast mode's mix rule)
+        lm = json.load(open(lp))
+        lf = dict(json.load(open(os.path.join(REPO, "python", "convert", fam, "moved-store.json")))["experts"]["formats"]["aff4_g64"])
+        lf.update({"record_bytes": lm["record_bytes"], "record_bytes_used": lm["record_bytes_used"],
+                   "matrices": [{"name": n, "shape": lm["shapes"][k], "codes": lm["offsets"][k], "scales": lm["scale_offsets"][k],
+                                 "biases": lm["bias_offsets"][k]} for n, k in (("gate", "gate_proj"), ("up", "up_proj"), ("down", "down_proj"))]})
+        m["experts"]["formats"][lm["format"]] = lf
+        m["experts"]["lite"] = {"format": lm["format"], "layer_file": lm["layer_file"], "source": lm["source"]}
+        for p in parts:
+            if p["path"].startswith("store_lite/layer_"):
+                p.update({"precision": lm["format"], "optional": True})
 elif fam == "inkling2_loop":
     lc = tc["loop_config"]
     cs, ce, npass = lc["core_start"], lc["core_end"], lc["num_passes"]
@@ -119,28 +144,72 @@ rt = []
 for p in parts:
     if p["role"] != "router":
         continue
-    old = next((r for r in m["routers"] if r["path"] == p["path"]), None)  # the published entry of this file, else a new id
+    known_r = m["routers"] + [r for r in m.get("pending") or [] if isinstance(r, dict) and "id" in r]  # entries still to be trained too
+    old = next((r for r in known_r if r.get("path") == p["path"]), None)  # the published entry of this file, else a new id
     rid = old["id"] if old else os.path.splitext(os.path.basename(p["path"]))[0]
-    old = old or next((r for r in m["routers"] if r["id"] == rid), None) or (m["routers"][0] if m["routers"] else {})
+    old = old or next((r for r in known_r if r["id"] == rid), None) or (m["routers"][0] if m["routers"] else {})
     e = dict(old, id=rid, path=p["path"], default=rid in (m["defaults"].get("routers") or []), targets=m["model"]["steps"])
     e.pop("training", None)
+    e.pop("status", None)
     rt.append(e)
+if sum(r["default"] for r in rt) > 1:  # exactly one default entry: the first of defaults.routers the folder holds
+    first = next(i for i in (m["defaults"].get("routers") or []) if any(r["id"] == i for r in rt))
+    for r in rt:
+        r["default"] = r["id"] == first
 m["routers"] = rt
+m["pending"] = [r for r in m.get("pending") or [] if not (isinstance(r, dict) and any(x["id"] == r.get("id") for x in rt))]
 m.pop("cross_token_routers", None)  # a tiny folder has none (the engine notes "no file found, left out")
 for p in m["profiles"].values():
     for k in ("parts", "bytes", "bytes_rule", "optional", "bytes_with_optional", "optional_note", "experts", "status"):
         p.pop(k, None)
+    if fam not in ("qwen4_exp", "qwen4_moe"):
+        p.pop("ngram", None)
 
 # ---------------------------------------------------------------- extras
-if fam == "qwen4_exp":
+if fam in ("qwen4_exp", "qwen4_moe"):
     ngm = json.load(open(os.path.join(D, "ngram", "meta.json")))
     ple = [int(x) - 1 for x in tc.get("ple_layer_ids", [])]
     m["extras"]["ngram"].update({"files": "ngram/part_{P:02d}.bin", "parts": ngm["parts"], "rows": ngm["rows"], "rows_per_part": ngm["rows_per_part"],
                                  "dim": ngm["dim"], "bytes_per_row": ngm["bytes_per_row"],
                                  "rows_per_token": (tc.get("ngram_size", 3) - 1) * tc.get("heads_per_ngram", 8), "layer": ple[0]})
+    fp8_rows = ngm.get("precision") == "fp8_e4m3_rows"  # the FP8 release's rows as released, one bf16 scale for the table
+    if fp8_rows:
+        m["extras"]["ngram"].update({"precision": "fp8_e4m3_rows", "scale": ngm["scale"], "scale_dtype": "bfloat16", "layout": ngm["layout"]})
     for p in parts:
-        if p["role"] == "extra":
-            p["precision"] = "int8_row_ngram"
+        if p["role"] == "extra" and p["path"].startswith("ngram/"):
+            p["precision"] = "fp8_e4m3_rows" if fp8_rows else "int8_row_ngram"
+    # variants: the 4-bit rows (ngram4/) and expert codes of another quantiser (store_c3/), declared, or the folder's own
+    m["extras"]["ngram"].pop("variants", None)
+    m["experts"].pop("variants", None)
+    m["experts"]["quantizer"] = str(meta.get("quantizer") or "minmax").lower()
+    main = json.load(open(os.path.join(D, "_tiny_main.json"))) if os.path.exists(os.path.join(D, "_tiny_main.json")) else {}
+    ve = ee = None
+    if os.path.exists(os.path.join(D, "ngram4", "meta.json")):
+        ve = variants.ngram_entry("aff4", "ngram4", json.load(open(os.path.join(D, "ngram4", "meta.json"))), ngm)
+    if os.path.exists(os.path.join(D, "store_c3", "meta.json")):
+        ee = variants.experts_entry("c3", "store_c3", json.load(open(os.path.join(D, "store_c3", "meta.json"))), meta, m["experts"]["layer_format"])
+    for p in parts:
+        if p["path"].startswith("ngram4/part_") and ve:
+            p.update({"precision": ve["precision"], "optional": not main.get("ngram")})
+        if p["path"].startswith("store_c3/") and ee:
+            p["optional"] = not main.get("experts")
+    if ve and main.get("ngram") == "aff4":  # the 4-bit rows are the folder's table (the int8 parts stay, unread)
+        m["extras"]["ngram"].update({k: ve[k] for k in ("files", "precision", "bytes_per_row", "layout", "meta") if k in ve})
+        for p in parts:
+            if p["path"].startswith("ngram/part_"):
+                p["optional"] = True
+    elif ve:
+        m["extras"]["ngram"]["variants"] = {"aff4": ve}
+    if ee and main.get("experts") == "c3":  # the c3 records are the folder's (store/ stays, unread)
+        m["experts"].update({"layer_file": ee["layer_file"], "quantizer": ee["quantizer"]})
+        for p in parts:
+            if p["path"].startswith("store/layer_"):
+                p["optional"] = True
+    elif ee:
+        m["experts"]["variants"] = {"c3": ee}
+    for pv in m["profiles"].values():  # a published selection of a variant this folder does not declare: left out
+        if pv.get("ngram") and pv["ngram"] not in (m["extras"]["ngram"].get("variants") or {}):
+            pv.pop("ngram")
 if fam == "inkling2_loop" and not os.path.exists(os.path.join(D, "mtp.safetensors")):
     m["extras"]["draft_head"] = None
 
@@ -150,6 +219,8 @@ derived = []
 for d in m["derived"]:
     if d["id"] == "resident_q8":
         derived.append({k: d[k] for k in ("id", "from", "engine_format") if k in d})
+if fam == "qwen4_moe" and "mtp.safetensors" in {p["path"] for p in parts}:  # the MTP layer's draft-head file
+    derived.append({"id": "mtp_q8", "from": ["mtp.safetensors"], "engine_format": "dmres1"})
 for r in rt:
     derived.append({"id": f"router.{r['id']}.q8", "from": [r["path"]], "engine_format": "dmr1"})
 for d in derived:

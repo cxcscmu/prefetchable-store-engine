@@ -4,6 +4,7 @@
 #include <unistd.h>
 
 #include <cerrno>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
@@ -63,6 +64,9 @@ bool Manifest::load(const std::string& model_dir, std::string& err) {
   emb_dtype = md["embedding"]["dtype"].s();
   const Json& ex = raw["experts"];
   layer_file = ex["layer_file"].s();
+  lite_format = ex["lite"]["format"].str_or("");
+  lite_layer_file = ex["lite"]["layer_file"].str_or("");
+  quantizer = ex["quantizer"].str_or("minmax");
   experts = ex["experts_per_layer"].i();
   top_k = ex["top_k"].i();
   page = ex["page"].i();
@@ -81,6 +85,7 @@ bool Manifest::load(const std::string& model_dir, std::string& err) {
     f.kind = j["kind"].s();
     f.bits = (int)j["bits"].i();
     f.group = (int)j["group"].i();
+    f.scale_dtype = j["scale_dtype"].str_or("");
     f.record_bytes = j["record_bytes"].i();
     f.record_bytes_used = j["record_bytes_used"].i(f.record_bytes);
     f.align = j["align"].i();
@@ -207,10 +212,61 @@ static bool emb_offset(const Manifest& m, int64_t& off, std::string& err) {
 
 static std::string I(int64_t v) { return std::to_string(v); }
 
+// A declared alternative's files (a printf pattern with one %02d, n files) in the folder: how many are there; `first`
+// names the first one missing, `one` the first file
+static int files_present(const std::string& dir, const std::string& pattern, int n, std::string& first_missing, std::string& one) {
+  int k = 0;
+  for (int i = 0; i < n; i++) {
+    char b[512];
+    snprintf(b, sizeof b, pattern.c_str(), i);
+    if (i == 0) one = b;
+    struct stat st;
+    if (stat(join(dir, b).c_str(), &st) == 0) k++;
+    else if (first_missing.empty()) first_missing = b;
+  }
+  return k;
+}
+static std::string printf_pattern(std::string s, const char* key) {  // "x/part_{P:02d}.bin" -> "x/part_%02d.bin"
+  const size_t q = s.find(key);
+  if (q != std::string::npos) s.replace(q, 7, "%02d");
+  return s;
+}
+static Json* member(Json& j, const std::string& k) {
+  for (auto& kv : j.obj)
+    if (kv.first == k) return &kv.second;
+  return nullptr;
+}
+
 bool Manifest::apply_profile_experts(const std::string& profile, std::string& err) {
   if (profile.empty()) return true;
   const Json& ex = raw["profiles"][profile]["experts"];
   if (ex.is_null()) return true;
+  if (const std::string vid = ex["variant"].str_or(""); !vid.empty()) {  // another layer folder for every layer
+    const Json* v = raw["experts"]["variants"].get(vid);
+    const std::string lf = v ? (*v)["layer_file"].str_or("") : "";
+    const std::string fid = v ? (*v)["format"].str_or(layer_format.empty() ? "" : layer_format[0]) : "";
+    if (!v || lf.empty() || !format(fid)) {
+      err = "profiles." + profile + ".experts.variant: " + vid + " is not an experts.variants entry with a layer_file and a known format";
+      return false;
+    }
+    std::string miss, one;
+    const int k = files_present(dir, printf_pattern(lf, "{L:02d}"), (int)physical_layers, miss, one);
+    if (k == 0) {
+      fprintf(stderr, "dmeng: profile %s: experts variant %s absent (%s): the folder's own records (%s)\n", profile.c_str(), vid.c_str(),
+              one.c_str(), layer_file.c_str());
+    } else if (k < physical_layers) {
+      err = "profiles." + profile + ".experts.variant " + vid + ": " + std::to_string(k) + " of " + std::to_string(physical_layers) +
+            " layer files present (" + miss + " missing)";
+      return false;
+    } else {
+      layer_file = lf;
+      layer_format.assign(physical_layers, fid);
+      quantizer = (*v)["quantizer"].str_or(quantizer);
+      experts_variant = vid;
+      fprintf(stderr, "dmeng: profile %s: experts from %s (variant %s, format %s, quantizer %s)\n", profile.c_str(), lf.c_str(), vid.c_str(),
+              fid.c_str(), quantizer.c_str());
+    }
+  }
   if (!ex["layer_format"].is_null()) {
     if ((int64_t)ex["layer_format"].size() != physical_layers) {
       err = "profiles." + profile + ".experts.layer_format: one id per physical layer";
@@ -241,6 +297,41 @@ bool Manifest::apply_profile_experts(const std::string& profile, std::string& er
       layer_paths[L] = kv.second.s();
     }
   }
+  return true;
+}
+
+bool Manifest::apply_profile_ngram(const std::string& profile, std::string& err) {
+  if (profile.empty()) return true;
+  const std::string vid = raw["profiles"][profile]["ngram"].str_or("");
+  if (vid.empty()) return true;
+  Json* ex = member(raw, "extras");
+  Json* ng = ex ? member(*ex, "ngram") : nullptr;
+  Json* vs = ng ? member(*ng, "variants") : nullptr;
+  const Json* v = vs ? vs->get(vid) : nullptr;
+  if (!v || (*v)["files"].kind != Json::STR) {
+    err = "profiles." + profile + ".ngram: " + vid + " is not an extras.ngram.variants entry with files";
+    return false;
+  }
+  const int parts_n = (int)((*v)["parts"].is_null() ? (*ng)["parts"] : (*v)["parts"]).i();
+  std::string miss, one;
+  const int k = files_present(dir, printf_pattern((*v)["files"].s(), "{P:02d}"), parts_n, miss, one);
+  if (k == 0) {
+    fprintf(stderr, "dmeng: profile %s: n-gram variant %s absent (%s): the folder's own rows (%s)\n", profile.c_str(), vid.c_str(), one.c_str(),
+            (*ng)["files"].str_or("").c_str());
+    return true;
+  }
+  if (k < parts_n) {
+    err = "profiles." + profile + ".ngram " + vid + ": " + std::to_string(k) + " of " + std::to_string(parts_n) + " parts present (" + miss + " missing)";
+    return false;
+  }
+  const Json var = *v;  // (a copy: the merge below may move the variants member)
+  for (auto& kv : var.obj) {
+    if (Json* t = member(*ng, kv.first)) *t = kv.second;
+    else ng->obj.push_back(kv);
+  }
+  ngram_variant = vid;
+  fprintf(stderr, "dmeng: profile %s: n-gram rows from %s (variant %s, %s)\n", profile.c_str(), var["files"].s().c_str(), vid.c_str(),
+          (*ng)["precision"].str_or("").c_str());
   return true;
 }
 
@@ -295,6 +386,35 @@ static bool qwen_rope(const Json& tc, std::string& theta, double& prf, std::stri
   return true;
 }
 
+// light copies (fast mode's mix rule, experts.lite): affine 4-bit group 64 records in their own files, as cfg lines
+// lite_rec_bytes, lite_layer_file and the matrices' offsets (none without experts.lite: the cfg lines are as before)
+bool Manifest::lite_cfg(Cfg& out, std::string& err) const {
+  if (lite_format.empty()) return true;
+  const RecordFormat* lf = format(lite_format);
+  if (!lf || lf->kind != "affine" || lf->bits != 4 || lf->group != 64 || lite_layer_file.empty()) {
+    err = "experts.lite: an affine 4-bit group-64 format and a layer_file expected (" + lite_format + ")";
+    return false;
+  }
+  std::string lp = lite_layer_file;
+  const size_t q = lp.find("{L:02d}");
+  if (q != std::string::npos) lp.replace(q, 7, "%02d");
+  out.push_back({"lite_rec_bytes", I(lf->record_bytes)});
+  out.push_back({"lite_layer_file", lp});
+  const char* kinds[3] = {"gate_proj", "up_proj", "down_proj"};
+  const char* mats[3] = {"gate", "up", "down"};
+  for (int i = 0; i < 3; i++) {
+    const MatrixLayout* L = lf->matrix(mats[i]);
+    if (!L) {
+      err = std::string("experts.lite: record format has no matrix ") + mats[i];
+      return false;
+    }
+    out.push_back({std::string("lite_off_") + kinds[i], I(L->codes)});
+    out.push_back({std::string("lite_soff_") + kinds[i], I(L->scales)});
+    out.push_back({std::string("lite_boff_") + kinds[i], I(L->biases)});
+  }
+  return true;
+}
+
 bool Manifest::engine_cfg(Cfg& out, std::string& err) const {
   out.clear();
   int64_t eoff;
@@ -317,10 +437,13 @@ bool Manifest::engine_cfg(Cfg& out, std::string& err) const {
       if (err.empty()) err = "manifest model / experts disagree with config.json";
       return false;
     }
-    // one record format for every layer: affine, 4- or 8-bit codes, groups of 64 (ExpertFormat: Fmt::AFF4 / AFF8)
+    // one record format for every layer: affine, 4- or 8-bit codes, groups of 64 (ExpertFormat: Fmt::AFF4 / AFF8), or
+    // the FP8 release's E4M3 codes with a bf16 scale per 128 x 128 block (fp8_block, Fmt::FP8B)
     const RecordFormat* f = format(layer_format.at(0));
-    if (!f || f->kind != "affine" || (f->bits != 4 && f->bits != 8) || f->group != 64) {
-      err = "qwen3_5_moe expects one affine record format of 4 or 8 bits, groups of 64" +
+    const bool fp8 = f && f->kind == "fp8_block" && f->bits == 8 && f->group == 128 &&
+                     (f->scale_dtype.empty() || f->scale_dtype == "bfloat16" || f->scale_dtype == "float32");
+    if (!f || (!fp8 && (f->kind != "affine" || (f->bits != 4 && f->bits != 8) || f->group != 64))) {
+      err = "qwen3_5_moe expects one affine record format of 4 or 8 bits, groups of 64, or fp8_block 8-bit, blocks of 128 (bfloat16 or float32 scales)" +
             (f ? " (" + f->id + ": " + f->kind + " " + I(f->bits) + "-bit, group " + I(f->group) + ")" : std::string());
       return false;
     }
@@ -370,7 +493,9 @@ bool Manifest::engine_cfg(Cfg& out, std::string& err) const {
       out.push_back({std::string("soff_") + kinds[i], I(L->scales)});
       out.push_back({std::string("boff_") + kinds[i], I(L->biases)});
     }
-    if (f->bits == 8) out.push_back({"rec_bits", "8"});  // absent: 4 (so a 4-bit folder's cfg lines are as before)
+    if (!lite_cfg(out, err)) return false;  // light copies (fast mode's mix rule)
+    if (fp8) out.push_back({"rec_kind", f->scale_dtype == "float32" ? "fp8_b128_f32" : "fp8_b128"});  // absent: affine (so an affine folder's cfg lines are as before)
+    else if (f->bits == 8) out.push_back({"rec_bits", "8"});  // absent: 4 (so a 4-bit folder's cfg lines are as before)
     return err.empty();
   }
   if (family == "inkling2_loop") {
@@ -478,33 +603,44 @@ bool Manifest::engine_cfg(Cfg& out, std::string& err) const {
     }
     return err.empty();
   }
-  if (family == "qwen4_exp") {  // Qwen3.8-Flash-Next: config.json's text_config, store/meta.json's record, extras.ngram
+  if (family == "qwen4_exp" || family == "qwen4_moe") {  // Qwen3.8-Flash-Next / Qwen4-35B-A3B (one code): config.json's
+    // text_config, store/meta.json's record, extras.ngram
     const Json& tc = config.get("text_config") ? config["text_config"] : config;
     if (need(tc, "hidden_size").i() != hidden || need(tc, "vocab_size").i() != vocab || need(tc, "num_experts").i() != experts ||
         need(tc, "num_experts_per_tok").i() != top_k || need(tc, "num_hidden_layers").i() != physical_layers) {
       if (err.empty()) err = "manifest model / experts disagree with config.json";
       return false;
     }
+    // one record format for every layer: affine, 4- or 8-bit codes, groups of 64 (ExpertFormat: Fmt::AFF4 / AFF8), or the
+    // FP8 release's E4M3 codes with a scale per 128 x 128 block (fp8_block, Fmt::FP8B)
     const RecordFormat* f = format(layer_format.at(0));
-    if (!f || f->kind != "affine" || f->bits != 4 || f->group != 64) {
-      err = "qwen4_exp expects one affine 4-bit group-64 record format";
+    const bool fp8 = f && f->kind == "fp8_block" && f->bits == 8 && f->group == 128 &&
+                     (f->scale_dtype.empty() || f->scale_dtype == "bfloat16" || f->scale_dtype == "float32");
+    if (!f || (!fp8 && (f->kind != "affine" || (f->bits != 4 && f->bits != 8) || f->group != 64))) {
+      err = family + " expects one affine record format of 4 or 8 bits, groups of 64, or fp8_block 8-bit, blocks of 128" +
+            (f ? " (" + f->id + ": " + f->kind + " " + I(f->bits) + "-bit, group " + I(f->group) + ")" : std::string());
       return false;
     }
+    for (auto& id : layer_format)
+      if (id != layer_format.at(0)) {
+        err = family + " expects one record format for every layer (layer_format names " + layer_format.at(0) + " and " + id + ")";
+        return false;
+      }
     const Json& rp = tc["rope_parameters"];
     const std::string rt = rp.get("rope_type") ? rp["rope_type"].s() : rp.get("type") ? rp["type"].s() : "default";
     if (rt != "default") {
-      err = "qwen4_exp: rope type " + rt + " (default only)";
+      err = family + ": rope type " + rt + " (default only)";
       return false;
     }
     int ple = -1, nple = 0;
     for (auto& x : tc["ple_layer_ids"].arr) ple = (int)x.i() - 1, nple++;
     if (nple != 1) {
-      err = "qwen4_exp: one PLE layer expected (the n-gram store holds one table), config lists " + I(nple);
+      err = family + ": one PLE layer expected (the n-gram store holds one table), config lists " + I(nple);
       return false;
     }
     const Json& ng = raw["extras"]["ngram"];
     if (ng.is_null()) {
-      err = "qwen4_exp: the manifest has no extras.ngram (the n-gram rows are part of the model)";
+      err = family + ": the manifest has no extras.ngram (the n-gram rows are part of the model)";
       return false;
     }
     const Json& eos = tc["eos_token_id"];
@@ -518,7 +654,7 @@ bool Manifest::engine_cfg(Cfg& out, std::string& err) const {
     // the Gated DeltaNet's output gate: output_gate_type, absent or null meaning hidden_act (transformers' Qwen4Exp)
     const std::string gate = tc["output_gate_type"].kind == Json::STR ? tc["output_gate_type"].s() : tc["hidden_act"].str_or("silu");
     if (gate != "sigmoid" && gate != "silu") {  // FCfg::from: sigmoid, else the 35B's silu gate
-      err = "config.json: text_config.output_gate_type is " + json_text(tc["output_gate_type"]) + ", qwen4_exp computes \"sigmoid\" or \"silu\"";
+      err = "config.json: text_config.output_gate_type is " + json_text(tc["output_gate_type"]) + ", " + family + " computes \"sigmoid\" or \"silu\"";
       return false;
     }
     out = {{"model", family},
@@ -581,6 +717,30 @@ bool Manifest::engine_cfg(Cfg& out, std::string& err) const {
       out.push_back({std::string("soff_") + kinds[i], I(L->scales)});
       out.push_back({std::string("boff_") + kinds[i], I(L->biases)});
     }
+    if (!lite_cfg(out, err)) return false;  // light copies (fast mode's mix rule)
+    if (fp8) out.push_back({"rec_kind", f->scale_dtype == "float32" ? "fp8_b128_f32" : "fp8_b128"});  // absent: affine
+    else if (f->bits == 8) out.push_back({"rec_bits", "8"});  // absent: 4 (so a 4-bit folder's cfg lines are as before)
+    // the n-gram rows of the FP8 release, as released: E4M3 codes with one scale for the whole table (extras.ngram
+    // precision fp8_e4m3_rows, scale); absent: int8 rows with their own fp16 scale (every earlier store)
+    // aff4_row_ngram: 4-bit rows, an fp16 scale and an fp16 bias per row (absent: as before, no cfg line)
+    const std::string ngp = ng["precision"].str_or("");
+    if (ngp == "fp8_e4m3_rows") {
+      if (ng["bytes_per_row"].i() != ng["dim"].i() || ng["scale"].kind != Json::NUM) {
+        err = family + ": extras.ngram fp8_e4m3_rows needs bytes_per_row = dim and a scale";
+        return false;
+      }
+      out.push_back({"ng_kind", "fp8_e4m3"});
+      out.push_back({"ng_scale", ng["scale"].text});
+    } else if (ngp == "aff4_row_ngram") {
+      if (ng["dim"].i() % 2 || ng["bytes_per_row"].i() != 4 + ng["dim"].i() / 2) {
+        err = family + ": extras.ngram aff4_row_ngram needs an even dim and bytes_per_row = 4 + dim / 2";
+        return false;
+      }
+      out.push_back({"ng_kind", "aff4"});
+    } else if (!ngp.empty() && ngp != "int8_row_ngram") {
+      err = family + ": extras.ngram precision " + ngp + " (int8_row_ngram, fp8_e4m3_rows or aff4_row_ngram)";
+      return false;
+    }
     return err.empty();
   }
   err = "engine_cfg: no engine reads family " + family + " yet";
@@ -595,7 +755,10 @@ const std::vector<std::pair<std::string, char>>& cfg_keys(const std::string& fam
       {"rope_theta", 'd'}, {"layer_types", 's'}, {"rec_bytes", 'i'}, {"off_gate_proj", 'i'}, {"soff_gate_proj", 'i'},
       {"boff_gate_proj", 'i'}, {"off_up_proj", 'i'}, {"soff_up_proj", 'i'}, {"boff_up_proj", 'i'},
       {"off_down_proj", 'i'}, {"soff_down_proj", 'i'}, {"boff_down_proj", 'i'}, {"emb_off", 'i'}, {"emb_file", 's'},
-      {"store_layer_file", 's'}, {"rec_bits", 'I'}};
+      {"store_layer_file", 's'}, {"rec_bits", 'I'}, {"rec_kind", 'S'}, {"lite_rec_bytes", 'I'}, {"lite_layer_file", 'S'},
+      {"lite_off_gate_proj", 'I'}, {"lite_soff_gate_proj", 'I'}, {"lite_boff_gate_proj", 'I'}, {"lite_off_up_proj", 'I'},
+      {"lite_soff_up_proj", 'I'}, {"lite_boff_up_proj", 'I'}, {"lite_off_down_proj", 'I'}, {"lite_soff_down_proj", 'I'},
+      {"lite_boff_down_proj", 'I'}};
   static const std::vector<std::pair<std::string, char>> ink = {
       {"hidden", 'i'}, {"layers", 'i'}, {"experts", 'i'}, {"topk", 'i'}, {"inter", 'i'}, {"heads", 'i'},
       {"kv_heads", 'i'}, {"head_dim", 'i'}, {"d_rel", 'i'}, {"rel_extent", 'i'}, {"window", 'i'}, {"gate_rank", 'i'},
@@ -615,11 +778,14 @@ const std::vector<std::pair<std::string, char>>& cfg_keys(const std::string& fam
       {"rope_theta", 'd'}, {"layer_types", 's'}, {"gate", 's'}, {"ng_files", 's'}, {"rec_bytes", 'i'}, {"off_gate_proj", 'i'},
       {"soff_gate_proj", 'i'}, {"boff_gate_proj", 'i'}, {"off_up_proj", 'i'}, {"soff_up_proj", 'i'}, {"boff_up_proj", 'i'},
       {"off_down_proj", 'i'}, {"soff_down_proj", 'i'}, {"boff_down_proj", 'i'}, {"emb_off", 'i'}, {"emb_file", 's'},
-      {"store_layer_file", 's'}};
+      {"store_layer_file", 's'}, {"rec_bits", 'I'}, {"rec_kind", 'S'}, {"lite_rec_bytes", 'I'}, {"lite_layer_file", 'S'},
+      {"lite_off_gate_proj", 'I'}, {"lite_soff_gate_proj", 'I'}, {"lite_boff_gate_proj", 'I'}, {"lite_off_up_proj", 'I'},
+      {"lite_soff_up_proj", 'I'}, {"lite_boff_up_proj", 'I'}, {"lite_off_down_proj", 'I'}, {"lite_soff_down_proj", 'I'},
+      {"lite_boff_down_proj", 'I'}, {"ng_kind", 'S'}, {"ng_scale", 'S'}};
   static const std::vector<std::pair<std::string, char>> none;
   if (family == "qwen3_5_moe") return q36;
   if (family == "inkling2_loop") return ink;
-  if (family == "qwen4_exp") return flash;
+  if (family == "qwen4_exp" || family == "qwen4_moe") return flash;
   return none;
 }
 
@@ -633,6 +799,8 @@ bool manifest_validate(const Manifest& m, std::vector<std::string>& problems) {
       int64_t n = L.rows * L.cols;
       int64_t code_bytes = f.kind == "nvfp4" || (f.kind == "affine" && f.bits == 4) ? n / 2 : n;
       int64_t scale_bytes = (n / f.group) * (f.kind == "affine" ? 2 : 1);
+      if (f.kind == "fp8_block")  // one bf16 (or fp32) scale per block
+        scale_bytes = f.group > 0 ? (L.rows / f.group) * (L.cols / f.group) * (f.scale_dtype == "float32" ? 4 : 2) : 0;
       if (L.codes < 0 || L.codes + code_bytes > f.record_bytes_used) problems.push_back(f.id + "." + L.name + ": codes outside the record");
       if (L.scales < 0 || L.scales + scale_bytes > f.record_bytes_used) problems.push_back(f.id + "." + L.name + ": scales outside the record");
       if (L.biases >= 0 && L.biases + scale_bytes > f.record_bytes_used) problems.push_back(f.id + "." + L.name + ": biases outside the record");
@@ -659,6 +827,67 @@ bool manifest_validate(const Manifest& m, std::vector<std::string>& problems) {
     if (!p) problems.push_back(std::string(b) + " is not a part");
     else if (f && p->bytes >= 0 && p->bytes != f->record_bytes * m.experts) problems.push_back(std::string(b) + ": bytes != experts x record_bytes");
   }
+  // declared alternatives: experts.variants (layer folders of a known format, every layer file a part of the right size),
+  // extras.ngram.variants (every part file a part of rows x bytes_per_row), and the profiles' selections name them
+  for (auto& kv : m.raw["experts"]["variants"].obj) {
+    const Json& v = kv.second;
+    const std::string fid = v["format"].str_or(m.layer_format.empty() ? "" : m.layer_format[0]);
+    const RecordFormat* f = m.format(fid);
+    if (!f) problems.push_back("experts.variants." + kv.first + ": unknown format " + fid);
+    if (v["layer_file"].kind != Json::STR) {
+      problems.push_back("experts.variants." + kv.first + ": no layer_file");
+      continue;
+    }
+    const std::string lp = printf_pattern(v["layer_file"].s(), "{L:02d}");
+    for (int L = 0; L < m.physical_layers; L++) {
+      char b[512];
+      snprintf(b, sizeof b, lp.c_str(), L);
+      const Part* p = m.part(b);
+      if (!p) problems.push_back(std::string(b) + " (experts.variants." + kv.first + ") is not a part");
+      else if (f && p->bytes >= 0 && p->bytes != f->record_bytes * m.experts) problems.push_back(std::string(b) + ": bytes != experts x record_bytes");
+    }
+  }
+  const Json& ng = m.raw["extras"]["ngram"];
+  for (auto& kv : ng["variants"].obj) {
+    const Json& v = kv.second;
+    auto key = [&](const char* k) -> const Json& { return v[k].is_null() ? ng[k] : v[k]; };
+    const std::string prec = key("precision").str_or("");
+    if (prec != "int8_row_ngram" && prec != "fp8_e4m3_rows" && prec != "aff4_row_ngram")
+      problems.push_back("extras.ngram.variants." + kv.first + ": precision " + prec);
+    if (v["files"].kind != Json::STR) {
+      problems.push_back("extras.ngram.variants." + kv.first + ": no files");
+      continue;
+    }
+    const std::string fp = printf_pattern(v["files"].s(), "{P:02d}");
+    const int64_t np = key("parts").i(), rpp = key("rows_per_part").i(), rows = key("rows").i(), bpr = key("bytes_per_row").i();
+    for (int64_t P = 0; P < np; P++) {
+      char b[512];
+      snprintf(b, sizeof b, fp.c_str(), (int)P);
+      const Part* p = m.part(b);
+      const int64_t nr = P + 1 < np ? rpp : rows - (np - 1) * rpp;
+      if (!p) problems.push_back(std::string(b) + " (extras.ngram.variants." + kv.first + ") is not a part");
+      else if (p->bytes >= 0 && p->bytes != nr * bpr) problems.push_back(std::string(b) + ": bytes != rows x bytes_per_row");
+    }
+  }
+  for (auto& kv : m.raw["profiles"].obj) {
+    const std::string ev = kv.second["experts"]["variant"].str_or(""), nv = kv.second["ngram"].str_or("");
+    if (!ev.empty() && !m.raw["experts"]["variants"].get(ev)) problems.push_back("profiles." + kv.first + ".experts.variant names no experts.variants entry " + ev);
+    if (!nv.empty() && !ng["variants"].get(nv)) problems.push_back("profiles." + kv.first + ".ngram names no extras.ngram.variants entry " + nv);
+  }
+  if (!m.lite_format.empty()) {  // the light copies' files (experts.lite)
+    const RecordFormat* f = m.format(m.lite_format);
+    if (!f) problems.push_back("experts.lite names unknown format " + m.lite_format);
+    std::string lp = m.lite_layer_file;
+    const size_t q = lp.find("{L:02d}");
+    if (q != std::string::npos) lp.replace(q, 7, "%02d");
+    for (int L = 0; L < m.physical_layers && f; L++) {
+      char b[512];
+      snprintf(b, sizeof b, lp.c_str(), L);
+      const Part* p = m.part(b);
+      if (!p) problems.push_back(std::string(b) + " (experts.lite) is not a part");
+      else if (p->bytes >= 0 && p->bytes != f->record_bytes * m.experts) problems.push_back(std::string(b) + ": bytes != experts x record_bytes");
+    }
+  }
   return problems.empty();
 }
 
@@ -673,7 +902,11 @@ bool Manifest::check_derived(const Derived& d, const std::string& path, std::str
     return false;
   }
   if (d.sha256.empty()) return true;
+#ifdef __APPLE__
   const long long mt = (long long)st.st_mtimespec.tv_sec * 1000000000LL + st.st_mtimespec.tv_nsec;
+#else  // (Linux and the other POSIX systems: the format-only build)
+  const long long mt = (long long)st.st_mtim.tv_sec * 1000000000LL + st.st_mtim.tv_nsec;
+#endif
   const std::string base = path.substr(path.rfind('/') + 1);
   // where the record of a check is kept: the cache folder's checked/, else (a folder the process may not write into,
   // e.g. one copied onto a phone by cable) $HOME/Library/Caches/dmeng/checked/

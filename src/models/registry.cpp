@@ -19,8 +19,9 @@ std::unique_ptr<Model> make_qwen4_exp();
 std::unique_ptr<Model> make_model(const std::string& family, std::string& err) {
   if (family == "qwen3_5_moe") return make_qwen3_5_moe();
   if (family == "inkling2_loop") return make_inkling2_loop();
-  if (family == "qwen4_exp") return make_qwen4_exp();
-  err = "unknown model family '" + family + "' (this build: qwen3_5_moe, inkling2_loop, qwen4_exp)";
+  // qwen4_moe (Qwen4-35B-A3B): transformers' Qwen4Moe classes are its Qwen4Exp classes unchanged, so the same code runs it
+  if (family == "qwen4_exp" || family == "qwen4_moe") return make_qwen4_exp();
+  err = "unknown model family '" + family + "' (this build: qwen3_5_moe, inkling2_loop, qwen4_exp, qwen4_moe)";
   return nullptr;
 }
 
@@ -45,7 +46,7 @@ bool resolve_model(const std::string& dir, const std::string& resident, Mem res_
   lo.res_mem = res_mem;
   lo.cfg.clear();
   lo.resident_id = resident.empty() ? "resident_q8" : "";  // a given file: its id by the derived naming, else ""
-  for (const char* id : {"resident_q8", "resident_q4"})
+  for (const char* id : {"resident_q8", "resident_q4", "resident_q4m"})
     if (!resident.empty() && resident.substr(resident.rfind('/') + 1).rfind(std::string(id) + ".", 0) == 0) lo.resident_id = id;
   if (!exists(dir + "/moved-store.json")) {  // no manifest: the resident file says everything (the 8-bit one by default)
     lo.resident = resident.empty() ? dir + "/dmeng_resident.bin" : resident;
@@ -56,7 +57,11 @@ bool resolve_model(const std::string& dir, const std::string& resident, Mem res_
   ms::Manifest m;
   if (!m.load(dir, err)) return false;
   m.cache_override = derived_dir;
+  // the derived resident file is the folder's, whatever a profile selects (its cfg lines are the manifest's without the
+  // profile's files; the engine reads those from lo.cfg below)
+  const ms::Manifest base = m;
   if (!m.apply_profile_experts(profile, err)) return false;  // a profile's own record formats / files (phone-small)
+  if (!m.apply_profile_ngram(profile, err)) return false;    // a profile's own n-gram rows (phone-small: 4-bit rows)
   if (!emb_file.empty()) {
     m.emb_file = emb_file;
   } else if (!exists(dir + "/" + m.emb_file) && exists(dir + "/embeddings.safetensors")) {
@@ -73,7 +78,7 @@ bool resolve_model(const std::string& dir, const std::string& resident, Mem res_
   lo.prefill = declared_prefill(dir, family, profile);  // the manifest's "prefill" (else the published), the profile's over it
   if (!resident.empty()) {
     lo.resident = resident;
-    for (const char* id : {"resident_q8", "resident_q4"}) {  // the given file is the manifest's derived file of that id
+    for (const char* id : {"resident_q8", "resident_q4", "resident_q4m"}) {  // the given file is the manifest's derived file of that id
       const ms::Derived* di = m.derived_of(id);
       const ms::Derived* d8 = m.derived_of("resident_q8");
       const ms::Derived dd = di ? *di : ms::Derived{id, "dmres1", "", d8 ? d8->from : std::vector<std::string>{"resident.safetensors"}, ""};
@@ -109,7 +114,9 @@ bool resolve_model(const std::string& dir, const std::string& resident, Mem res_
   fprintf(stderr, "deriving the 8-bit resident file into %s (first run)\n", lo.resident.c_str());
   ms::DeriveStats st;
   const std::string tmp = lo.resident + ".part";
-  if (!ms::derive_resident(m, tmp, st, err)) return false;
+  ms::Manifest bm = base;
+  bm.emb_file = m.emb_file;
+  if (!ms::derive_resident(bm, tmp, st, err)) return false;
   if (!d->sha256.empty()) {
     std::string e2;
     if (ms::sha256_file(tmp, e2, false) != d->sha256) {

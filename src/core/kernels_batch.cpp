@@ -567,4 +567,33 @@ void mv_mxfp8_multi(const uint8_t* codes, const uint8_t* sc, int K, int r0, int 
   }
 }
 
+// ------------------------------------------------------------------------------------------------ FP8B (fp16 plane)
+// mv_fp8b's operations per input: each block's four group dots summed (g0 + g1) + (g2 + g3), fused with the block's scale
+void mv_fp8b_multi(const uint8_t* codes, const void* sc, bool f32, int K, int r0, int r1, const XQ* const* xs, int n, float* const* ys) {
+  const int NB = K / 128;
+  for (int r = r0; r < r1; r++) {
+    const int8_t* c = (const int8_t*)codes + (size_t)r * K;
+    const size_t s0 = (size_t)(r >> 7) * NB;
+    float32x4_t acc[8];
+    for (int i = 0; i < n; i++) acc[i] = vdupq_n_f32(0);
+    for (int b = 0; b < NB; b++) {
+      const int8_t* cb = c + 128 * b;
+      const MvmFp8Grp q0 = mvm_fp8_decode(cb), q1 = mvm_fp8_decode(cb + 32), q2 = mvm_fp8_decode(cb + 64), q3 = mvm_fp8_decode(cb + 96);
+      float scale;
+      if (f32) {
+        scale = ((const float*)sc)[s0 + b];
+      } else {
+        const uint32_t u = (uint32_t)((const uint16_t*)sc)[s0 + b] << 16;
+        std::memcpy(&scale, &u, 4);
+      }
+      for (int i = 0; i < n; i++) {
+        const _Float16* x = xs[i]->fn + 128 * b;
+        const float32x4_t d = vaddq_f32(vaddq_f32(mvm_fp8_dot(q0, x), mvm_fp8_dot(q1, x + 32)), vaddq_f32(mvm_fp8_dot(q2, x + 64), mvm_fp8_dot(q3, x + 96)));
+        acc[i] = vfmaq_n_f32(acc[i], d, scale);
+      }
+    }
+    for (int i = 0; i < n; i++) ys[i][r - r0] = vaddvq_f32(acc[i]) * 256.f;
+  }
+}
+
 }  // namespace dm

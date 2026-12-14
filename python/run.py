@@ -21,7 +21,7 @@ import argparse, json, os, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
-FAMILIES = ("qwen3_5_moe", "inkling2_loop", "qwen4_exp")
+FAMILIES = ("qwen3_5_moe", "inkling2_loop", "qwen4_exp", "qwen4_moe")
 
 ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], formatter_class=argparse.RawDescriptionHelpFormatter, allow_abbrev=False)
 ap.add_argument("--model", default=os.environ.get("DM_MODEL"), help="the model folder (default: $DM_MODEL)")

@@ -1,8 +1,10 @@
 #include "derive.h"
 
+#include <fcntl.h>
 #include <unistd.h>
 
 #include <chrono>
+#include <algorithm>
 #include <cstring>
 #include <set>
 #include <vector>
@@ -18,6 +20,11 @@ struct Ctx {
   DmWriter& w;
   DeriveStats& s;
   std::string& err;
+  // a mixed file (resident_q4m): the matrix-name suffixes kept at 8 bits, how many matrices each entry matched, and the
+  // release keys of the kept matrices (their entries in a calibrated export are left unused)
+  const std::vector<std::string>* keep = nullptr;
+  std::vector<int> keep_hits = {};
+  std::set<std::string> kept_bases = {};
 };
 
 bool fail(Ctx& c, const std::string& m) {
@@ -154,15 +161,32 @@ bool put_q4_cal(Ctx& c, const SafeTensors& cal, std::set<std::string>& used, con
   return true;
 }
 
+// one affine matrix of an in-memory file: at 8 bits (NAME.q) where a mixed file's rule keeps it, else at `bits` (NAME.q4
+// at 4), from a calibrated export's codes when one is given (4 bits only)
+bool put_mat(Ctx& c, const std::string& name, const std::string& key, Rule rule, int bits, const SafeTensors* cal, std::set<std::string>* used) {
+  if (c.keep) {
+    bool kept = false;
+    for (size_t i = 0; i < c.keep->size(); i++) {
+      const std::string& e = (*c.keep)[i];
+      if (name == e || (name.size() > e.size() && name.compare(name.size() - e.size() - 1, std::string::npos, "." + e) == 0)) {
+        c.keep_hits[i]++;
+        kept = true;
+      }
+    }
+    if (kept) {
+      if (key.size() > 7 && key.compare(key.size() - 7, 7, ".weight") == 0) c.kept_bases.insert(key.substr(0, key.size() - 7));
+      return put_q(c, name, key, rule, 8, ".q");
+    }
+  }
+  return cal ? put_q4_cal(c, *cal, *used, name, key) : put_q(c, name, key, rule, bits, bits == 4 ? ".q4" : ".q");
+}
+
 bool resident_qwen3_5_moe(Ctx& c, const Manifest& m, Rule F, int bits, const SafeTensors* cal = nullptr,
                           std::set<std::string>* used = nullptr) {
   const std::string P = "model.language_model.";
-  const char* qs = bits == 4 ? ".q4" : ".q";
   // every affine matrix of the 8-bit recipe at `bits` (the call sites below pass bits and the suffix through this);
-  // with a calibrated export, its codes / scales / biases instead of today's quantiser
-  auto put_q = [&](Ctx& cc, const std::string& name, const std::string& key, Rule rule) {
-    return cal ? put_q4_cal(cc, *cal, *used, name, key) : ::ms::put_q(cc, name, key, rule, bits, qs);
-  };
+  // with a calibrated export, its codes / scales / biases instead of today's quantiser; a mixed file's kept ones at 8
+  auto put_q = [&](Ctx& cc, const std::string& name, const std::string& key, Rule rule) { return put_mat(cc, name, key, rule, bits, cal, used); };
   for (int L = 0; L < m.physical_layers; L++) {
     std::string p = P + "layers." + std::to_string(L) + ".", s = std::to_string(L) + ".";
     if (!put_f32(c, s + "ln_in", p + "input_layernorm.weight", true) || !put_f32(c, s + "ln_post", p + "post_attention_layernorm.weight", true))
@@ -198,11 +222,9 @@ bool resident_inkling2_loop(Ctx& c, const Manifest& m, Rule B, int bits = 8, con
   const std::string P = "model.llm.";
   // bits 4 (memory-limited phones, profile phone-small): the same matrices (head and the six attention projections) as
   // plain affine 4-bit g64 (NAME.q4 / .s / .b); everything the 8-bit file keeps exact stays as it is; with a calibrated
-  // export (the trainer's ink_q4c_export.py), its codes / scales / biases instead of today's quantiser
-  const char* qs = bits == 4 ? ".q4" : ".q";
-  auto put_q = [&](Ctx& cc, const std::string& name, const std::string& key, Rule rule) {
-    return cal ? put_q4_cal(cc, *cal, *used, name, key) : ::ms::put_q(cc, name, key, rule, bits, qs);
-  };
+  // export (the trainer's ink_q4c_export.py), its codes / scales / biases instead of today's quantiser; a mixed file's
+  // kept ones at 8 bits
+  auto put_q = [&](Ctx& cc, const std::string& name, const std::string& key, Rule rule) { return put_mat(cc, name, key, rule, bits, cal, used); };
   const Json& tc = m.config["text_config"];
   const int CS = (int)tc["loop_config"]["core_start"].i(), CE = (int)tc["loop_config"]["core_end"].i();
   const int H = (int)m.hidden, SC = (int)tc["sconv_kernel_size"].i();
@@ -279,7 +301,11 @@ bool resident_inkling2_loop(Ctx& c, const Manifest& m, Rule B, int bits = 8, con
 // f32; the Gated DeltaNet's norm, conv weights, A_log, dt_bias widened to f32 as released. The embedding is not copied
 // (one bf16 row per token is read from resident.safetensors); the n-gram table is the store's ngram/ parts. The release's
 // three hashing-constant tensors are copied (int64) so the engine can check its own construction against them.
-bool resident_qwen4_exp(Ctx& c, const Manifest& m, Rule F) {
+// Qwen4-35B-A3B (qwen4_moe) is the same architecture: the same recipe. bits 4 (memory-limited phones, profile
+// phone-small): the same matrices as plain affine 4-bit g64 (NAME.q4 / .s / .b), everything the 8-bit file keeps as
+// released kept the same; with a calibrated export, its codes / scales / biases instead of today's quantiser.
+bool resident_qwen4_exp(Ctx& c, const Manifest& m, Rule F, int bits = 8, const SafeTensors* cal = nullptr,
+                        std::set<std::string>* used = nullptr) {
   const std::string P = "model.language_model.";
   const Json& tc = m.config.get("text_config") ? m.config["text_config"] : m.config;
   auto lin = [&](const std::string& name, const std::string& key) {  // the 8-bit rule, from the tensor's shape
@@ -287,7 +313,8 @@ bool resident_qwen4_exp(Ctx& c, const Manifest& m, Rule F) {
     if (!t) return false;
     if (t->shape.size() != 2) return fail(c, key + ": not a matrix");
     const bool q8 = t->shape[0] >= 64 && t->shape[1] % 64 == 0;
-    return q8 ? put_q(c, name, key, F) : put_bf16(c, name, key);
+    if (!q8) return put_bf16(c, name, key);
+    return put_mat(c, name, key, F, bits, cal, used);
   };
   auto hc = [&](const std::string& name, const std::string& pre, bool combine) {
     return put_f32(c, name + "_n", pre + ".hc_norm.weight", true) && lin(name + "_d", pre + ".input_mix_weight_down.weight") &&
@@ -344,18 +371,128 @@ bool resident_qwen4_exp(Ctx& c, const Manifest& m, Rule F) {
   return hc("fhc", P + "hyper_connection_mixer", false) && lin("head", "lm_head.weight");
 }
 
+// rows [r0, r0 + R) of a tensor viewed as [rows, C] (a fused 3-D expert tensor: one expert's matrix), as NAME.q4 / .q
+bool put_q_rows(Ctx& c, const std::string& name, const StTensor& t, int64_t r0, int64_t R, int64_t C, Rule rule, int bits) {
+  const int64_t es = t.dtype == "F32" ? 4 : 2, NG = C / 64, cb = bits == 8 ? C : C / 2;
+  std::vector<uint8_t> src(R * C * es), codes(R * cb);
+  std::vector<uint16_t> S(R * NG), B(R * NG);
+  const uint64_t off = c.st.data_offset(t) + (uint64_t)(r0 * C * es);
+  for (uint64_t got = 0, want = R * C * es; got < want;) {
+    const ssize_t k = pread(c.st.fd, src.data() + got, want - got, off + got);
+    if (k <= 0) return fail(c, "short read of " + t.name);
+    got += k;
+  }
+  quantize_rows(src.data(), src_of(t), (int)R, (int)C, bits, rule, codes.data(), S.data(), B.data(), 0, (int)R, &c.s.q);
+  if (!c.w.add(name + (bits == 8 ? ".q" : ".q4"), "u8", codes.data(), codes.size(), {R, cb}) || !c.w.add(name + ".s", "f16", S.data(), S.size() * 2, {R, NG}) ||
+      !c.w.add(name + ".b", "f16", B.data(), B.size() * 2, {R, NG}))
+    return fail(c, "write failed: " + name);
+  c.s.matrices++;
+  c.s.tensors += 3;
+  return true;
+}
+
 }  // namespace
 
-bool derive_resident(const Manifest& m, const std::string& out_path, DeriveStats& st, std::string& err, int bits,
-                     const std::string& calibrated) {
+// Qwen4's MTP layer (mtp.safetensors, the converter's copy of the release's mtp.* tensors) as the engine's draft head file
+// (DMENGRES1, cfg kind qwen4_mtp): the dense matrices by the resident's 8-bit rule (q8_rule; >= 64 outputs and inputs a
+// multiple of 64, the router and the narrow ones kept as released, bf16), the zero-centred norms + 1 in f32, and the
+// layer's routed experts held in memory as 4-bit affine g64 (the store's rule: MLX affine from the bf16 values, scale
+// (max - min) / 15, bias min, both f16), per expert E: e.E.g, e.E.u [I, H], e.E.d [H, I]. Names as the main layers' with
+// the prefix "m." (m.ahc_*, m.mhc_*, m.q, m.k, m.v, m.o, m.qn, m.kn, m.ix, m.ixqn, m.ixkn, m.router, m.sg, m.su, m.sd,
+// m.shgate), the input fusion m.fce, m.fch [H, H], m.nemb [H], m.nhid [HC H], the final mixer m.fhc_*.
+bool derive_mtp(const Manifest& m, const std::string& out_path, DeriveStats& st, std::string& err) {
   auto t0 = std::chrono::steady_clock::now();
+  SafeTensors src;
+  if (!src.open(m.dir + "/mtp.safetensors", err)) return false;
+  const Json& qr = m.raw["resident"]["q8_rule"];
+  const Rule F = qr["input_cast"].str_or("f16") == "bf16" ? Rule::BF16 : Rule::F16;
+  const Json& tc = m.config.get("text_config") ? m.config["text_config"] : m.config;
+  DmWriter w;
+  if (!w.open(out_path, err)) return false;
+  w.cfg("kind", "qwen4_mtp");
+  w.cfg("layers", std::to_string(tc["mtp_num_hidden_layers"].i(1)));
+  Ctx c{src, w, st, err};
+  auto lin = [&](const std::string& name, const std::string& key) {
+    const StTensor* t = need(c, key);
+    if (!t) return false;
+    if (t->shape.size() != 2) return fail(c, key + ": not a matrix");
+    return t->shape[0] >= 64 && t->shape[1] % 64 == 0 ? put_q(c, name, key, F) : put_bf16(c, name, key);
+  };
+  auto hc = [&](const std::string& name, const std::string& pre, bool combine) {
+    return put_f32(c, name + "_n", pre + ".hc_norm.weight", true) && lin(name + "_d", pre + ".input_mix_weight_down.weight") &&
+           lin(name + "_u", pre + ".input_mix_weight_up.weight") && (!combine || lin(name + "_i", pre + ".block_inject_weight.weight"));
+  };
+  const std::string p = "mtp.layers.0.", a = p + "self_attn.", mm = p + "mlp.";
+  bool ok = lin("m.fce", "mtp.fc_embedding.weight") && lin("m.fch", "mtp.fc_hidden.weight") &&
+            put_f32(c, "m.nemb", "mtp.pre_fc_norm_embedding.weight", true) && put_f32(c, "m.nhid", "mtp.pre_fc_norm_hidden.weight", true) &&
+            hc("m.ahc", p + "attn_hyper_connection", true) && hc("m.mhc", p + "mlp_hyper_connection", true) &&
+            hc("m.fhc", "mtp.hyper_connection_mixer", false) && lin("m.q", a + "q_proj.weight") && lin("m.k", a + "k_proj.weight") &&
+            lin("m.v", a + "v_proj.weight") && lin("m.o", a + "o_proj.weight") && put_f32(c, "m.qn", a + "q_norm.weight", true) &&
+            put_f32(c, "m.kn", a + "k_norm.weight", true) && lin("m.ix", a + "indexer.index_qk_proj.weight") &&
+            put_f32(c, "m.ixqn", a + "indexer.q_layernorm.weight", true) && put_f32(c, "m.ixkn", a + "indexer.k_layernorm.weight", true) &&
+            put_bf16(c, "m.router", mm + "gate.weight") && lin("m.sg", mm + "shared_expert.gate_proj.weight") &&
+            lin("m.su", mm + "shared_expert.up_proj.weight") && lin("m.sd", mm + "shared_expert.down_proj.weight") &&
+            lin("m.shgate", mm + "shared_expert_gate.weight");
+  if (ok) {
+    const StTensor *gu = need(c, mm + "experts.gate_up_proj"), *dn = need(c, mm + "experts.down_proj");
+    if (!gu || !dn) return false;
+    if (gu->shape.size() != 3 || dn->shape.size() != 3 || gu->shape[0] != dn->shape[0] || gu->shape[1] != 2 * dn->shape[2] ||
+        gu->shape[2] != dn->shape[1] || gu->shape[2] % 64 || dn->shape[2] % 64)
+      return fail(c, "mtp experts: unexpected shapes");
+    const int64_t NE = gu->shape[0], I = dn->shape[2], H = dn->shape[1];
+    w.cfg("experts", std::to_string(NE));
+    w.cfg("inter", std::to_string(I));
+    for (int64_t e = 0; ok && e < NE; e++) {
+      const std::string n = "m.e." + std::to_string(e) + ".";
+      ok = put_q_rows(c, n + "g", *gu, e * 2 * I, I, H, Rule::BF16, 4) && put_q_rows(c, n + "u", *gu, e * 2 * I + I, I, H, Rule::BF16, 4) &&
+           put_q_rows(c, n + "d", *dn, e * H, H, I, Rule::BF16, 4);
+    }
+  }
+  if (!ok || !w.close(err)) return false;
+  st.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+  return true;
+}
+
+bool mixed_rule(const Manifest& m, std::vector<std::string>& keep, std::string& err) {
+  keep.clear();
+  const Json& k = m.raw["resident"]["mixed_rule"]["keep_8bit"];
+  if (k.kind == Json::ARR)
+    for (auto& x : k.arr)
+      if (x.kind == Json::STR && !x.s().empty()) keep.push_back(x.s());
+  if (keep.empty() || (k.kind == Json::ARR && keep.size() != k.arr.size())) {
+    err = "moved-store.json: no resident.mixed_rule.keep_8bit (a list of matrix-name suffixes kept at 8 bits) for the mixed in-memory file";
+    return false;
+  }
+  return true;
+}
+
+bool keep_8bit(const std::vector<std::string>& keep, const std::string& name) {
+  for (auto& e : keep)
+    if (name == e || (name.size() > e.size() && name.compare(name.size() - e.size() - 1, std::string::npos, "." + e) == 0)) return true;
+  return false;
+}
+
+static std::string joined(const std::vector<std::string>& v) {
+  std::string o;
+  for (auto& x : v) o += (o.empty() ? "" : ",") + x;
+  return o;
+}
+
+bool derive_resident(const Manifest& m, const std::string& out_path, DeriveStats& st, std::string& err, int bits,
+                     const std::string& calibrated, bool mixed) {
+  auto t0 = std::chrono::steady_clock::now();
+  std::vector<std::string> keep;
+  if (mixed && (bits != 4 || !mixed_rule(m, keep, err))) {
+    if (bits != 4) err = "a mixed in-memory file is a 4-bit file with some matrices kept at 8 bits (bits 4)";
+    return false;
+  }
   SafeTensors src;
   if (!src.open(m.dir + "/" + m.raw["resident"]["file"].str_or("resident.safetensors"), err)) return false;
   SafeTensors cal;
   std::set<std::string> used;
   if (!calibrated.empty()) {
-    if (bits != 4 || (m.family != "qwen3_5_moe" && m.family != "inkling2_loop")) {
-      err = "a calibrated resident is defined for qwen3_5_moe and inkling2_loop at 4 bits only";
+    if (bits != 4 || (m.family != "qwen3_5_moe" && m.family != "inkling2_loop" && m.family != "qwen4_exp" && m.family != "qwen4_moe")) {
+      err = "a calibrated resident is defined for qwen3_5_moe, inkling2_loop, qwen4_exp and qwen4_moe at 4 bits only";
       return false;
     }
     if (!cal.open(calibrated, err)) return false;
@@ -376,34 +513,43 @@ bool derive_resident(const Manifest& m, const std::string& out_path, DeriveStats
   if (!w.open(out_path, err)) return false;
   for (auto& kv : cfg) w.cfg(kv.first, kv.second);
   Ctx c{src, w, st, err};
+  if (mixed) {
+    c.keep = &keep;
+    c.keep_hits.assign(keep.size(), 0);
+  }
   bool ok;
-  if (m.family == "qwen3_5_moe" || m.family == "inkling2_loop") {
+  if (m.family == "qwen3_5_moe" || m.family == "inkling2_loop" || m.family == "qwen4_exp" || m.family == "qwen4_moe") {
     if (bits == 4) w.cfg("resident_bits", "4");
+    if (mixed) w.cfg("resident_keep_8bit", joined(keep));
     if (m.family == "qwen3_5_moe") {
       ok = resident_qwen3_5_moe(c, m, rule, bits, calibrated.empty() ? nullptr : &cal, &used);
+    } else if (m.family == "qwen4_exp" || m.family == "qwen4_moe") {
+      ok = resident_qwen4_exp(c, m, rule, bits, calibrated.empty() ? nullptr : &cal, &used);
     } else {
       ok = resident_inkling2_loop(c, m, rule, bits, calibrated.empty() ? nullptr : &cal, &used);
       w.cfg("fp16_inexact", std::to_string(st.q.f16_inexact));
     }
-    if (ok && !calibrated.empty()) {  // every matrix of the export used, nothing else in it
+    for (size_t i = 0; ok && i < keep.size(); i++)
+      if (!c.keep_hits[i]) {
+        err = "resident.mixed_rule.keep_8bit: '" + keep[i] + "' names no matrix of the in-memory file";
+        ok = false;
+      }
+    if (ok && !calibrated.empty()) {  // every matrix of the export used (a mixed file's kept ones aside), nothing else in it
       int extra = 0;
+      size_t n_used = 0;
       for (auto& t : cal.tensors) {
         size_t dot = t.name.rfind('.');
         std::string base = t.name.substr(0, dot), sfx = dot == std::string::npos ? "" : t.name.substr(dot);
-        if (!used.count(base) || (sfx != ".codes" && sfx != ".scales" && sfx != ".biases" && sfx != ".shape")) extra++;
+        const bool part = sfx == ".codes" || sfx == ".scales" || sfx == ".biases" || sfx == ".shape";
+        if (part && used.count(base)) n_used++;
+        else if (!part || !c.kept_bases.count(base)) extra++;
       }
-      if (extra || cal.tensors.size() != used.size() * 4) {
+      if (extra || n_used != used.size() * 4) {
         err = calibrated + ": " + std::to_string(extra) + " tensors not used (" + std::to_string(used.size()) + " matrices used of " +
               std::to_string(cal.tensors.size()) + " tensors)";
         ok = false;
       }
     }
-  } else if (m.family == "qwen4_exp") {
-    if (bits != 8) {
-      err = "qwen4_exp: an 8-bit resident only";
-      return false;
-    }
-    ok = resident_qwen4_exp(c, m, rule);
   } else {
     err = "no resident recipe for family " + m.family;
     return false;
@@ -414,6 +560,107 @@ bool derive_resident(const Manifest& m, const std::string& out_path, DeriveStats
     return false;
   }
   if (!w.close(err)) return false;
+  st.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+  return true;
+}
+
+bool derive_resident_mixed(const Manifest& m, const std::string& q8_path, const std::string& q4_path, const std::string& out_path,
+                           DeriveStats& st, std::string& err) {
+  auto t0 = std::chrono::steady_clock::now();
+  std::vector<std::string> keep;
+  if (!mixed_rule(m, keep, err)) return false;
+  DmFile A, B;  // A: the 8-bit file, B: the 4-bit one
+  if (!A.open(q8_path, err) || !B.open(q4_path, err)) return false;
+  auto cfg_of = [](const DmFile& f, const char* k) { const std::string* v = f.get(k); return v ? *v : std::string(); };
+  if (cfg_of(B, "resident_bits") != "4" || !cfg_of(A, "resident_bits").empty() || A.get("resident_keep_8bit") || B.get("resident_keep_8bit")) {
+    err = "expected an 8-bit in-memory file (" + q8_path + ") and a 4-bit one with cfg resident_bits 4 (" + q4_path + "), neither mixed";
+    return false;
+  }
+  // the same model: the cfg lines equal but for resident_bits, in the same order
+  std::vector<std::pair<std::string, std::string>> cb;
+  for (auto& kv : B.cfg)
+    if (kv.first != "resident_bits") cb.push_back(kv);
+  if (cb != A.cfg) {
+    err = q8_path + " and " + q4_path + ": their cfg lines differ (not the same model, or not made by the same engine)";
+    return false;
+  }
+  DmWriter w;
+  if (!w.open(out_path, err)) return false;
+  for (auto& kv : B.cfg) {  // as derive_resident writes them: the 4-bit file's, the rule after resident_bits
+    w.cfg(kv.first, kv.second);
+    if (kv.first == "resident_bits") w.cfg("resident_keep_8bit", joined(keep));
+  }
+  const int fa = ::open(q8_path.c_str(), O_RDONLY), fb = ::open(q4_path.c_str(), O_RDONLY);
+  std::vector<uint8_t> buf(64 << 20), cmp;
+  auto copy = [&](int fd, const DmFile& f, const DmTensor& t) {  // one tensor, streamed
+    if (!w.begin(t.name, t.dtype.c_str(), t.nbytes, t.shape)) return false;
+    for (uint64_t o = 0; o < t.nbytes;) {
+      const uint64_t n = std::min<uint64_t>(buf.size(), t.nbytes - o);
+      for (uint64_t got = 0; got < n;) {
+        const ssize_t k = pread(fd, buf.data() + got, n - got, (off_t)(f.hdr + t.off + o + got));
+        if (k <= 0) return false;
+        got += (uint64_t)k;
+      }
+      if (!w.append(buf.data(), n)) return false;
+      o += n;
+    }
+    return w.finish();
+  };
+  bool ok = fa >= 0 && fb >= 0;
+  if (!ok) err = "cannot open the source files";
+  std::vector<int> hits(keep.size(), 0);
+  size_t n_a = 0;  // tensors of A accounted for
+  for (size_t i = 0; ok && i < B.tensors.size(); i++) {
+    const DmTensor& t = B.tensors[i];
+    const size_t dot = t.name.rfind('.');
+    const std::string base = dot == std::string::npos ? t.name : t.name.substr(0, dot), sfx = dot == std::string::npos ? "" : t.name.substr(dot);
+    const bool mat = B.find(base + ".q4") && (sfx == ".q4" || sfx == ".s" || sfx == ".b");
+    const DmTensor* a = A.find(mat && sfx == ".q4" ? base + ".q" : t.name);
+    if (!a) {
+      err = q8_path + ": no tensor " + (mat && sfx == ".q4" ? base + ".q" : t.name) + " (the 4-bit file's " + t.name + ")";
+      ok = false;
+      break;
+    }
+    n_a++;
+    if (mat && sfx == ".q4" && (a->shape.size() != 2 || t.shape.size() != 2 || a->shape[0] != t.shape[0] || a->shape[1] != 2 * t.shape[1])) {
+      err = base + ": the 8-bit and 4-bit matrices' shapes differ";
+      ok = false;
+      break;
+    }
+    bool kept = false;
+    if (mat)
+      for (size_t k = 0; k < keep.size(); k++)
+        if (keep_8bit({keep[k]}, base)) hits[k] += sfx == ".q4", kept = true;
+    if (kept) {  // the 8-bit matrix's codes, scales and biases
+      ok = copy(fa, A, *a);
+      if (sfx == ".q4") st.matrices++;
+    } else {
+      if (!mat) {  // every other tensor: the same bytes in both files
+        std::vector<uint8_t> x;
+        if (a->dtype != t.dtype || a->shape != t.shape || !A.read(*a, x, err) || !B.read(t, cmp, err) || x != cmp) {
+          if (err.empty()) err = t.name + ": differs between " + q8_path + " and " + q4_path + " (not the same model)";
+          ok = false;
+          break;
+        }
+      }
+      ok = copy(fb, B, t);
+      if (mat && sfx == ".q4") st.matrices++;
+    }
+    st.tensors++;
+    if (!ok && err.empty()) err = "write failed: " + t.name;
+  }
+  if (fa >= 0) ::close(fa);
+  if (fb >= 0) ::close(fb);
+  if (ok && n_a != A.tensors.size()) {
+    err = q8_path + ": " + std::to_string(A.tensors.size() - n_a) + " tensors the 4-bit file does not have (not the same model)";
+    ok = false;
+  }
+  for (size_t k = 0; ok && k < keep.size(); k++)
+    if (!hits[k]) {
+      err = "resident.mixed_rule.keep_8bit: '" + keep[k] + "' names no matrix of the in-memory file";
+      ok = false;
+    }
+  if (!ok || !w.close(err)) return false;
   st.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
   return true;
 }

@@ -193,6 +193,33 @@ std::string Preset::spare_rule_json() const {
   return o + ",\"device\":" + (spare_device ? "true" : "false") + ",\"mode\":" + (spare_mode ? "true" : "false") + "}";
 }
 
+int resident_bits_of(const std::string& id) { return id == "resident_q4" || id == "resident_q4m" ? 4 : id == "resident_q8" ? 8 : 0; }
+
+std::vector<std::string> resident_keep_8bit(const std::string& path) {
+  std::vector<std::string> out;
+  ms::DmFile f;
+  std::string e;
+  if (path.empty() || !f.open(path, e)) return out;
+  const std::string* v = f.get("resident_keep_8bit");
+  if (!v) return out;
+  std::stringstream ss(*v);
+  for (std::string x; std::getline(ss, x, ',');)
+    if (!x.empty()) out.push_back(x);
+  return out;
+}
+
+void Resolved::set_resident(const std::string& id, const std::string& path) {
+  resident = id;
+  resident_bits = resident_bits_of(id);
+  resident_keep = resident_keep_8bit(path);
+}
+
+static std::string json_strings(const std::vector<std::string>& v) {
+  std::string o = "[";
+  for (size_t i = 0; i < v.size(); i++) o += (i ? ",\"" : "\"") + v[i] + "\"";
+  return o + "]";
+}
+
 bool resolve_preset(const std::string& dir, const std::string& profile_req, const std::string& mode_req, const std::string& derived_dir,
                     int64_t avail, Preset& p, std::string& err) {
   p = Preset();
@@ -279,26 +306,48 @@ bool resolve_preset(const std::string& dir, const std::string& profile_req, cons
     p.engine_mode = pe->s();
     p.engine_mode_from = "profiles." + p.profile + ".modes." + p.mode;
   }
-  // the in-memory weights
+  // the in-memory weights: the profile's own declaration for the mode in force (profiles.<p>.modes.<mode>.resident, the
+  // folder's profile, else the published one; "exact" / "fast" only, an engine string given as the mode takes the
+  // profile's), else the profile's resident; each taken when its file is in the folder, else the next, else resident_q8.
+  // The file is bound at open: a mode change is a new open, which resolves it again.
+  for (auto* src : {mp, fp}) {
+    const Json* ms_ = member(src, "modes");
+    if (!ms_ || ms_->kind != Json::OBJ || !p.resident_modes.empty()) continue;
+    for (auto& kv : ms_->obj)
+      if (const Json* r = member(&kv.second, "resident"); r && r->kind == Json::STR) p.resident_modes.push_back({kv.first, r->s()});
+  }
   const Json* pr = prof("resident");
-  p.resident_id = pr ? pr->str_or("resident_q8") : "resident_q8";
-  if (p.resident_id != "resident_q8" && !m) {
-    p.notes.push_back(p.resident_id + ": no manifest, resident_q8 used");
-    p.resident_id = "resident_q8";
-  } else if (p.resident_id != "resident_q8") {
-    const ms::Derived* d = m->derived_of(p.resident_id);
+  std::vector<std::pair<std::string, std::string>> want_res;  // (id, where it is declared)
+  for (auto& rm : p.resident_modes)
+    if (rm.first == p.mode) want_res.push_back({rm.second, "profiles." + p.profile + ".modes." + p.mode});
+  want_res.push_back({pr ? pr->str_or("resident_q8") : "resident_q8", pr ? "profiles." + p.profile : "built-in"});
+  p.resident_id = "resident_q8";
+  for (size_t i = 0; i < want_res.size(); i++) {
+    const std::string& id = want_res[i].first;
+    p.resident_from = want_res[i].second;
+    const std::string next = i + 1 < want_res.size() ? want_res[i + 1].first : "resident_q8";
+    if (id == "resident_q8") break;
+    if (!m) {
+      p.notes.push_back(id + ": no manifest, " + next + " used");
+      continue;
+    }
+    const ms::Derived* d = m->derived_of(id);
     const ms::Derived* d8 = m->derived_of("resident_q8");
-    ms::Derived dd = d ? *d : ms::Derived{p.resident_id, "dmres1", "", d8 ? d8->from : std::vector<std::string>{"resident.safetensors"}, ""};
+    ms::Derived dd = d ? *d : ms::Derived{id, "dmres1", "", d8 ? d8->from : std::vector<std::string>{"resident.safetensors"}, ""};
     std::string f = m->shipped_path(dd);
     if (f.empty() && exists(m->derived_path(dd))) f = m->derived_path(dd);
     if (!f.empty() && !m->check_derived(dd, f, err)) return false;
     if (f.empty()) {
-      p.notes.push_back(p.resident_id + ": not in the folder, resident_q8 used");
-      p.resident_id = "resident_q8";
-    } else {
-      p.resident = f;
+      p.notes.push_back(id + ": not in the folder, " + next + " used");
+      continue;
     }
+    p.resident_id = id;
+    p.resident = f;
+    break;
   }
+  if (p.resident_id == "resident_q8" && want_res.back().first != "resident_q8") p.resident_from = "fallback";
+  p.resident_bits = resident_bits_of(p.resident_id);
+  if (!p.resident.empty()) p.resident_keep = resident_keep_8bit(p.resident);
   const Json* pc = prof("cache");
   p.cache = pc ? pc->str_or("auto") : "auto";
   if (const Json* cs = prof("cache_start"); cs && cs->kind == Json::OBJ) {
@@ -484,7 +533,14 @@ std::string SlabRule::json() const {
 std::string Preset::json() const {
   std::ostringstream o;
   o << "{\"profile\":" << q(profile) << ",\"profile_why\":" << q(profile_why) << ",\"mode\":" << q(mode) << ",\"engine_mode\":" << q(engine_mode)
-    << ",\"engine_mode_from\":" << q(engine_mode_from) << ",\"resident\":" << q(resident_id) << ",\"cache\":" << q(cache) << ",\"cache_start\":" << q(cache_start)
+    << ",\"engine_mode_from\":" << q(engine_mode_from) << ",\"resident\":" << q(resident_id);
+  if (!resident_modes.empty()) {  // (a profile declaring the in-memory weights per mode: which one this mode took, and why)
+    o << ",\"resident_from\":" << q(resident_from) << ",\"resident_bits\":" << resident_bits << ",\"resident_modes\":{";
+    for (size_t i = 0; i < resident_modes.size(); i++) o << (i ? "," : "") << q(resident_modes[i].first) << ":" << q(resident_modes[i].second);
+    o << "}";
+  }
+  if (!resident_keep.empty()) o << ",\"resident_keep_8bit\":" << json_strings(resident_keep);  // (a mixed file only)
+  o << ",\"cache\":" << q(cache) << ",\"cache_start\":" << q(cache_start)
     << (cache == "slab" ? ",\"slab\":" + slab.json() : std::string()) << ",\"routers\":" << q(router_id) << ",\"routers_file\":" << q(routers)
     << ",\"names\":" << (tau > 0 ? "{\"rule\":\"confidence\",\"tau\":" + std::to_string(tau) + ",\"candidates\":" + std::to_string(cand) + "}"
                                  : "{\"rule\":\"top\",\"m\":" + std::to_string(m) + "}")
@@ -517,6 +573,7 @@ std::string Resolved::json() const {
     << ",\"background\":{\"ranks\":" << bg_ranks << ",\"gate\":" << bg_gate << "},\"layer_caps\":" << q(layer_caps)
     << ",\"cross_token_tau\":" << xtok_tau << ",\"priority_reads\":" << rd_prio << ",\"prefill_chunk\":" << prefill_chunk;
   o << ",\"resident\":" << q(resident) << ",\"resident_bits\":" << resident_bits;
+  if (!resident_keep.empty()) o << ",\"resident_keep_8bit\":" << json_strings(resident_keep);  // (a mixed file only)
   if (screened_head >= 0) o << ",\"screened_head\":" << (screened_head ? "true" : "false");
   if (spare_mem || !spare_rule.empty()) {  // (on, or the profile declares the rule: the decision and its source)
     o << ",\"spare_memory\":" << (spare_mem ? "true" : "false") << ",\"spare_memory_from\":" << q(spare_from);
@@ -575,16 +632,29 @@ std::vector<double> draft_cost_prior(const std::string& dir) {
   ms::Manifest m;
   std::string err;
   const bool has = exists(dir + "/moved-store.json") && m.load(dir, err);
-  // the folder's manifest, else the family's published one (a manifest without the key: the published prior)
+  // the folder's manifest, else the family's published one (a manifest without the key, or with null there, "none
+  // measured": the published prior, which a later engine may carry)
   const Json* pub = published(has ? m.family : config_family(dir));
   const Json* cpp = has ? member(member(&m.raw, "drafting"), "cost_prior") : nullptr;
-  if (!cpp) cpp = member(member(pub, "drafting"), "cost_prior");
+  if (!cpp || cpp->kind == Json::NUL) cpp = member(member(pub, "drafting"), "cost_prior");
   static const Json none;
   const Json& cp = cpp ? *cpp : none;
   // a prior that states where it comes from: "measured" (step costs of passes) or "estimated" (from measured parts)
   if (cp.kind != Json::OBJ || (cp["measured"].kind != Json::STR && cp["estimated"].kind != Json::STR)) return v;
   for (auto& x : cp["pass_ms_over_step_ms"].arr) v.push_back(x.f(0));
+  if (cp["wait_over_step_wait"].kind == Json::ARR && cp["wait_over_step_wait"].arr.size() == v.size())
+    for (auto& x : cp["wait_over_step_wait"].arr) v.push_back(x.f(0));
   return v;
+}
+
+std::string draft_head_rule(const std::string& dir) {
+  ms::Manifest m;
+  std::string err;
+  const bool has = exists(dir + "/moved-store.json") && m.load(dir, err);
+  const Json* pub = published(has ? m.family : config_family(dir));
+  const Json* r = has ? member(member(&m.raw, "drafting"), "head_rule") : nullptr;
+  if (!r || r->kind != Json::STR) r = member(member(pub, "drafting"), "head_rule");
+  return r ? r->str_or("") : "";
 }
 
 bool priority_reads_on(int rd_prio, bool planner, bool fast) { return rd_prio >= 0 ? rd_prio != 0 : planner || fast; }

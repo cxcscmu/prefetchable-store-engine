@@ -6,6 +6,7 @@ iPhone. That includes a 180B-parameter model whose weights are eight times the l
 | model | machine | weights (experts / in memory) | memory used (GB) | speed (tokens/s) |
 |---|---|---|---|---|
 | [Qwen3.8-Flash-Next](https://huggingface.co/jalenluorion/Qwen3.8-Flash-Next-prefetchable-store) (180B parameters) | base M4 MacBook Pro, 16 GB | 4-bit / 8-bit | 8.6 | 4.3-4.4 `exact`, 5.9-6.0 `fast` |
+| [Qwen4-35B-A3B](https://huggingface.co/jalenluorion/Qwen4-35B-A3B-prefetchable-store) (35B parameters) | base M4 MacBook Pro, 16 GB | 4-bit / 8-bit (`fast`: 4-bit and 8-bit) | 9.4-10 | 20-28 `exact`, 34-37 `fast` |
 | [Qwen3.6-35B-A3B](https://huggingface.co/jalenluorion/Qwen3.6-35B-A3B-prefetchable-store) (35B parameters) | base M4 MacBook Pro, 16 GB | 4-bit / 8-bit | 9-11 | 25-27 `exact`, 30-32 `fast` |
 | [Inkling 2 Mini](https://huggingface.co/jalenluorion/Inkling-2-Mini-prefetchable-store) | base M4 MacBook Pro, 16 GB | 4-bit and 8-bit (as released) / 8-bit | 9-11 | 17-19 `exact`, 20-22 `fast` |
 | Qwen3.6-35B-A3B | iPhone 15 Plus, 6 GB | 4-bit / 4-bit | 2.9 | 3.0-3.7 `exact`, 5.0-6.4 `fast` |
@@ -30,19 +31,19 @@ It is one C++ engine with a command-line tool, an OpenAI-compatible server for a
 ## Quick start
 
 Apple Silicon with 16 GB or more, and free disk for the model: 22 GB for Qwen3.6-35B-A3B, 18 GB for Inkling 2 Mini,
-127 GB for Qwen3.8-Flash-Next.
+about 37 GB for Qwen4-35B-A3B, 127 GB for Qwen3.8-Flash-Next.
 
 ```bash
 git clone https://github.com/jalenluorion/prefetchable-store && cd prefetchable-store
 cmake -S . -B build && cmake --build build -j
 pip install huggingface_hub tokenizers jinja2
 
-python3 python/fetch.py 35b model          # or: inkling, 180b
+python3 python/fetch.py 35b model          # or: qwen4, inkling, 180b
 build/dmeng --model model --chat --prompt "Write a haiku about rivers." --n 200
 python3 python/serve/dmserve.py --model-dir model --port 8090    # OpenAI-compatible server
 ```
 
-The three models run the same way. `python/fetch.py` downloads the files the model's manifest lists for this machine
+The four models run the same way. `python/fetch.py` downloads the files the model's manifest lists for this machine
 (the `mac` profile of its `moved-store.json`), so a Mac does not download the phone's files; a whole weight repo
 downloaded from the Hub runs as it is, too. `--mode fast` on either command switches from `exact` to `fast`.
 
@@ -145,6 +146,27 @@ when its layer asks for it.
 | 8 GB | prose | 27.1-27.3 | 26.5-27.1 | 29.5-31.3 | 10.3 |
 | 8 GB | code | 22.1-22.2 | 23.5-24.6 | 30.6-31.2 | 10.6 |
 
+**Qwen4-35B-A3B**, 4-bit experts and n-gram rows; 8-bit in-memory weights in `exact`, 4-bit and 8-bit in `fast`; decode (tokens/s)
+
+| expert cache | text | on demand | `exact` | `fast` | memory, `exact` / `fast` (GB) |
+|---|---|---|---|---|---|
+| 3.5 GB | prose | 16.2-16.8 | 18.8-19.9 | 32.4-32.5 | 6.8 / 6.3 |
+| 3.5 GB | code | 13.3-13.7 | 17.3 | 28.8-29.0 | 6.9 / 6.3 |
+| 3.5 GB | chat | 14.2-14.3 | 16.3-16.6 | 29.9 | 6.8 / 6.3 |
+| 5 GB | prose | 19.9-20.0 | 25.1 | 33.4-33.9 | 8.3 / 7.8 |
+| 5 GB | code | 16.2-16.4 | 19.9-20.7 | 32.8-34.3 | 8.4 / 7.8 |
+| 5 GB | chat | 16.8-16.9 | 19.0-19.2 | 32.3-32.5 | 8.3 / 7.8 |
+| 6.6 GB | prose | 21.8-22.8 | 28.3 | 33.7-34.7 | 9.9 / 9.4 |
+| 6.6 GB | code | 18.6 | 22.9-23.1 | 36.3-36.9 | 10.0 / 9.4 |
+| 6.6 GB | chat | 19.2-19.4 | 19.7-21.1 | 34.3-35.7 | 9.9 / 9.4 |
+
+Three things run by default on this model. A one-matrix router per layer names the experts two layers ahead, and only
+those it is confident of. The model's own draft layer (its released MTP head) proposes up to three tokens, which one
+pass then checks against the model's choice: a draft is kept only where it is the token the model would have produced,
+so `exact` stays exact. And `fast` reads a second copy of the in-memory weights in which the hyper-connection mixers,
+attention outputs and output head stay 8-bit and the other matrices are 4-bit, which cuts the bytes a token streams from
+memory by about a fifth.
+
 **Inkling 2 Mini**, 4-bit and 8-bit experts (as released) and 8-bit in-memory weights, decode (tokens/s)
 
 | expert cache | text | on demand | `exact` | `fast` | memory (GB) |
@@ -243,6 +265,7 @@ and its change in loss, on `exact`'s own continuation of a prose prompt and of a
 | model, machine | prose | code or agent text | loss change, prose / code or agent text (nats) |
 |---|---|---|---|
 | Qwen3.6-35B-A3B, Mac (6.6 GB cache, 1,100 positions) | 0.987 | 0.976 | +0.005 / +0.006 |
+| Qwen4-35B-A3B, Mac (6.6 GB cache, 1,100 positions; `fast` with its 4-bit and 8-bit in-memory copy) | 0.949 | 0.974 | +0.007 / -0.001 |
 | Inkling 2 Mini, Mac (7.8 GB cache, 1,100 positions) | 0.985 | 0.975 | +0.005 / +0.007 |
 | Qwen3.8-Flash-Next, Mac (3.0 GB cache, 600 positions) | 0.964 | 0.992 | +0.016 / +0.008 |
 
@@ -261,6 +284,7 @@ model cards.
 | model | weights | `fetch.py` name | download for a Mac (GB) | runs on |
 |---|---|---|---|---|
 | Qwen3.6-35B-A3B | [jalenluorion/Qwen3.6-35B-A3B-prefetchable-store](https://huggingface.co/jalenluorion/Qwen3.6-35B-A3B-prefetchable-store) | `35b` | 21.3 | Mac and iPhone |
+| Qwen4-35B-A3B | [jalenluorion/Qwen4-35B-A3B-prefetchable-store](https://huggingface.co/jalenluorion/Qwen4-35B-A3B-prefetchable-store) | `qwen4` | about 37 | Mac |
 | Inkling 2 Mini | [jalenluorion/Inkling-2-Mini-prefetchable-store](https://huggingface.co/jalenluorion/Inkling-2-Mini-prefetchable-store) | `inkling` | 18.0 | Mac and iPhone |
 | Qwen3.8-Flash-Next (180B) | [jalenluorion/Qwen3.8-Flash-Next-prefetchable-store](https://huggingface.co/jalenluorion/Qwen3.8-Flash-Next-prefetchable-store) | `180b` | 126.5 | Mac |
 

@@ -296,6 +296,84 @@ void mv_aff4(const uint8_t* codes, const _Float16* scales, const _Float16* biase
   }
 }
 
+void mv_aff4_msb2(const uint8_t* codes, const _Float16* scales, const _Float16* biases, int K, int r0, int r1, const XQ& x,
+                  float* y) {
+  const int NG = K / XB, rb = K / 2;
+  const uint8x16_t m_lo = vdupq_n_u8(0x0C), m_hi = vdupq_n_u8(0xC0);
+  const float32x4_t v15 = vdupq_n_f32(1.5f);
+  if (x.prec == Prec::I16 && NG % 4 == 0 && r1 - r0 >= 2) {
+    const int np = (r1 - r0) & ~1;
+    for (int r = r0; r < r0 + np; r += 2) {
+      const uint8_t* c0 = codes + (size_t)r * rb;
+      const uint8_t* c1 = c0 + rb;
+      const _Float16 *s0 = scales + (size_t)r * NG, *s1 = s0 + NG;
+      const _Float16 *b0 = biases + (size_t)r * NG, *b1 = b0 + NG;
+      float32x4_t acc0 = vdupq_n_f32(0), acc1 = acc0;
+      for (int g = 0; g < NG; g += 4) {
+        int32x4_t t0[4], t1[4];
+        for (int q = 0; q < 4; q++) {
+          const int8_t* xh = x.hp + XB * (g + q);
+          const int8_t* xl = x.lp + XB * (g + q);
+          const int8x16_t h0 = vld1q_s8(xh), h1 = vld1q_s8(xh + 16), h2 = vld1q_s8(xh + 32), h3 = vld1q_s8(xh + 48);
+          const int8x16_t l0 = vld1q_s8(xl), l1 = vld1q_s8(xl + 16), l2 = vld1q_s8(xl + 32), l3 = vld1q_s8(xl + 48);
+          for (int rr = 0; rr < 2; rr++) {
+            const uint8_t* c = (rr ? c1 : c0) + 32 * (g + q);
+            const uint8x16_t v0 = vld1q_u8(c), v1 = vld1q_u8(c + 16);
+            const int8x16_t n0 = vreinterpretq_s8_u8(vandq_u8(v0, m_lo));
+            const int8x16_t n1 = vreinterpretq_s8_u8(vshrq_n_u8(vandq_u8(v0, m_hi), 4));
+            const int8x16_t n2 = vreinterpretq_s8_u8(vandq_u8(v1, m_lo));
+            const int8x16_t n3 = vreinterpretq_s8_u8(vshrq_n_u8(vandq_u8(v1, m_hi), 4));
+            int32x4_t a = vdupq_n_s32(0), b = vdupq_n_s32(0);
+            a = vdotq_s32(a, n0, h0); b = vdotq_s32(b, n0, l0);
+            a = vdotq_s32(a, n1, h1); b = vdotq_s32(b, n1, l1);
+            a = vdotq_s32(a, n2, h2); b = vdotq_s32(b, n2, l2);
+            a = vdotq_s32(a, n3, h3); b = vdotq_s32(b, n3, l3);
+            (rr ? t1 : t0)[q] = vaddq_s32(vshlq_n_s32(a, 8), b);
+          }
+        }
+        const float32x4_t xd = vld1q_f32(x.d + g), xg = vld1q_f32(x.gsum + g);
+        const float32x4_t sv0 = f16x4_to_f32(s0 + g), bv0 = f16x4_to_f32(b0 + g);
+        const float32x4_t sv1 = f16x4_to_f32(s1 + g), bv1 = f16x4_to_f32(b1 + g);
+        const float32x4_t d0 = vcvtq_f32_s32(vpaddq_s32(vpaddq_s32(t0[0], t0[1]), vpaddq_s32(t0[2], t0[3])));
+        acc0 = vfmaq_f32(acc0, d0, vmulq_f32(sv0, xd));
+        acc0 = vfmaq_f32(acc0, vfmaq_f32(bv0, sv0, v15), xg);
+        const float32x4_t d1 = vcvtq_f32_s32(vpaddq_s32(vpaddq_s32(t1[0], t1[1]), vpaddq_s32(t1[2], t1[3])));
+        acc1 = vfmaq_f32(acc1, d1, vmulq_f32(sv1, xd));
+        acc1 = vfmaq_f32(acc1, vfmaq_f32(bv1, sv1, v15), xg);
+      }
+      y[r - r0] = vaddvq_f32(acc0);
+      y[r + 1 - r0] = vaddvq_f32(acc1);
+    }
+    r0 += np;
+    y += np;
+  }
+  for (int r = r0; r < r1; r++) {
+    const uint8_t* c = codes + (size_t)r * rb;
+    const _Float16* s = scales + (size_t)r * NG;
+    const _Float16* bi = biases + (size_t)r * NG;
+    float t = 0.f;
+    for (int g = 0; g < NG; g++) {
+      const uint8_t* cg = c + 32 * g;
+      const uint8x16_t v0 = vld1q_u8(cg), v1 = vld1q_u8(cg + 16);
+      const int8x16_t n0 = vreinterpretq_s8_u8(vandq_u8(v0, m_lo));
+      const int8x16_t n1 = vreinterpretq_s8_u8(vshrq_n_u8(vandq_u8(v0, m_hi), 4));
+      const int8x16_t n2 = vreinterpretq_s8_u8(vandq_u8(v1, m_lo));
+      const int8x16_t n3 = vreinterpretq_s8_u8(vshrq_n_u8(vandq_u8(v1, m_hi), 4));
+      const int8_t* xh = x.hp + XB * g;
+      const int8_t* xl = x.lp + XB * g;
+      int32x4_t a = vdupq_n_s32(0), b = vdupq_n_s32(0);
+      a = vdotq_s32(a, n0, vld1q_s8(xh));      b = vdotq_s32(b, n0, vld1q_s8(xl));
+      a = vdotq_s32(a, n1, vld1q_s8(xh + 16)); b = vdotq_s32(b, n1, vld1q_s8(xl + 16));
+      a = vdotq_s32(a, n2, vld1q_s8(xh + 32)); b = vdotq_s32(b, n2, vld1q_s8(xl + 32));
+      a = vdotq_s32(a, n3, vld1q_s8(xh + 48)); b = vdotq_s32(b, n3, vld1q_s8(xl + 48));
+      const int32_t dot = vaddvq_s32(vaddq_s32(vshlq_n_s32(a, 8), b));
+      const float sc = (float)s[g];
+      t += (float)dot * sc * x.d[g] + (1.5f * sc + (float)bi[g]) * x.gsum[g];
+    }
+    y[r - r0] = t;
+  }
+}
+
 // ------------------------------------------------------------------------------------------------ AFF8
 static inline int32x4_t dot8_i8(const uint8_t* c, const int8_t* x) {
   int32x4_t a = vdupq_n_s32(0);
@@ -660,6 +738,38 @@ void mv_mxfp8(const uint8_t* codes, const uint8_t* sc, int K, int r0, int r1, co
   }
 }
 
+// ------------------------------------------------------------------------------------------------ FP8B
+// Qwen's FP8 blocks: E4M3 codes (dotfp8_group: fp16 x 2^-8 against the fp16 plane), one bf16 / fp32 scale per 128 x 128 block.
+// With a one-hot input the result is fl(e4m3 x scale) exactly (the block dot is the code x 2^-8, one fused rounding with
+// the scale, the x 256 exact): the dequantised weight as torch's fp32 `weight.float() * scale.float()` gives it.
+static inline float bf16f(uint16_t b) {
+  const uint32_t u = (uint32_t)b << 16;
+  float f;
+  std::memcpy(&f, &u, 4);
+  return f;
+}
+template <bool F32>
+static void fp8b_rows(const uint8_t* codes, const void* sc, int K, int r0, int r1, const XQ& x, float* y) {
+  const int NB = K / 128;
+  for (int r = r0; r < r1; r++) {
+    const int8_t* c = (const int8_t*)codes + (size_t)r * K;
+    const size_t s0 = (size_t)(r >> 7) * NB;
+    float32x4_t acc = vdupq_n_f32(0);
+    for (int b = 0; b < NB; b++) {
+      const int8_t* cb = c + 128 * b;
+      const _Float16* xb = x.fn + 128 * b;
+      const float32x4_t d = vaddq_f32(vaddq_f32(dotfp8_group(cb, xb), dotfp8_group(cb + 32, xb + 32)),
+                                      vaddq_f32(dotfp8_group(cb + 64, xb + 64), dotfp8_group(cb + 96, xb + 96)));
+      acc = vfmaq_n_f32(acc, d, F32 ? ((const float*)sc)[s0 + b] : bf16f(((const uint16_t*)sc)[s0 + b]));
+    }
+    y[r - r0] = vaddvq_f32(acc) * 256.f;
+  }
+}
+void mv_fp8b(const uint8_t* codes, const void* sc, bool f32, int K, int r0, int r1, const XQ& x, float* y) {
+  if (f32) fp8b_rows<true>(codes, sc, K, r0, r1, x, y);
+  else fp8b_rows<false>(codes, sc, K, r0, r1, x, y);
+}
+
 // ------------------------------------------------------------------------------------------------ F32
 void mv_f32(const float* W, int K, int r0, int r1, const float* x, float* y) {
   for (int r = r0; r < r1; r++) {
@@ -675,6 +785,41 @@ void mv_f32(const float* W, int K, int r0, int r1, const float* x, float* y) {
     float t = vaddvq_f32(vaddq_f32(vaddq_f32(a0, a1), vaddq_f32(a2, a3)));
     for (; k < K; k++) t += w[k] * x[k];
     y[r - r0] = t;
+  }
+}
+
+void fp8_rows_bf16(const uint8_t* codes, int n, float scale, float* out) {
+  static const struct L {  // E4M3 (e4m3fn: sign, 4 exponent bits of bias 7, 3 mantissa bits, 0x7f / 0xff NaN) to fp32
+    float v[256];
+    L() {
+      for (int b = 0; b < 256; b++) {
+        const int e = (b >> 3) & 15, m = b & 7;
+        float x = e == 0 ? std::ldexp((float)m / 8.f, -6) : std::ldexp(1.f + (float)m / 8.f, e - 7);
+        if ((b & 0x7f) == 0x7f) x = NAN;
+        v[b] = b & 0x80 ? -x : x;
+      }
+    }
+  } lut;
+  for (int i = 0; i < n; i++) {
+    float x = lut.v[codes[i]] * scale;
+    uint32_t u;
+    std::memcpy(&u, &x, 4);
+    if ((u & 0x7fffffffu) <= 0x7f800000u) u = (u + 0x7fff + ((u >> 16) & 1)) & 0xffff0000u;  // (NaN kept as it is)
+    std::memcpy(&out[i], &u, 4);
+  }
+}
+
+void aff4_row(const uint8_t* rec, int n, float* out) {
+  // (a 4-bit code times an fp16 scale needs at most 15 significant bits, so the product is exact in fp32: a fused
+  // multiply-add and the product rounded before the sum give the same value)
+  _Float16 sh, bh;
+  std::memcpy(&sh, rec, 2);
+  std::memcpy(&bh, rec + 2, 2);
+  const float s = (float)sh, b = (float)bh;
+  const uint8_t* q = rec + 4;
+  for (int j = 0; j < n / 2; j++) {
+    out[2 * j] = (float)(q[j] & 15) * s + b;
+    out[2 * j + 1] = (float)(q[j] >> 4) * s + b;
   }
 }
 

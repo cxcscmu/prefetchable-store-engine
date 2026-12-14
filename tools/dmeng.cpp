@@ -48,7 +48,7 @@ static const char* HELP_SHORT = R"(usage: dmeng --model DIR (--prompt TEXT | --p
   --temp T --top-p P --top-k K --seed S   sampling (default: greedy)
   --cache-gb G|auto      expert cache size in GB (default auto: from the memory free at start)
   --drafts 0|1           draft and verify, greedy or sampled (the ids are plain decoding's for the seed), in exact and fast
-                         mode (default: the profile's drafts, off in every published profile)
+                         mode (default: the profile's drafts, off in the published profiles except Qwen4-35B-A3B's mac profile, which drafts with the head)
   --json F               write the statistics line to F as well
   --help-advanced        every other option, grouped
 )";
@@ -63,7 +63,7 @@ profiles and modes (docs/MANIFEST-PRESETS.md)
                          --plan-routers makes the early address entirely the command line's
   --mode exact|fast|lossless|approx:drop[:w=W]   exact = lossless, fast = the model's declared approx:drop[:w=W] (default: the profile's)
   --drafts 0|1           1 = --draft lookup (no early names), as in dmserve (a model's draft head: --draft head|both); default:
-                         the profile's drafts {lookup, head} (off in every published profile)
+                         the profile's drafts {lookup, head} (off in the published profiles except Qwen4-35B-A3B's mac profile: head)
   --reserve-gb G         --cache-gb auto: memory left to the rest of the system (default 5.5)
   --print-defaults       print the resolved profile defaults as JSON and exit
   --model-opt NAME=V     a model or engine option (Model::set_option, then Core::set_option: chunk_aff4, prefill_*)
@@ -71,7 +71,9 @@ profiles and modes (docs/MANIFEST-PRESETS.md)
 
 model and memory
   --model DIR            the model folder (store/, resident.safetensors, tokenizer files)
-  --resident F           the 8-bit resident file (default: derived/ or .dmeng/ of the model folder, derived on first use)
+  --resident F           the in-memory weights file (default: the profile's for the mode, from derived/ or .dmeng/ of the
+                         model folder: resident_q8, derived on first use; resident_q4 or the mixed resident_q4m where the
+                         profile or its mode names one and the file is there); reported in resolved.resident / resident_bits
   --embeddings F         embedding rows from this file (the table alone; default: the manifest's, else
                          DIR/embeddings.safetensors when that is absent)
   --cache-gb G|auto      byte budget of the expert slots (default auto under a profile: physical memory - --reserve-gb
@@ -173,11 +175,22 @@ outputs
   --draft-q8 0|1         the draft head's matrices in the engine's 8-bit format (AFF8; default 1) or bf16 as released (0);
                          drafts only propose, so the ids do not depend on it
   --draft-thr P          head drafts are used only while their top-1 probability is >= P (default 0.9: the best measured on the
-                         Pittsburgh generation, within 0.1% of the best on the coding answer; results/ink_draft/DRAFT-HEAD.md)
+                         Pittsburgh generation, within 0.1% of the best on the coding answer; results/ink_draft/DRAFT-HEAD.md;
+                         a model whose manifest declares drafting.head_rule "cost", Qwen4's MTP: 0, the cost rule ending
+                         each chain where the next draft would not pay, draft.h HeadSource::cost_rule)
   --head-backoff B,M     after a lost head try (no draft over the threshold, its draft not chosen, none accepted, or the
                          step plus the head slower per token than a plain step) the
                          head is not run for B tokens, doubling on each further loss up to M (default 32,256)
   --draft-exact 0|1      the head's output layer as the MLX reference computes it (bf16 unembedding; slow, checks only)
+  --draft-fixed 1         with --draft head|both: every proposal's whole draft verified every step (a test of the verify
+                         with the head's drafts, as --draft fixed is for the lookup's; not a policy)
+  --draft-dump F [--draft-dump-depths D]  with --teacher: after every position p, the model's draft head run on ids[p + 1]
+                         (D drafts, default 3, no threshold, each depth's logits from the full head and its argmax
+                         drafted): per position int32 p, int32 drafts [D], float logits [D][vocab] into F (the
+                         reference check of a draft head: tests/qwen4_exp/tiny_check.py); --draft-dump-every N: only
+                         at the positions p with p % N == N - 1 (the head fed the others as committed positions only);
+                         --draft-dump-probs 1: each draft's probability (float [D]) in place of the logits (a match-rate
+                         table by depth from a greedy generation's ids, bench/q4/draft_match.py)
   --draft-check TAPS --prompt-file IDS --draft-check-start P --draft-check-out PREFIX [--draft-check-logits N]
                          the head's port check on recorded features (TAPS: per position int32 + float [4, H], as
                          --taps-out writes): for every committed position p >= P, the 7 drafts after IDS[p+1] without a
@@ -206,6 +219,13 @@ outputs
                          --draft-light-backoff 0 (run it every step: acceptance measurements)
   --skeleton F           with --draft: tool-call skeleton fragments (one line of token ids each) as a second draft source
   --probe-every N        with --draft lookup: one short draft after N declined offers (default 48)
+  --verify-bench R       after the prompt: the cost of one pass by width, inside one process. The 7 greedy tokens after
+                         the prompt are computed; then R rounds, each running from the state after the prompt (restored
+                         before every pass) a plain step (width 1: \"step\") and a verify pass over the fed token and the next
+                         n - 1 true tokens for each n of --verify-bench-widths (default 1,2,3,4,6,8; the order rotates per
+                         round), every pass committed whole. Per width: ms (median, mean), the stages (ms), resident and
+                         expert MB touched, the ratio to the plain step; the first two rounds are not counted. Use a cache
+                         that holds the tokens' experts (the passes then wait for nothing): compute only
   --verify-check N       after the prompt: N greedy single steps, then the same positions again through verify passes of
                          2-8 positions (every third with a wrong last draft, rolled back); every kept position's logits and
                          the final state must be bit-identical (prints verify_check in the JSON; exit 3 if not)
@@ -231,11 +251,14 @@ struct Args {
   int draft_light_q8 = 1, draft_light_backoff = 1;
   double draft_light_thr = 0;
   int verify_check = 0;
+  int verify_bench = 0;  // --verify-bench R: the compute of a pass of n positions against a step, R rounds (see the help)
+  std::string verify_bench_widths = "1,2,3,4,6,8";
   double xtok_tau = 0.5;
   std::string draft = "none";  // none | lookup | head | both (controller) | fixed (the whole lookup draft every step)
-  double draft_thr = 0.9;
+  double draft_thr = -1;  // -1: the head's rule's default (0.9; under the cost rule, 0: the rule alone ends the chain)
   int backoff0 = 32, backoff_max = 256, draft_exact = 0, draft_q8 = 1, check_start = 0, check_logits = 200;
-  std::string draft_check, check_out;
+  std::string draft_check, check_out, draft_dump;
+  int draft_dump_depths = 3, draft_dump_every = 1, draft_fixed = 0, draft_dump_probs = 0;
   int draft_bench = 0;
   int file_check = 1, file_hint = 0, file_skip_resident = 1, file_prefault = 1, file_adapt = 0;
   double file_min_gb = 1.0, file_core_gb = 0;
@@ -463,6 +486,11 @@ int main(int argc, char** argv) {
     else if (k == "--draft-exact") a.draft_exact = std::stoi(v());
     else if (k == "--draft-q8") a.draft_q8 = std::stoi(v());
     else if (k == "--draft-check") a.draft_check = v();
+    else if (k == "--draft-dump") a.draft_dump = v();
+    else if (k == "--draft-dump-depths") a.draft_dump_depths = std::max(1, std::min(7, std::stoi(v())));
+    else if (k == "--draft-dump-every") a.draft_dump_every = std::max(1, std::stoi(v()));
+    else if (k == "--draft-dump-probs") a.draft_dump_probs = std::stoi(v());
+    else if (k == "--draft-fixed") a.draft_fixed = std::stoi(v());
     else if (k == "--draft-bench") a.draft_bench = std::stoi(v());
     else if (k == "--draft-check-start") a.check_start = std::stoi(v());
     else if (k == "--draft-check-out") a.check_out = v();
@@ -485,6 +513,8 @@ int main(int argc, char** argv) {
     else if (k == "--draft-light-dump") a.draft_light_dump = v();
     else if (k == "--draft-light-backoff") a.draft_light_backoff = std::stoi(v());
     else if (k == "--verify-check") a.verify_check = std::stoi(v());
+    else if (k == "--verify-bench") a.verify_bench = std::stoi(v());
+    else if (k == "--verify-bench-widths") a.verify_bench_widths = v();
     else if (k == "--file-check") a.file_check = std::stoi(v());
     else if (k == "--file-hint") a.file_hint = std::stoi(v());
     else if (k == "--file-skip-resident") a.file_skip_resident = std::stoi(v());
@@ -752,7 +782,7 @@ int main(int argc, char** argv) {
   if (a.run_ahead > 0 && a.run_ahead_depth > 1 && !M->set_option("run_ahead_depth", std::to_string(a.run_ahead_depth), err)) return die("model", err);
   if (a.start_pos > 0 && !M->seek(*S, a.start_pos)) return die("model", "--start-pos is not supported by this model");
   const bool use_lookup = a.draft == "lookup" || a.draft == "fixed" || a.draft == "both";
-  const bool use_head = a.draft == "head" || a.draft == "both" || !a.draft_check.empty();
+  const bool use_head = a.draft == "head" || a.draft == "both" || !a.draft_check.empty() || !a.draft_dump.empty();
   if (a.draft != "none" && !use_lookup && !use_head) return die("draft", "--draft lookup|fixed|head|both");
   if ((a.draft != "none" || a.verify_check > 0) && !mi.has_verify)  // never silently plain decoding
     return die("draft", "drafting is not supported for this family (" + family + "): the model has no multi-position verify pass");
@@ -761,7 +791,8 @@ int main(int argc, char** argv) {
     auto th = clk::now();
     if (!M->set_option("draft_ctx", std::to_string(a.ctx), err) || !M->set_option("draft_exact", std::to_string(a.draft_exact), err) ||
         !M->set_option("draft_q8", std::to_string(a.draft_q8), err) ||
-        !M->set_option("draft_head", "1", err))
+        !M->set_option("draft_head", "1", err) ||
+        (!a.draft_dump.empty() && !M->set_option("draft_logits_depths", std::to_string(a.draft_dump_depths), err)))
       return die("draft head", err);
     head_load_s = ms_since(th) / 1000;
   }
@@ -1017,7 +1048,27 @@ int main(int argc, char** argv) {
       std::sort(w.begin(), w.end());
       js << ",\"weight_left_out_per_token_mean\":" << sw / std::max<double>(1, w.size())
          << ",\"weight_left_out_per_token_p90\":" << (w.empty() ? 0.0 : (double)w[std::min(w.size() - 1, (size_t)(0.9 * w.size()))])
-         << ",\"steps_with_a_drop_share\":" << N.steps_replaced / ns << ",\"picks_read_and_waited_per_token\":" << per(N.n_read_now + N.n_late_waited) << "}";
+         << ",\"steps_with_a_drop_share\":" << N.steps_replaced / ns << ",\"picks_read_and_waited_per_token\":" << per(N.n_read_now + N.n_late_waited);
+      if (N.mix || C.cache.lite) {  // the mix rule: full records and light copies, picks by precision, bytes by kind
+        const LiteStore& Lt = C.lite;
+        const bool on = C.cache.lite != nullptr;
+        js << ",\"mix\":{\"on\":" << (on ? "true" : "false") << ",\"w\":" << N.read_w << ",\"w8\":" << N.w8 << ",\"k8\":" << N.k8
+           << ",\"k8n\":" << N.k8n << ",\"share\":" << N.share << ",\"full_gb\":" << C.cache.budget_bytes() / 1e9
+           << ",\"lite_gb\":" << (on ? Lt.bytes() / 1e9 : 0.0) << ",\"lite_slots_per_layer\":" << (on ? Lt.per : 0)
+           << ",\"full_record_mb\":" << C.mi.formats[0].rec / 1e6 << ",\"lite_record_mb\":" << C.mi.lite.rec / 1e6
+           << ",\"picks_full_per_token\":" << per(N.n_full) << ",\"picks_lite_per_token\":" << per(N.n_lite)
+           << ",\"picks_left_out_per_token\":" << per(N.n_replaced)
+           << ",\"mb_full_per_token\":" << per((CS.bytes_urgent + CS.bytes_pf) / 1e6)
+           << ",\"mb_full_urgent_per_token\":" << per(CS.bytes_urgent / 1e6) << ",\"mb_full_names_per_token\":" << per(CS.bytes_pf / 1e6)
+           << ",\"mb_lite_per_token\":" << per((Lt.bytes_urgent + Lt.bytes_pf) / 1e6)
+           << ",\"mb_lite_urgent_per_token\":" << per(Lt.bytes_urgent / 1e6) << ",\"mb_lite_names_per_token\":" << per(Lt.bytes_pf / 1e6)
+           << ",\"mb_issued_per_token\":" << per((CS.bytes_urgent + CS.bytes_pf + Lt.bytes_urgent + Lt.bytes_pf) / 1e6)
+           << ",\"lite_hits_per_token\":" << per(Lt.n_hit) << ",\"lite_late_per_token\":" << per(Lt.n_late)
+           << ",\"lite_reads_per_token\":" << per(Lt.n_read) << ",\"lite_names_issued_per_token\":" << per(Lt.n_pf_issued)
+           << ",\"lite_names_refused_per_token\":" << per(Lt.n_pf_dropped) << ",\"lite_names_evicted_unused_per_token\":" << per(Lt.n_pf_unused_evicted)
+           << ",\"lite_wait_ms_per_token\":" << per(Lt.wait_ms) << ",\"lite_held_at_end\":" << (on ? Lt.held() : 0) << "}";
+      }
+      js << "}";
     }
     if (C.hook) js << ",\"" << (plan ? "planner" : a.prefetch == "oracle" ? "oracle" : "routers") << "\":" << C.hook->stats_json(C, steps);
     js << ",\"model\":" << M->stats_json(steps);
@@ -1032,7 +1083,7 @@ int main(int argc, char** argv) {
             r.cache = a.cache_auto ? r.cache : "fixed";
             r.rd_prio = C.cache.rd.prio ? 1 : 0;  // in force
             Resolved x = r.resolved(a.cache_gb);
-            x.set_resident(lo.resident_id);  // the in-memory weights opened
+            x.set_resident(lo.resident_id, lo.resident);  // the in-memory weights opened
             return x.json();
           }() << ",\"prefill_declared\":" << prefill_json(lo.prefill) << ",\"cache_auto\":" << auto_why << ",\"prefetch\":\"" << a.prefetch
        << "\",\"lead\":\"" << (a.prefetch == "oracle" ? a.lead : a.prefetch == "router" ? std::to_string(rts.lag) : plan ? a.plan_routers : "0")
@@ -1085,6 +1136,8 @@ int main(int argc, char** argv) {
     FILE* df = a.dump_logits.empty() ? nullptr : fopen(a.dump_logits.c_str(), "wb");
     FILE* qf = a.qual_out.empty() ? nullptr : fopen(a.qual_out.c_str(), "wb");
     FILE* tf = a.taps_out.empty() ? nullptr : fopen(a.taps_out.c_str(), "wb");  // per position: argmax int32, taps float [4, H]
+    FILE* ddf = a.draft_dump.empty() ? nullptr : fopen(a.draft_dump.c_str(), "wb");
+    std::vector<float> dd_lg((size_t)a.draft_dump_depths * mi.vocab);
     std::vector<QRec> ref;
     if (!a.ref_qual.empty()) {
       FILE* f = fopen(a.ref_qual.c_str(), "rb");
@@ -1156,10 +1209,22 @@ int main(int argc, char** argv) {
           }
         }
       }
+      if (ddf && p + 1 < ids.size() && (int)(p % a.draft_dump_every) == a.draft_dump_every - 1) {  // the draft head on the next text token (no threshold: every depth)
+        int32_t d[8] = {0};
+        float pr[8];
+        const int nd = M->draft_head(ids[p + 1], a.draft_dump_depths, -1.f, d, pr, dd_lg.data());
+        if (nd != a.draft_dump_depths) return die("draft dump", "position " + std::to_string(p) + ": " + std::to_string(nd) + " drafts");
+        const int32_t pp = (int32_t)p;
+        fwrite(&pp, 4, 1, ddf);
+        fwrite(d, 4, a.draft_dump_depths, ddf);
+        if (a.draft_dump_probs) fwrite(pr, 4, a.draft_dump_depths, ddf);  // each draft's probability over the full head
+        else fwrite(dd_lg.data(), 4, dd_lg.size(), ddf);
+      }
       step_ms.push_back(ms_since(ts));
       fe_ms += step_ms.back() - model_ms;
     }
     const double dt = ms_since(t0) / 1000;
+    if (ddf) fclose(ddf);
     if (df) fclose(df);
     if (qf) fclose(qf);
     if (tf) fclose(tf);
@@ -1212,6 +1277,7 @@ int main(int argc, char** argv) {
     Drafter dr;
     HeadSource hs;
     dr.o.mode = a.draft == "none" || a.draft == "fixed" ? a.draft : "lookup";
+    if (a.draft_fixed && a.draft != "none") dr.o.mode = "fixed";  // every source's whole draft every step (a test of the verify)
     dr.o.lookup = a.draft != "head";
     dr.o.max = a.draft_max;
     dr.o.probe_every = a.probe_every;
@@ -1237,9 +1303,11 @@ int main(int argc, char** argv) {
     }
     if (head_src) {
       hs.M = M.get();
-      hs.thr = (float)a.draft_thr;
+      hs.cost_rule = draft_head_rule(a.model) == "cost" && !a.draft_fixed;  // (--draft-fixed: every draft, the rule off)
+      hs.thr = (float)(a.draft_thr >= 0 ? a.draft_thr : hs.cost_rule ? 0.0 : 0.9);
       hs.backoff0 = a.backoff0;
       hs.backoff_max = a.backoff_max;
+      if (hs.cost_rule) hs.est = [&dr](int n) { return dr.est_whole(n); };
       dr.extra.push_back(&hs);
     }
     dr.o.copy_free = a.copy_free != 0;
@@ -1393,6 +1461,81 @@ int main(int argc, char** argv) {
       M->load_pos(*S, 0, pp, p0.data());
       reset_stats();
     }
+    std::string vbench_json;
+    if (a.verify_bench > 0) {
+      std::vector<int> widths;
+      for (auto& x : parse_ids(a.verify_bench_widths)) widths.push_back(std::max(1, std::min(8, x)));
+      std::vector<uint8_t> f0(M->fixed_bytes(*S)), p0(M->pos_bytes() * (size_t)S->pos);
+      const int pp = S->pos;
+      M->save_fixed(*S, f0.data());
+      M->save_pos(*S, 0, pp, p0.data());
+      std::vector<int32_t> t{(int32_t)out.back()};
+      for (int k = 0; k < 7; k++) {
+        M->step(*S, t[k], want);
+        t.push_back(M->greedy() >= 0 ? M->greedy() : argmax(M->logits().data(), VO));
+      }
+      struct Acc {
+        std::vector<double> ms;
+        Times st;
+        double res = 0, exp = 0, wait = 0;
+        long n = 0;
+      };
+      std::map<int, Acc> acc;  // key: width (1: a plain step; -1: a verify pass of 1)
+      const bool v1 = std::find(widths.begin(), widths.end(), 1) != widths.end();
+      for (int r = 0; r < a.verify_bench + 2; r++) {
+        std::vector<int> order = widths;
+        if (v1) order.push_back(-1);
+        std::rotate(order.begin(), order.begin() + (r % order.size()), order.end());
+        for (int w : order) {
+          M->load_fixed(*S, f0.data(), pp);
+          M->load_pos(*S, 0, pp, p0.data());
+          const Times t0 = C.t;
+          const auto ts = clk::now();
+          if (w == 1) M->step(*S, t[0], want);
+          else {
+            const int n = w < 0 ? 1 : w;
+            if (!M->verify(*S, t.data(), n, want)) return die("verify-bench", "this model has no multi-position verify");
+            M->commit(*S, n);
+          }
+          const double ms = ms_since(ts);
+          if (r < 2) continue;
+          Acc& A = acc[w];
+          A.ms.push_back(ms);
+          const Times& t1 = C.t;
+          A.st.embed += t1.embed - t0.embed, A.st.attn_proj += t1.attn_proj - t0.attn_proj, A.st.attn_core += t1.attn_core - t0.attn_core;
+          A.st.attn_out += t1.attn_out - t0.attn_out, A.st.msg += t1.msg - t0.msg, A.st.router += t1.router - t0.router;
+          A.st.experts += t1.experts - t0.experts, A.st.wait += t1.wait - t0.wait, A.st.cache += t1.cache - t0.cache, A.st.pf += t1.pf - t0.pf;
+          A.st.head += t1.head - t0.head, A.st.misc += t1.misc - t0.misc, A.st.depth += t1.depth - t0.depth, A.st.ra += t1.ra - t0.ra;
+          A.res += (t1.bytes_res - t0.bytes_res) / 1e6, A.exp += (t1.bytes_exp - t0.bytes_exp) / 1e6;
+          A.n++;
+        }
+      }
+      M->load_fixed(*S, f0.data(), pp);
+      M->load_pos(*S, 0, pp, p0.data());
+      auto med = [](std::vector<double> v) { std::sort(v.begin(), v.end()); return v.empty() ? 0.0 : v[v.size() / 2]; };
+      const double base = acc.count(1) ? med(acc[1].ms) : 0;
+      std::ostringstream vb;
+      vb << std::setprecision(4) << ",\"verify_bench\":{\"rounds\":" << a.verify_bench << ",\"tokens\":[";
+      for (size_t i = 0; i < t.size(); i++) vb << (i ? "," : "") << t[i];
+      vb << "],\"by_width\":{";
+      bool first = true;
+      for (auto& kv : acc) {
+        const Acc& A = kv.second;
+        double mean = 0;
+        for (double x : A.ms) mean += x;
+        mean /= std::max<size_t>(1, A.ms.size());
+        const double m = med(A.ms);
+        vb << (first ? "" : ",") << "\"" << (kv.first == 1 ? std::string("step") : kv.first < 0 ? std::string("v1") : std::to_string(kv.first)) << "\":{\"ms_median\":" << m
+           << ",\"ms_mean\":" << mean << ",\"ratio_to_step\":" << (base > 0 ? m / base : 0) << ",\"res_mb\":" << A.res / A.n << ",\"exp_mb\":" << A.exp / A.n
+           << ",\"stages_ms\":{" << A.st.stages_json((double)A.n) << "}}";
+        first = false;
+        fprintf(stderr, "verify_bench %-4s median %7.2f ms  mean %7.2f  ratio %.3f  res %.0f MB  exp %.0f MB\n",
+                kv.first == 1 ? "step" : kv.first < 0 ? "v1" : std::to_string(kv.first).c_str(), m, mean, base > 0 ? m / base : 0, A.res / A.n, A.exp / A.n);
+      }
+      vb << "}}";
+      vbench_json = vb.str();
+      reset_stats();
+    }
     std::vector<int32_t> hist(prompt.begin(), prompt.end());
     hist.push_back(out.back());
     const std::vector<int> stops = a.stop_eos >= 0 ? std::vector<int>{a.stop_eos} : std::vector<int>{};
@@ -1499,7 +1642,7 @@ int main(int argc, char** argv) {
       if (lh.dump) fclose(lh.dump), lh.dump = nullptr;
       js << ",\"draft\":" << dj;
     }
-    js << vcheck_json;
+    js << vcheck_json << vbench_json;
     if (ra_ab_n[0] + ra_ab_n[1] > 0)
       js << ",\"ra_ab\":{\"tokens_off\":" << ra_ab_n[0] << ",\"ms_off\":" << ra_ab_ms[0] / std::max(1.0, ra_ab_n[0]) << ",\"wait_off\":"
          << ra_ab_wait[0] / std::max(1.0, ra_ab_n[0]) << ",\"tokens_on\":" << ra_ab_n[1] << ",\"ms_on\":" << ra_ab_ms[1] / std::max(1.0, ra_ab_n[1])

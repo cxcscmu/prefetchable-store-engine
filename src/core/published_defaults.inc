@@ -396,5 +396,184 @@ static const char* PUBLISHED_DEFAULTS = R"JSON({
     }
    }
   }
+ },
+ "qwen4_moe": {
+  "defaults": {
+   "carried": "carried from Qwen3.6-35B-A3B's published manifest (python/convert/qwen3_5_moe/moved-store.json, where its measurements are); not measured on this model",
+   "cross_token": null,
+   "eviction": "auto",
+   "names": {
+    "candidates": 16,
+    "rule": "confidence",
+    "tau": 0.5
+   },
+   "priority_reads": true,
+   "routers": [
+    "linear_k2",
+    "mlp_k2_h512"
+   ]
+  },
+  "drafting": {
+   "cost_prior": {
+    "measured": "base M4 MacBook Pro 16 GB, exact mode, 6.6 GB expert cache, 200-token greedy runs on a prose, a code and a chat prompt: compute of a verify pass of n positions over a plain step's (dmeng --verify-bench, warm cache: 1.04/1.33/1.72/2.11/2.76 at n = 1..5; 6..8 extrapolated), and a pass's wait for reads over a plain step's (dmeng --draft head --draft-fixed 1, verify names none: 4.9/4.5/4.6 at n = 2, 6.2/5.5/5.9 at n = 3; 4..8 extrapolated)",
+    "pass_ms_over_step_ms": [
+     0,
+     1.0,
+     1.33,
+     1.72,
+     2.11,
+     2.6,
+     3.05,
+     3.5,
+     3.95
+    ],
+    "wait_over_step_wait": [
+     0,
+     1.0,
+     4.6,
+     5.9,
+     7.2,
+     8.5,
+     9.8,
+     11.1,
+     12.4
+    ]
+   },
+   "head_rule": "cost"
+  },
+  "modes": {
+   "exact": {
+    "engine": "lossless"
+   },
+   "fast": {
+    "engine": "approx:drop:w=0.15"
+   }
+  },
+  "prefill": {
+   "apart": 1,
+   "chunk": 512,
+   "dn_rows": 64,
+   "drop_upto": 64,
+   "gpu_min": 64,
+   "gpu_min_wave": 128,
+   "join": 0,
+   "lend": 1,
+   "pack_min": 1,
+   "scratch_mb": 768,
+   "short_names": "router",
+   "span": 8192,
+   "waves": true,
+   "whole_from": 1000
+  },
+  "profiles": {
+   "mac": {
+    "cache": "auto",
+    "carried": "carried from Qwen3.6-35B-A3B's published manifest (python/convert/qwen3_5_moe/moved-store.json, where its measurements are); not measured on this model",
+    "drafts": {
+     "head": true,
+     "lookup": false,
+     "max": 3
+    },
+    "mode": "exact",
+    "modes": {
+     "fast": {
+      "resident": "resident_q4m"
+     }
+    },
+    "names": {
+     "candidates": 16,
+     "rule": "confidence",
+     "tau": 0.5
+    },
+    "prefill": {
+     "apart": 0
+    },
+    "prefill_gpu": {
+     "experts": 0.4,
+     "projections": 0.4
+    },
+    "resident": "resident_q8",
+    "run_ahead": {
+     "depth": 1,
+     "picks": 8
+    }
+   },
+   "phone": {
+    "cache": "slab",
+    "carried": "carried from Qwen3.6-35B-A3B's published manifest (python/convert/qwen3_5_moe/moved-store.json, where its measurements are); not measured on this model",
+    "drafts": {
+     "head": false,
+     "lookup": false
+    },
+    "min_available_gb": 5.0,
+    "mode": "fast",
+    "names": {
+     "candidates": 16,
+     "rule": "confidence",
+     "tau": 0.5
+    },
+    "prefill_gpu": {
+     "experts": 0.65,
+     "projections": 0.65
+    },
+    "readers": 8,
+    "resident": "resident_q8",
+    "run_ahead": {
+     "budget": 0.2,
+     "depth": 1,
+     "modes": [
+      "exact"
+     ],
+     "picks": 8,
+     "sat_skip": true
+    }
+   },
+   "phone-small": {
+    "cache": "slab",
+    "carried": "carried from Qwen3.6-35B-A3B's published manifest (python/convert/qwen3_5_moe/moved-store.json, where its measurements are); not measured on this model",
+    "ctx": {
+     "positions": 16384
+    },
+    "drafts": {
+     "head": false,
+     "lookup": false
+    },
+    "mode": "fast",
+    "modes": {
+     "fast": {
+      "engine": "approx:drop:w=0.10"
+     }
+    },
+    "names": {
+     "exact": {
+      "candidates": 16,
+      "rule": "confidence",
+      "tau": 0.5
+     },
+     "fast": {
+      "m": 3,
+      "rule": "top"
+     }
+    },
+    "prefill": {
+     "apart": 1
+    },
+    "prefill_gpu": {
+     "experts": 0.65,
+     "projections": 0.65
+    },
+    "readers": 8,
+    "resident": "resident_q4",
+    "run_ahead": {
+     "budget": 0.2,
+     "depth": 1,
+     "modes": [
+      "exact"
+     ],
+     "picks": 8,
+     "sat_skip": true
+    }
+   }
+  }
  }
 })JSON";

@@ -4,8 +4,11 @@
 // format come from the step's MoeView and the store's record formats.
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstring>
 #include <cstdlib>
+#include <fcntl.h>
+#include <unistd.h>
 
 #include <arm_neon.h>
 
@@ -33,6 +36,7 @@ constexpr int MAXK = 16;
 // ------------------------------------------------------------------------------------------------ fast mode's rule
 void Approx::reset_stats() {
   steps = w_replaced = n_replaced = n_read_now = w_read_now = n_late_waited = n_late_dropped = 0;
+  n_full = n_lite = n_lite_read = 0;
   steps_replaced = w_replaced_max = 0;
   for (auto& h : w_hist) h = 0;
   w_tok_cur = 0;
@@ -43,10 +47,20 @@ bool Approx::preset(const std::string& spec) {
   // drop[:k=v...]: the leave-out rule, then its threshold by key (a model's manifest declares fast mode this way): w =
   // read_w; Flash-Next's capped form also mass = read_mass and late = -1 (a light pick in flight is not waited for)
   const size_t c = spec.find(':');
-  if (spec.substr(0, c) != "drop") return false;
+  const std::string rule = spec.substr(0, c);
+  if (rule != "drop" && rule != "mix") return false;
+  mix = rule == "mix";
+  w8 = 0.25, share = 0.5, k8 = 1, k8n = 2;
   late_ms = 1000;  // a missing pick of weight <= 0.1 is left out (no substitute, no renormalisation of the kept weights);
   read_w = 0.1;    // a pick in flight is waited for
   read_mass = 2;
+  sticky_beta = 0;
+  sticky_depth = 0;
+  k1 = 0;
+  sticky_unbiasw = 1;
+  prog_fine = 0;
+  gate_thr = 0;
+  dynk_thr = 0;
   for (size_t i = c == std::string::npos ? spec.size() : c + 1; i < spec.size();) {
     size_t j = spec.find(':', i);
     if (j == std::string::npos) j = spec.size();
@@ -59,7 +73,18 @@ bool Approx::preset(const std::string& spec) {
     if (end == kv.c_str() + q + 1 || *end) return false;
     if (k == "w") read_w = v;
     else if (k == "mass") read_mass = v;
+    else if (mix && k == "w8") w8 = v;
+    else if (mix && k == "k8" && v >= 0 && v == std::floor(v)) k8 = (int)v;
+    else if (mix && k == "k8n" && v >= 0 && v == std::floor(v)) k8n = (int)v;
+    else if (mix && k == "share" && v > 0 && v < 1) share = v;
     else if (k == "late" && (v < 0 || v >= 1000)) late_ms = v;  // waited for (>= 1000, the default) or not (< 0)
+    else if (k == "beta" && v >= 0) sticky_beta = v;
+    else if (k == "depth" && (v == 0 || v == 1)) sticky_depth = (int)v;
+    else if (k == "k1" && v >= 0 && v <= MAXK && v == std::floor(v)) k1 = (int)v;
+    else if (k == "unbiasw" && (v == 0 || v == 1)) sticky_unbiasw = (int)v;
+    else if (k == "prog" && v >= 0 && v <= MAXK && v == std::floor(v)) prog_fine = (int)v;
+    else if (k == "gate" && v >= 0 && v <= 1) gate_thr = v;
+    else if (k == "dynk" && v > 0 && v <= 1) dynk_thr = v;
     else return false;
     i = j + 1;
   }
@@ -77,7 +102,10 @@ const char* Approx::presets_help() {
   return "drop (a missing pick of released weight <= 0.1 is left out: no substitute, the kept picks keep their released "
          "weights; a heavier one is read and waited for; a pick whose read is in flight is waited for), followed by :w=W "
          "for another weight; Flash-Next's capped form adds :mass=M:late=-1 (then the heaviest missing picks are read until "
-         "those left out weigh <= M; a light pick in flight is left out)";
+         "those left out weigh <= M; a light pick in flight is left out); or mix[:w=W][:w8=X][:k8=K][:k8n=K][:share=F] (a "
+         "folder with light copies of its experts: a missing pick in the top K (1) or of weight > X (0.25) is read in full, "
+         "another one computed from its light copy, held or read when its weight > W (0.1), else left out; names ranked "
+         ">= k8n (2) read light copies; F (0.5) of the expert budget holds light copies)";
 }
 
 // ------------------------------------------------------------------------------------------------ setup
@@ -91,6 +119,7 @@ bool Core::set_option(const std::string& name, const std::string& value, std::st
 bool Core::init(const ModelInfo& info, const CoreOpts& opts, const std::string& dir, std::string& err) {
   mi = info;
   o = opts;
+  dir_ = dir;
   H = mi.hidden;
   NE = mi.experts;
   K = mi.top_k;
@@ -190,12 +219,20 @@ bool Core::init(const ModelInfo& info, const CoreOpts& opts, const std::string& 
   nwait_unnamed_step.assign(steps, 0);
   holds.assign(mi.layers, {});
   used_tok.assign(mi.layers, {});
+  if (const char* cp = getenv("DMENG_COMP_PATH")) {
+    comp.load(cp, mi.layers, H);
+  } else {
+    comp.load(dir + "/comp.bin", mi.layers, H);
+  }
   return true;
 }
 
 void Core::reset_stats() {
   cache.st = CacheStats();
   ns.reset_stats();
+  lite.n_hit = lite.n_late = lite.n_read = lite.n_pf_issued = lite.n_pf_dropped = lite.n_pf_unused_evicted = lite.n_dropped_for_full = 0;
+  lite.bytes_urgent = lite.bytes_pf = 0;
+  lite.wait_ms = 0;
   std::fill(wait_step.begin(), wait_step.end(), 0.0);
   std::fill(miss_step.begin(), miss_step.end(), 0);
   std::fill(wait_unnamed_step.begin(), wait_unnamed_step.end(), 0.0);
@@ -305,23 +342,47 @@ void Core::route(const MoeView& v, int step) {
   float* w = pw.data() + (size_t)step * K;
   for (int e = 0; e < NE; e++) ord[e] = e;
   const bool forced = force && pos < force_n;
+  static thread_local std::vector<float> lg_raw;
+  const bool do_sticky = ns.on && ns.sticky_beta > 0 && !forced;
+  const bool unbias_w = do_sticky && ns.sticky_unbiasw != 0;
+  float bL = 0.f;
+  if (do_sticky) {
+    const int L = mi.step_layer[step];
+    const float scale = !ns.sticky_depth ? 1.0f :
+        (L < mi.layers / 4 ? 0.70f : L < mi.layers / 2 ? 0.85f : L < (3 * mi.layers) / 4 ? 1.35f : 1.00f);
+    bL = (float)(ns.sticky_beta * scale);
+  }
   if (v.rule == MoeView::SOFTMAX_TOPK_RENORM) {
     // softmax over all experts (sum in double), top-K (ties: lower index), renormalised
+    if (do_sticky) {
+      if (unbias_w) lg_raw.assign(lg.begin(), lg.begin() + NE);
+      const int L = mi.step_layer[step];
+      for (int e = 0; e < NE; e++) {
+        const int s = cache.slot_of(L, e);
+        if (s >= 0 && cache.ready(L, s)) lg[e] += bL;
+      }
+    }
+    std::partial_sort(ord.begin(), ord.begin() + K, ord.end(),
+                      [&](int a, int b) { return lg[a] > lg[b] || (lg[a] == lg[b] && a < b); });
+    if (do_sticky && unbias_w) std::copy(lg_raw.begin(), lg_raw.end(), lg.begin());
     float mx = -INFINITY;
     for (int e = 0; e < NE; e++) mx = std::max(mx, lg[e]);
     double zsum = 0;
     for (int e = 0; e < NE; e++) zsum += std::exp((double)(lg[e] - mx));
     mx_ = mx;
     zsum_ = zsum;
-    std::partial_sort(ord.begin(), ord.begin() + K, ord.end(),
-                      [&](int a, int b) { return lg[a] > lg[b] || (lg[a] == lg[b] && a < b); });
     shw_ = v.shared ? sigm(lg[NE]) : 0.f;
   } else {
     // sigmoid scores (the stable form), top-K of score + bias (ties: lower index), renormalised x route scale
+    const int L = mi.step_layer[step];
     for (int e = 0; e < NE; e++) {
       float yv = 1.f / (1.f + std::exp(std::fabs(lg[e])));
       sc[e] = lg[e] < 0 ? yv : 1.f - yv;
       bz[e] = sc[e] + v.router_bias[e];
+      if (do_sticky) {
+        const int s = cache.slot_of(L, e);
+        if (s >= 0 && cache.ready(L, s)) bz[e] += bL;
+      }
     }
     std::partial_sort(ord.begin(), ord.begin() + K, ord.end(),
                       [&](int a, int b) { return bz[a] > bz[b] || (bz[a] == bz[b] && a < b); });
@@ -847,8 +908,41 @@ void Core::moe_step(int step, const float* x, float* y, const MoeView& v) {
   if (pick_log) log_picks(pos, step, picks.data() + (size_t)step * K);
   t.router += ms_since(t0);
   if (cancel_stale) cache.cancel_stale(now(step) - 1);
+  if (ns.mix && !mix_tried_) mix_setup();
   if (ns.on && !(force && pos < force_n)) approx(step, x, y, v);
   else lossless(step, x, y, v);
+}
+
+// The mix rule's light copies (LiteStore), set up at its first step: `share` of the expert budget moves from the main
+// cache to the copies (a later run-time budget is applied to the main cache less the copies' bytes), the copies' reads
+// go through the main cache's readers as one more pool, and lower-ranked names go to the copies. Without light copies
+// in the folder the rule is the drop rule (said once).
+void Core::mix_setup() {
+  mix_tried_ = true;
+  const ExpertFormat& LF = mi.lite;
+  std::string err;
+  if (!LF.rec || mi.lite_layer_file.empty()) err = "this folder declares no light copies (manifest experts.lite)";
+  else if (cache.npools >= Cache::MAXP) err = "no reader pool left for the light copies";
+  else if (cache.mem == Mem::FILE) err = "not with --mem file";
+  if (err.empty()) {
+    const int64_t B = cache.budget_bytes();
+    lite.split = cache.split;
+    lite.skip_reads = cache.skip_reads;
+    lite.half_life = cache.half_life;
+    if (lite.init(mi.layers, NE, K, dir_, mi.lite_layer_file, LF.rec, (int64_t)(ns.share * (double)B), cache.mem, err)) {
+      lite.pool_id = cache.npools;
+      lite.rd = &cache.rd;
+      cache.pend_[lite.pool_id] = lite.pending.get();
+      cache.set_budget(B - lite.bytes());
+      cache.apply_budget();
+      cache.budget_reserved = lite.bytes();
+      cache.lite = &lite;
+      cache.lite_k8n = ns.k8n;
+      return;
+    }
+  }
+  fprintf(stderr, "dmeng: approx:mix: %s: the drop rule only (approx:drop:w=%g)\n", err.c_str(), ns.read_w);
+  ns.mix = false;
 }
 
 void Core::lossless(int step, const float* x, float* y, const MoeView& v) {
@@ -940,6 +1034,7 @@ void Core::lossless(int step, const float* x, float* y, const MoeView& v) {
         } else if (!cache.ready(L, sl[j])) {
           continue;
         }
+        if (cache.two_plane) cache.ensure_full(L, sl[j]);
         F.mats(cache.rec(L, sl[j]), jb[n].gu, jb[n].up, jb[n].dn);
         jb[n].inter = F.I;
         jb[n].slot_out = j;
@@ -1028,11 +1123,12 @@ void Core::ra_predict(int step, const MoeView& v, const bool* done, const float*
   ra.pslot.assign(ra.pred.size(), -1);
   // fast mode: name only what the real pass would read, by the mode's own rule on the speculative routing weights (a
   // missing pick of weight > read_w, then the largest missing until the missing weight <= read_mass); exact: all
-  bool nm[2 * MAXK + 64];
+  bool nm[2 * MAXK + 64], heavy[2 * MAXK + 64];  // heavy: the mix rule reads it in full (top k8, or weight > w8)
   const int npn = std::min<int>(std::min<int>((int)ra.pred.size(), ra_k), 2 * MAXK + 64);
-  for (int i = 0; i < npn; i++) nm[i] = true;
+  for (int i = 0; i < npn; i++) nm[i] = true, heavy[i] = i < ns.k8;
   if (ns.on && npn > 0 && (int)ra_lgv.size() >= NE) {
-    const int kk = std::min(K, npn);
+    const int k_eff = (ns.k1 > 0 && ns.k1 < K) ? ns.k1 : K;
+    const int kk = std::min(k_eff, npn);
     double fr[MAXK];
     if (v.rule == MoeView::SOFTMAX_TOPK_RENORM) {
       float mx = -INFINITY;
@@ -1067,12 +1163,15 @@ void Core::ra_predict(int step, const MoeView& v, const bool* done, const float*
     for (int i = 0; i < npn; i++) {
       nm[i] = i < kk && must[i];
       if (!nm[i] && ra.absent[ra.pred[i]]) ra.withheld += 1;
+      heavy[i] = i < ns.k8 || (i < kk && fr[i] > ns.w8);
     }
   }
   const long abs = now(s1);
   for (size_t i = 0; i < ra.pred.size() && (int)i < ra_k; i++)
     if (ra.absent[ra.pred[i]] && nm[i]) {
+      if (cache.lite) cache.name_rank = heavy[i] ? -1 : 1 << 20;  // the mix rule: a light pick's name reads its light copy
       ra.pslot[i] = cache.name(L1, ra.pred[i], abs, ra_reserve);
+      cache.name_rank = -1;
       ra.issued += ra.pslot[i] >= 0;
       ra.refused += ra.pslot[i] < 0;
     }
@@ -1138,6 +1237,13 @@ std::string Core::ra_json() const {
            ra.events, ra.ms / ev, ra.ms, ra.aborted, ra.over_ms, ra.top8 / std::max(1.0, ra.top8_n), ra.would_read, ra.found,
            ra.found / std::max(1.0, ra.would_read), ra.lead_ms / std::max(1.0, ra.found), ra.issued, ra.refused, ra.wasted, ra.withheld, ra.skip_budget, ra.skip_sat);
   std::string out = b;
+  if (cra_events > 0) {  // the verify passes' run-ahead
+    out.pop_back();
+    char c[256];
+    snprintf(c, sizeof c, ",\"verify\":{\"events\":%.0f,\"ms_total\":%.1f,\"positions\":%.0f,\"named\":%.0f,\"aborted\":%.0f}}", cra_events,
+             cra_ms, cra_pos, cra_named, cra_aborted);
+    out += c;
+  }
   {
     out.pop_back();
     char c[384];
@@ -1174,19 +1280,44 @@ void Core::approx(int step, const float* x, float* y, const MoeView& v) {
   const int32_t* pk = picks.data() + (size_t)step * K;
   const float* pwl = pw.data() + (size_t)step * K;
   const float wscale = v.rule == MoeView::SOFTMAX_TOPK_RENORM ? 1.f : v.route_scale;
+  int k_eff = (ns.k1 > 0 && ns.k1 < K) ? ns.k1 : K;
+  if (ns.dynk_thr > 0) {
+    double ds = 1.0;
+    if (ns.sticky_depth) {
+      const double q = (double)L / std::max(1, mi.layers);
+      ds = q < 0.25 ? 0.5 : (q < 0.50 ? 1.0 : (q < 0.75 ? 1.5 : 1.0));
+    }
+    const double tau_L = std::min(0.995, ns.dynk_thr / std::max(0.5, ds));
+    double csum = 0;
+    int kd = 0;
+    for (int j = 0; j < k_eff; j++) {
+      if (csum >= tau_L && kd > 0) break;
+      csum += pwl[j] / wscale;
+      kd++;
+    }
+    k_eff = std::max(1, kd);
+  }
   auto& S = cache.st;
   if (cache.learn_on) cache.learn_use(L, pk, tok_clock);
-  if (cache.hazard_evict) cache.pre_use(L, pk, K, tok_clock);
+  if (cache.hazard_evict) cache.pre_use(L, pk, k_eff, tok_clock);
   struct Ch {
     int e, rank, slot, row;
-    int kind;  // 0 landed, 1 in flight and waited for, 3 read now
+    int kind;  // 0 landed, 1 in flight and waited for, 3 read now; the mix rule's light copy: 4 held, 5 read now
     bool done;
+    int ls = -1;  // the light copy's slot (kinds 4, 5)
   };
+  const bool mix = ns.mix && cache.lite;
   Ch ch[MAXK];
   int stt[MAXK];
   bool must[MAXK] = {false}, dropped[MAXK] = {false};
   double frac[MAXK];
-  for (int j = 0; j < K; j++) {
+  for (int j = k_eff; j < K; j++) {
+    stt[j] = 0;
+    dropped[j] = true;
+    frac[j] = pwl[j] / wscale;
+    ch[j] = {pk[j], j, -1, j, 0, true};
+  }
+  for (int j = 0; j < k_eff; j++) {
     const int e = pk[j];
     frac[j] = pwl[j] / wscale;
     int s = cache.slot_for_use(L, e);
@@ -1211,17 +1342,20 @@ void Core::approx(int step, const float* x, float* y, const MoeView& v) {
     }
     ch[j] = {e, j, s, j, 0, false};
   }
+  const bool gate_easy = ns.gate_thr > 0 && frac[0] >= ns.gate_thr;
+  const int gate_keep = std::max(1, ns.prog_fine);
   // the guarantees
   double miss_mass = 0;
   for (int j = 0; j < K; j++)
     if (stt[j]) {
+      if (gate_easy && j >= gate_keep) continue;
       if (frac[j] > ns.read_w) must[j] = true;
       else miss_mass += frac[j];
     }
   while (miss_mass > ns.read_mass) {
     int b = -1;
     for (int j = 0; j < K; j++)
-      if (stt[j] && !must[j] && (b < 0 || frac[j] > frac[b])) b = j;
+      if (stt[j] && !must[j] && !(gate_easy && j >= gate_keep) && (b < 0 || frac[j] > frac[b])) b = j;
     if (b < 0) break;
     must[b] = true;
     miss_mass -= frac[b];
@@ -1238,8 +1372,33 @@ void Core::approx(int step, const float* x, float* y, const MoeView& v) {
         cache.unpin(L, ch[j].slot);
         ns.n_late_dropped++;
       }
-    } else if (must[j]) {
+    } else if (mix && !(j < ns.k8 || frac[j] > ns.w8) && (lite.slot_of(L, pk[j]) >= 0 || must[j])) {
+      // the mix rule: a light pick from its light copy, held (landed or in flight) or read now
+      int ls = lite.slot_of(L, pk[j]);
+      bool fresh = false;
+      if (ls >= 0) {
+        lite.s[ls].pins++;
+        (lite.ready(ls) ? lite.n_hit : lite.n_late)++;
+      } else {
+        ls = lite.take(L, pk[j], now(step));
+        fresh = ls >= 0;
+        if (fresh) ns.n_lite_read++;
+      }
+      if (ls >= 0) {
+        ch[j].ls = ls;
+        ch[j].kind = fresh ? 5 : 4;
+      } else {  // (every light slot of the layer pinned: read in full)
+        cache.want_coarse = (ns.prog_fine > 0 && j >= ns.prog_fine);
+        ch[j].slot = take_slot(L, pk[j], step);
+        cache.want_coarse = false;
+        ch[j].kind = 3;
+        ns.n_read_now++;
+        ns.w_read_now += frac[j];
+      }
+    } else if (must[j] || (mix && (j < ns.k8 || frac[j] > ns.w8))) {  // (mix: a heavy pick is read in full)
+      cache.want_coarse = (ns.prog_fine > 0 && j >= ns.prog_fine);
       ch[j].slot = take_slot(L, pk[j], step);
+      cache.want_coarse = false;
       ch[j].kind = 3;
       ns.n_read_now++;
       ns.w_read_now += frac[j];
@@ -1264,8 +1423,23 @@ void Core::approx(int step, const float* x, float* y, const MoeView& v) {
     for (int i = 0; i < K; i++) {
       Ch& q = ch[i];
       if (q.done || dropped[i]) continue;
+      if (q.ls >= 0) {  // a light copy
+        if (!lite.ready(q.ls)) continue;
+        mi.lite.mats(lite.rec_of(q.ls), jb[n].gu, jb[n].up, jb[n].dn);
+        jb[n].inter = F.I;
+        jb[n].slot_out = q.row;
+        n++;
+        q.done = true;
+        continue;
+      }
       if (!cache.ready(L, q.slot)) continue;
+      if (cache.two_plane && (ns.prog_fine == 0 || q.rank < ns.prog_fine)) cache.ensure_full(L, q.slot);
       F.mats(cache.rec(L, q.slot), jb[n].gu, jb[n].up, jb[n].dn);
+      if (ns.prog_fine > 0 && q.rank >= ns.prog_fine && jb[n].gu.kind == Weight::AFF4) {
+        jb[n].gu.kind = Weight::AFF4_MSB2;
+        if (jb[n].up.kind == Weight::AFF4) jb[n].up.kind = Weight::AFF4_MSB2;
+        jb[n].dn.kind = Weight::AFF4_MSB2;
+      }
       jb[n].inter = F.I;
       jb[n].slot_out = q.row;
       n++;
@@ -1279,12 +1453,19 @@ void Core::approx(int step, const float* x, float* y, const MoeView& v) {
     int wj = -1;
     for (int j = 0; j < K; j++) {
       dn[j] = ch[j].done;
-      if (wj < 0 && !dropped[j] && !ch[j].done && !cache.ready(L, ch[j].slot)) wj = j;
+      if (wj < 0 && !dropped[j] && !ch[j].done && (ch[j].ls >= 0 ? !lite.ready(ch[j].ls) : !cache.ready(L, ch[j].slot))) wj = j;
     }
-    if (wj >= 0) ra_predict(step, v, dn, pwl, cache.pending_of(L, ch[wj].slot));
+    if (wj >= 0) ra_predict(step, v, dn, pwl, ch[wj].ls >= 0 ? &lite.pending[ch[wj].ls] : cache.pending_of(L, ch[wj].slot));
   }
   for (int j = 0; j < K; j++) {
     Ch& q = ch[j];
+    if (!dropped[j] && !q.done && q.ls >= 0) {  // a light copy in flight
+      const double w0 = lite.wait_ms;
+      lite.wait(q.ls);
+      S.wait_ms += lite.wait_ms - w0;
+      (q.kind == 5 ? S.wait_ms_miss : S.wait_ms_late) += lite.wait_ms - w0;
+      continue;
+    }
     if (dropped[j] || q.done || (q.kind != 1 && q.kind != 3)) continue;
     if (q.kind == 1 && !cache.ready(L, q.slot)) ns.n_late_waited++;
     const double w0 = S.wait_ms;
@@ -1294,18 +1475,22 @@ void Core::approx(int step, const float* x, float* y, const MoeView& v) {
   run_pass(false);
   // the kept released picks in the released ranking's order, with their released weights (equal to weights() when nothing
   // was left out), fixed-order combination
-  int set[MAXK], rows[MAXK], slots[MAXK], nf = 0;
+  int set[MAXK], rows[MAXK], slots[MAXK], nf = 0, nmain = 0, nlite = 0;
   float wf[MAXK];
   for (int j = 0; j < K; j++)
     if (!dropped[j]) {
       set[nf] = ch[j].e;
       rows[nf] = ch[j].row;
-      slots[nf] = ch[j].slot;
+      if (ch[j].ls < 0) slots[nmain++] = ch[j].slot;  // (the main cache's slots: finish_step)
+      else nlite++;
       wf[nf++] = pwl[j];
     }
-  t.bytes_exp += (double)nf * F.touched;
+  t.bytes_exp += (double)nmain * F.touched + (double)nlite * mi.lite.touched;
+  ns.n_full += nmain;
+  ns.n_lite += nlite;
   stage_mark(ST_MOE_COMBINE);
   combine(v, wf, rows, nf, shw_, y);
+  if (comp.loaded) comp.add(L, x, y);
   for (int i = 0; i < nf && i < K; i++) {
     used[(size_t)step * K + i] = set[i];
     uw[(size_t)step * K + i] = wf[i];
@@ -1323,7 +1508,16 @@ void Core::approx(int step, const float* x, float* y, const MoeView& v) {
     for (int i = 0; i < nf; i++) ut.push_back(set[i]);
   }
   stage_mark(ST_MOE_CACHE);
-  finish_step(step, slots, nf);
+  finish_step(step, slots, nmain);
+  if (mix)
+    for (int j = 0; j < K; j++) {
+      if (!dropped[j] && ch[j].ls >= 0) {
+        lite.use(ch[j].ls, tok_clock);
+        lite.unpin(ch[j].ls);
+      } else if (!dropped[j] && ch[j].kind == 3) {
+        lite.drop(L, ch[j].e);  // a full record read: its light copy's slot is free for another
+      }
+    }
   ns.steps++;
   int nrep = 0;
   for (int j = 0; j < K; j++)
@@ -1350,6 +1544,75 @@ void Core::approx(int step, const float* x, float* y, const MoeView& v) {
     t.pf += ms_since(tp);
   }
   t.cache += ms_since(t3);
+}
+
+bool Core::ResComp::load(const std::string& path, int expect_nl, int expect_d) {
+  loaded = false;
+  int fd = open(path.c_str(), O_RDONLY);
+  if (fd < 0) return false;
+  uint32_t hdr[4] = {0, 0, 0, 0};
+  if (pread(fd, hdr, sizeof(hdr), 0) != (ssize_t)sizeof(hdr) || hdr[0] != 0x444D4331u ||
+      (int)hdr[1] != expect_nl || (int)hdr[2] != expect_d || hdr[3] == 0) {
+    close(fd);
+    return false;
+  }
+  nl = (int)hdr[1];
+  d = (int)hdr[2];
+  inter = (int)hdr[3];
+  const size_t n_elems = (size_t)nl * 3 * (size_t)inter * (size_t)d;
+  w.resize(n_elems);
+  size_t got = 0, want = n_elems * sizeof(_Float16);
+  uint8_t* dst = (uint8_t*)w.data();
+  while (got < want) {
+    ssize_t r = pread(fd, dst + got, want - got, (off_t)sizeof(hdr) + (off_t)got);
+    if (r <= 0) break;
+    got += (size_t)r;
+  }
+  close(fd);
+  if (got != want) {
+    w.clear();
+    return false;
+  }
+  loaded = true;
+  return true;
+}
+
+void Core::ResComp::add(int L, const float* x, float* y) const {
+  if (!loaded || L < 0 || L >= nl) return;
+  const size_t mat_elems = (size_t)inter * (size_t)d;
+  const _Float16* wg = w.data() + (size_t)L * 3 * mat_elems;
+  const _Float16* wu = wg + mat_elems;
+  const _Float16* wd = wu + mat_elems;
+  static thread_local std::vector<float> act;
+  act.resize(inter);
+  const int d4 = d & ~3;
+  for (int i = 0; i < inter; i++) {
+    const _Float16* gr = wg + (size_t)i * d;
+    const _Float16* ur = wu + (size_t)i * d;
+    float32x4_t vg = vdupq_n_f32(0.f), vu = vdupq_n_f32(0.f);
+    for (int j = 0; j < d4; j += 4) {
+      float32x4_t vx = vld1q_f32(x + j);
+      vg = vfmaq_f32(vg, vx, vcvt_f32_f16(vld1_f16((const __fp16*)(gr + j))));
+      vu = vfmaq_f32(vu, vx, vcvt_f32_f16(vld1_f16((const __fp16*)(ur + j))));
+    }
+    float sg = vaddvq_f32(vg), su = vaddvq_f32(vu);
+    for (int j = d4; j < d; j++) {
+      sg += x[j] * (float)gr[j];
+      su += x[j] * (float)ur[j];
+    }
+    act[i] = (sg / (1.f + std::exp(-sg))) * su;
+  }
+  for (int j = 0; j < d; j++) {
+    const _Float16* dr = wd + (size_t)j * inter;
+    float32x4_t vd = vdupq_n_f32(0.f);
+    const int i4 = inter & ~3;
+    for (int i = 0; i < i4; i += 4) {
+      vd = vfmaq_f32(vd, vld1q_f32(act.data() + i), vcvt_f32_f16(vld1_f16((const __fp16*)(dr + i))));
+    }
+    float sd = vaddvq_f32(vd);
+    for (int i = i4; i < inter; i++) sd += act[i] * (float)dr[i];
+    y[j] += sd;
+  }
 }
 
 }  // namespace dm

@@ -37,10 +37,10 @@ endif()
 add_library(dmengcore STATIC
   src/core/kernels.cpp src/core/pool.cpp src/core/weights.cpp src/core/store.cpp src/core/moe.cpp src/core/moe_chunk.cpp src/core/greedy_head.cpp src/core/screen_head.cpp
   src/core/address.cpp src/core/planner.cpp src/core/prefill.cpp src/core/presets.cpp src/core/sampler.cpp src/core/draft.cpp src/core/model_lm.cpp src/core/kernels_batch.cpp src/core/kernels_sme.cpp
-  src/core/gpu_check.cpp src/core/gpu_split.cpp src/core/rowstore.cpp
+  src/core/gpu_check.cpp src/core/gpu_split.cpp src/core/rowstore.cpp src/core/lite.cpp
   src/models/registry.cpp src/models/common/gdn.cpp src/models/qwen3_5_moe/qwen3_5_moe.cpp src/models/qwen3_5_moe/prefill.cpp src/models/qwen3_5_moe/verify.cpp
   src/models/inkling2_loop/inkling2_loop.cpp src/models/inkling2_loop/ink_draft.cpp
-  src/models/qwen4_exp/qwen4_exp.cpp src/models/qwen4_exp/prefill.cpp)
+  src/models/qwen4_exp/qwen4_exp.cpp src/models/qwen4_exp/prefill.cpp src/models/qwen4_exp/mtp.cpp)
 target_include_directories(dmengcore PUBLIC include)
 target_link_libraries(dmengcore PUBLIC msfmt)
 target_include_directories(dmengcore PRIVATE src/format)
@@ -56,9 +56,9 @@ endif()
 if(DM_METAL)
   enable_language(OBJCXX)
   set(CMAKE_OBJCXX_FLAGS_RELEASE "-O3 -DNDEBUG")
-  target_sources(dmengcore PRIVATE src/core/gpu_gemm.mm src/core/gpu_half.mm)
+  target_sources(dmengcore PRIVATE src/core/gpu_gemm.mm src/core/gpu_half.mm src/models/qwen4_exp/gpu_decode.mm)
   set_target_properties(dmengcore PROPERTIES OBJCXX_STANDARD 17 OBJCXX_STANDARD_REQUIRED ON)
-  set_source_files_properties(src/core/gpu_gemm.mm src/core/gpu_half.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+  set_source_files_properties(src/core/gpu_gemm.mm src/core/gpu_half.mm src/models/qwen4_exp/gpu_decode.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
   target_compile_definitions(dmengcore PRIVATE DM_METAL=1)
   target_link_libraries(dmengcore PUBLIC "-framework Metal" "-framework Foundation")
   # the GPU kernels against the CPU kernels, bit for bit, on random data (no model): tests/kernels/gpu_gemm_check.cpp
@@ -70,6 +70,11 @@ if(DM_METAL)
   target_link_libraries(gpu_half_check PRIVATE dmengcore)
   target_compile_options(gpu_half_check PRIVATE ${DM_ARCH})
   target_compile_definitions(gpu_half_check PRIVATE DM_METAL=1)
+  # Paper 2 Step 2A: whole-pass & per-layer Metal GPU verify benchmark on Qwen3.8-Flash-Next (180B) shapes
+  add_executable(bench_verify_180b tests/kernels/bench_verify_180b.cpp)
+  target_link_libraries(bench_verify_180b PRIVATE dmengcore)
+  target_compile_options(bench_verify_180b PRIVATE ${DM_ARCH})
+  target_compile_definitions(bench_verify_180b PRIVATE DM_METAL=1)
 endif()
 # A counting build: per-thread instructions and cycles of the pool's work, the main thread's serial work and its
 # spin-waits (macOS thread_selfcounts), printed to stderr at exit when DM_COUNTS is set (see bench/README.md).
@@ -130,6 +135,11 @@ add_executable(expert_users tests/kernels/expert_users.cpp)
 target_link_libraries(expert_users PRIVATE dmengcore)
 target_compile_options(expert_users PRIVATE ${DM_ARCH} -Wall)
 
+# the FP8 block kernels against their definition: dequantised weights bit for bit, multi == one-vector (tests/kernels/fp8b_check.cpp)
+add_executable(fp8b_check tests/kernels/fp8b_check.cpp)
+target_link_libraries(fp8b_check PRIVATE dmengcore)
+target_compile_options(fp8b_check PRIVATE ${DM_ARCH} ${DM_CONTRACT} -Wall)
+
 # the one-vector NVFP4 I16 kernel against the v1 kernel it replaced, bit for bit (tests/kernels/nv_i16_check.cpp)
 add_executable(nv_i16_check tests/kernels/nv_i16_check.cpp)
 target_link_libraries(nv_i16_check PRIVATE dmengcore)
@@ -148,6 +158,11 @@ add_executable(bench_kmulti_nv tests/kernels/bench_kmulti_nv.cpp)
 target_link_libraries(bench_kmulti_nv PRIVATE dmengcore)
 target_compile_options(bench_kmulti_nv PRIVATE ${DM_ARCH} ${DM_CONTRACT} -Wall)
 
+# a verify pass's products over n = 1..8 positions per kernel, Qwen4-35B-A3B's shapes (tests/kernels/bench_vmulti.cpp)
+add_executable(bench_vmulti tests/kernels/bench_vmulti.cpp)
+target_link_libraries(bench_vmulti PRIVATE dmengcore)
+target_compile_options(bench_vmulti PRIVATE ${DM_ARCH} ${DM_CONTRACT} -Wall)
+
 # the in-memory 8-bit matrices' decode fork-joins, Flash-Next's shapes beside the 35B's (tests/kernels/bench_mats.cpp)
 add_executable(bench_mats tests/kernels/bench_mats.cpp)
 target_link_libraries(bench_mats PRIVATE dmengcore)
@@ -161,3 +176,16 @@ target_compile_options(bench_norms PRIVATE ${DM_ARCH} ${DM_CONTRACT} -Wall)
 add_executable(bench_kmulti_sme4 tests/kernels/bench_kmulti_sme4.cpp)
 target_link_libraries(bench_kmulti_sme4 PRIVATE dmengcore)
 target_compile_options(bench_kmulti_sme4 PRIVATE ${DM_ARCH} ${DM_CONTRACT} -Wall)
+
+# Paper 2 Step 3B: Single-Copy 2-Plane Progressive Expert Verification & NEON Benchmark
+add_executable(bench_prog_2plane tests/kernels/bench_prog_2plane.cpp)
+target_link_libraries(bench_prog_2plane PRIVATE dmengcore)
+target_compile_options(bench_prog_2plane PRIVATE ${DM_ARCH} ${DM_CONTRACT} -Wall)
+
+# Paper 2 Step 4: Real 2-Plane Progressive SSD + Split Cache Benchmark
+add_executable(bench_2plane_store tests/kernels/bench_2plane_store.cpp)
+target_compile_options(bench_2plane_store PRIVATE ${DM_ARCH} ${DM_CONTRACT} -Wall)
+
+# Paper 2 Step 4: Standalone 2-Plane Store Repacker
+add_executable(repack_2plane tools/repack_2plane.cpp)
+target_compile_options(repack_2plane PRIVATE ${DM_ARCH} ${DM_CONTRACT} -Wall)

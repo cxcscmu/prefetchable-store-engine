@@ -84,7 +84,7 @@ struct LevelCtx {
   ScreenHead* M;
   const XQ* x;
   const Tok* t;
-  int k, njobs;
+  int k, njobs, rows;
   TopK lo[NTMAX], mid[NTMAX];  // per thread: the k largest lower ends, the k largest midpoints
   alignas(128) std::atomic<int> next{0};
 };
@@ -102,7 +102,7 @@ void phase_coarse(void* p, int tid, int) {
   tmid.clear();
   const float32x4_t quarter = vdupq_n_f32(0.25f);
   for (int b; (b = C.next.fetch_add(1, std::memory_order_relaxed)) < C.njobs;) {
-    const int r0 = b * 64, r1 = std::min(M.V, r0 + 64);
+    const int r0 = b * 64, r1 = std::min(C.rows, r0 + 64);
     for (int r = r0; r < r1; r++) {
       const uint8_t* ch = aff8s_hi(w, r);
       const uint8_t* e1 = M.e1.data() + (size_t)r * NG;
@@ -217,7 +217,7 @@ struct ExactCtx {
   const float* hi;  // the upper ends of this input's rows
   float* lg;
   float lb, cap;
-  int nch, k;
+  int nch, k, rows;
   static constexpr int CH = 1024;
   float bv[NTMAX], hmax[NTMAX];  // per thread: the best stored value; the largest upper end of a row left out
   int bi[NTMAX], nc[NTMAX];
@@ -234,7 +234,7 @@ void phase_exact(void* p, int tid, int) {
   TopK& top = E.top[tid];
   top.clear();
   for (int ch; (ch = E.next.fetch_add(1, std::memory_order_relaxed)) < E.nch;) {
-    const int r0 = ch * ExactCtx::CH, r1 = std::min(M.VO, r0 + ExactCtx::CH);
+    const int r0 = ch * ExactCtx::CH, r1 = std::min(E.rows, r0 + ExactCtx::CH);
     for (int r = r0; r < r1; r++) {
       if (E.hi[r] >= E.lb) {
         float v;
@@ -386,9 +386,10 @@ bool ScreenHead::build(Pool& pool, Weight& w, int vrows, int vout, std::string& 
   return true;
 }
 
-int ScreenHead::run(Pool& pool, const XQ& x, int k, float* lg, float cap) {
+int ScreenHead::run(Pool& pool, const XQ& x, int k, float* lg, float cap, int rows) {
   auto t0 = clk::now();
-  k = std::max(1, std::min(k, std::min(KMAX, VO)));
+  rows = rows > 0 ? std::min(rows, VO) : VO;
+  k = std::max(1, std::min(k, std::min(KMAX, rows)));
   const int NG = head->cols / XB, nt = pool.size();
   Tok T;
   for (int g = 0; g < NG; g++) {
@@ -410,7 +411,8 @@ int ScreenHead::run(Pool& pool, const XQ& x, int k, float* lg, float cap) {
   C1.x = &x;
   C1.t = &T;
   C1.k = k;
-  C1.njobs = (V + 63) / 64;
+  C1.rows = rows < VO ? rows : V;  // (every row's upper end when all count: the padded rows' too, as before)
+  C1.njobs = (C1.rows + 63) / 64;
   pool.run(phase_coarse, &C1);
   const float lb2 = floor_of(*this, C1.lo, C1.mid, 1, nt, k, x);
   auto t1 = clk::now();
@@ -422,7 +424,8 @@ int ScreenHead::run(Pool& pool, const XQ& x, int k, float* lg, float cap) {
   E.lb = lb2;
   E.cap = cap;
   E.k = k;
-  E.nch = (VO + ExactCtx::CH - 1) / ExactCtx::CH;
+  E.rows = rows;
+  E.nch = (rows + ExactCtx::CH - 1) / ExactCtx::CH;
   pool.run(phase_exact, &E);
   float best = -INFINITY, hmax = -INFINITY;
   int b = -1, nc = 0;
@@ -451,7 +454,7 @@ int ScreenHead::run(Pool& pool, const XQ& x, int k, float* lg, float cap) {
   }
   n_cand += nc;
   n_calls += 1;
-  bytes += coarse_bytes() + (double)nc * row_bytes();
+  bytes += coarse_bytes() * C1.rows / V + (double)nc * row_bytes();
   ms_coarse += std::chrono::duration<double, std::milli>(t1 - t0).count();
   ms_exact += ms_since(t1);
   return b;
@@ -511,6 +514,7 @@ void ScreenHead::run_n(Pool& pool, const XQ* const* xs, int n, int k, float* con
     E.lb = lb2;
     E.cap = cap;
     E.k = k;
+    E.rows = VO;
     E.nch = (VO + ExactCtx::CH - 1) / ExactCtx::CH;
     pool.run(phase_exact, &E);
     float bestv = -INFINITY, hmax = -INFINITY;

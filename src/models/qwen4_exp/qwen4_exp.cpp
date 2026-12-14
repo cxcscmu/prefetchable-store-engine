@@ -1,4 +1,4 @@
-// Qwen3.8-Flash-Next (qwen4_exp), batch 1, on the CPU: load, state, the decode step and run-ahead (qwen4_exp.h for the
+// Qwen3.8-Flash-Next (qwen4_exp) and Qwen4-35B-A3B (qwen4_moe), batch 1, on the CPU: load, state, the decode step and run-ahead (qwen4_exp.h for the
 // architecture and the precision). The batched prefill is prefill.cpp; both call the per-position functions here.
 #include "qwen4_exp.h"
 #include "../common/gated_attn.h"
@@ -36,6 +36,22 @@ bool FCfg::from(const ResFile& R, std::string& err) {
   I = R.geti("moe_inter");
   SI = R.geti("shared_inter");
   norm_topk = R.has_cfg("norm_topk") ? R.geti("norm_topk") : 1;
+  rec_bits = R.has_cfg("rec_bits") ? (int)R.geti("rec_bits") : 4;  // absent: 4-bit records (every file before 8-bit ones)
+  rec_kind = R.has_cfg("rec_kind") ? R.gets("rec_kind") : "affine";  // absent: affine (every file before FP8 records)
+  lite_rec = R.has_cfg("lite_rec_bytes") ? R.geti("lite_rec_bytes") : 0;  // light copies (fast mode's mix rule): optional
+  if (lite_rec) {
+    lite_file = R.gets("lite_layer_file");
+    const char* kn[3] = {"gate_proj", "up_proj", "down_proj"};
+    for (int i = 0; i < 3; i++) {
+      lite_off[i] = R.geti(std::string("lite_off_") + kn[i]);
+      lite_soff[i] = R.geti(std::string("lite_soff_") + kn[i]);
+      lite_boff[i] = R.geti(std::string("lite_boff_") + kn[i]);
+    }
+  }
+  ng_fp8 = R.has_cfg("ng_kind") && R.gets("ng_kind") == "fp8_e4m3";  // absent: int8 rows (every earlier store)
+  if (ng_fp8) ng_scale = (float)R.getf("ng_scale");
+  ng_aff4 = R.has_cfg("ng_kind") && R.gets("ng_kind") == "aff4";
+  if (R.has_cfg("model")) family = R.gets("model");
   NKH = R.geti("lin_nk");
   NVH = R.geti("lin_nv");
   DK = R.geti("lin_dk");
@@ -80,10 +96,16 @@ bool FCfg::from(const ResFile& R, std::string& err) {
     boff[i] = R.geti(std::string("boff_") + kinds[i]);
   }
   if ((int)types.size() != NL) return (err = "qwen4_exp: layer_types does not match layers"), false;
+  const bool fp8 = rec_kind == "fp8_b128" || rec_kind == "fp8_b128_f32";
+  if (fp8 && (H % 128 || I % 128)) return (err = "qwen4_exp: FP8 records with 128 x 128 blocks need the hidden and expert sizes multiples of 128"), false;
+  if (!fp8 && (rec_kind != "affine" || (rec_bits != 4 && rec_bits != 8)))
+    return (err = "qwen4_exp: expert records " + rec_kind + " of " + std::to_string(rec_bits) + "-bit codes (affine 4 or 8 bits, or fp8_b128 / fp8_b128_f32, only)"), false;
+  if (family != "qwen4_exp" && family != "qwen4_moe") return (err = "qwen4_exp: cfg model " + family + " is not this family's"), false;
   if (IXKV != 1 || NQ % NKV || NVH % NKH || ROT % 2 || ROT > HD || ROT > IXD || HD % 8 || HD > 512 || IXD % 4 || DK % 4 || NKH > 64)
     return (err = "qwen4_exp: unsupported head configuration"), false;
   if (ng_size != 3) return (err = "qwen4_exp: n-gram size 3 only (the release's)"), false;
-  if (ple < 0 || ple >= NL || ng_dim * heads() != ple_dim || ng_bpr != 2 + ng_dim) return (err = "qwen4_exp: inconsistent PLE / n-gram configuration"), false;
+  if (ple < 0 || ple >= NL || ng_dim * heads() != ple_dim || ng_bpr != (ng_fp8 ? ng_dim : ng_aff4 ? 4 + ng_dim / 2 : 2 + ng_dim) || (ng_aff4 && ng_dim % 2))
+    return (err = "qwen4_exp: inconsistent PLE / n-gram configuration"), false;
   if (H % 64 || LOW % 64 || ple_dim % 64 || I % 64 || SI % 64) return (err = "qwen4_exp: sizes must be multiples of 64"), false;
   if (H > 8192 || IXD > 1024 || HC > 64 || heads() > 64) return (err = "qwen4_exp: sizes above the scratch bounds (hidden 8192, indexer head 1024, 64 streams / n-gram heads)"), false;
   return true;
@@ -163,6 +185,7 @@ bool Flash::load(const LoadOpts& op, std::string& err) {
   if (!R.load(op.resident, op.res_mem, err)) return false;  // (resolve_model names the file)
   for (auto& kv : op.cfg) R.cfg[kv.first] = kv.second;  // the manifest's configuration
   if (!c.from(R, err)) return false;
+  lw.reserve(c.NL + 1);  // (room for the draft head's layer: the MoE views below point into lw)
   lw.resize(c.NL);
   for (int L = 0; L < c.NL; L++) {
     Lw& w = lw[L];
@@ -240,7 +263,7 @@ bool Flash::load(const LoadOpts& op, std::string& err) {
   gd.sigmoid_gate = c.sigmoid_gate;
   if (!gd.ok(err)) return false;
   // what the core needs
-  mi.family = "qwen4_exp";
+  mi.family = c.family;
   mi.hidden = c.H;
   mi.vocab = mi.vocab_out = c.V;
   mi.layers = mi.steps = c.NL;
@@ -251,7 +274,8 @@ bool Flash::load(const LoadOpts& op, std::string& err) {
   mi.top_k = c.K;
   mi.shared_inter = c.SI;
   ExpertFormat f;
-  f.fmt = Fmt::AFF4;
+  f.fmt = c.rec_kind.rfind("fp8_b128", 0) == 0 ? Fmt::FP8B : c.rec_bits == 8 ? Fmt::AFF8 : Fmt::AFF4;
+  f.scale_f32 = c.rec_kind == "fp8_b128_f32";
   f.rec = c.rec;
   f.H = c.H;
   f.I = c.I;
@@ -261,6 +285,19 @@ bool Flash::load(const LoadOpts& op, std::string& err) {
   f.dn_c = c.off[2], f.dn_s = c.soff[2], f.dn_b = c.boff[2];
   f.touched = c.rec;
   mi.formats = {f};
+  if (c.lite_rec) {  // light copies (fast mode's mix rule): affine 4-bit records in their own files
+    ExpertFormat lf;
+    lf.fmt = Fmt::AFF4;
+    lf.rec = c.lite_rec;
+    lf.H = c.H;
+    lf.I = c.I;
+    lf.gu_c = c.lite_off[0], lf.gu_s = c.lite_soff[0], lf.gu_b = c.lite_boff[0];
+    lf.up_c = c.lite_off[1], lf.up_s = c.lite_soff[1], lf.up_b = c.lite_boff[1];
+    lf.dn_c = c.lite_off[2], lf.dn_s = c.lite_soff[2], lf.dn_b = c.lite_boff[2];
+    lf.touched = c.lite_rec;
+    mi.lite = lf;
+    mi.lite_layer_file = c.lite_file;
+  }
   mi.layer_fmt.assign(c.NL, 0);
   mi.pool_share = {1.0};
   mi.layer_file = c.layer_file;
@@ -320,6 +357,18 @@ bool Flash::bind(Core& cr, std::string& err) {
     }
   fixed_ple = off;
   fixed_ng = off + (size_t)c.pstate() * N * 4;
+  if (const char* ge = getenv("DMENG_GPU_DECODE")) {
+    if (std::atoi(ge) != 0 && !ref) {
+      std::unique_ptr<GpuDecode> gd_tmp(new GpuDecode());
+      std::string gerr;
+      if (gd_tmp->init(*this, gerr)) {
+        gd_gpu = std::move(gd_tmp);
+        gpu_decode_on = true;
+      } else if (!gerr.empty()) {
+        fprintf(stderr, "dmeng: gpu_decode disabled (%s)\n", gerr.c_str());
+      }
+    }
+  }
   (void)err;
   return true;
 }
@@ -354,6 +403,7 @@ std::unique_ptr<State> Flash::new_state(int ctx_max, std::string& err) {
   }
   s->pconv.assign((size_t)c.pstate() * c.N(), 0.f);
   s->ng_ctx[0] = s->ng_ctx[1] = c.eos;
+  if (mtp) mtp_state(*s);
   return s;
 }
 
@@ -366,15 +416,18 @@ void Flash::reset(State& s0) {
   std::fill(s.pconv.begin(), s.pconv.end(), 0.f);
   s.ng_ctx[0] = s.ng_ctx[1] = c.eos;  // the n-gram history starts with EOS
   s.pos = 0;
+  if (mtp) mtp->done = 0, mtp->tap_pos = -1;
 }
 
 // The state for the serving layer (include/dmeng/lm.h): the fixed part = every Gated DeltaNet layer's conv and fp32
 // recurrent state, the PLE's conv state and the n-gram history (two token ids); the positional part = per position, for
 // every QSA layer, its K and V (every KV head) and its raw indexer key. The pooled block keys are not saved: load_pos
 // recomputes them from the raw keys with the decode path's own arithmetic.
-size_t Flash::fixed_bytes(const State&) const { return fixed_ng + 8; }
+// With the MTP draft head loaded, its state rides along: the fixed part gains the pending streams and two counters
+// (pending position, positions fed), the positional part the layer's K, V and indexer key after the QSA layers'.
+size_t Flash::fixed_bytes(const State&) const { return fixed_ng + 8 + (mtp ? (size_t)c.N() * 4 + 8 : 0); }
 size_t Flash::pos_bytes() const {
-  int nq = 0;
+  int nq = mtp ? 1 : 0;
   for (int L = 0; L < c.NL; L++) nq += !lw[L].lin;
   return (size_t)nq * (2 * c.NKV * c.HD + c.IXD) * (ref ? 4 : 2);
 }
@@ -389,6 +442,12 @@ bool Flash::save_fixed(const State& s0, void* dst) const {
     }
   std::memcpy(d + fixed_ple, s.pconv.data(), s.pconv.size() * 4);
   std::memcpy(d + fixed_ng, s.ng_ctx, 8);
+  if (mtp) {
+    const int32_t cnt[2] = {mtp->tap_pos, mtp->done};
+    std::memcpy(d + fixed_ng + 8, cnt, 8);
+    if (mtp->tap.size() == (size_t)c.N()) std::memcpy(d + fixed_ng + 16, mtp->tap.data(), (size_t)c.N() * 4);
+    else std::memset(d + fixed_ng + 16, 0, (size_t)c.N() * 4);
+  }
   return true;
 }
 bool Flash::load_fixed(State& s0, const void* src, int p) {
@@ -403,6 +462,14 @@ bool Flash::load_fixed(State& s0, const void* src, int p) {
   std::memcpy(s.pconv.data(), d + fixed_ple, s.pconv.size() * 4);
   std::memcpy(s.ng_ctx, d + fixed_ng, 8);
   s.pos = p;
+  if (mtp) {
+    int32_t cnt[2];
+    std::memcpy(cnt, d + fixed_ng + 8, 8);
+    mtp->tap_pos = cnt[0], mtp->done = cnt[1];
+    mtp->tap.resize(c.N());
+    std::memcpy(mtp->tap.data(), d + fixed_ng + 16, (size_t)c.N() * 4);
+    mtp_state(s);
+  }
   return true;
 }
 bool Flash::save_pos(const State& s0, int p0, int p1, void* dst) const {
@@ -411,8 +478,8 @@ bool Flash::save_pos(const State& s0, int p0, int p1, void* dst) const {
   uint8_t* d = (uint8_t*)dst;
   const size_t es = ref ? 4 : 2, row = (size_t)c.HD * es, ixr = (size_t)c.IXD * es;
   for (int p = p0; p < p1; p++)
-    for (int L = 0; L < c.NL; L++) {
-      if (lw[L].lin) continue;
+    for (int L = 0; L < c.NL + (mtp ? 1 : 0); L++) {
+      if (L < c.NL && lw[L].lin) continue;
       const LState& st = s.ls[L];
       const uint8_t* K = ref ? (const uint8_t*)st.Kf : (const uint8_t*)st.K;
       const uint8_t* V = ref ? (const uint8_t*)st.Vf : (const uint8_t*)st.V;
@@ -448,9 +515,10 @@ bool Flash::load_pos(State& s0, int p0, int p1, const void* src) {
   if (p0 < 0 || p1 > s.ctx || p0 > p1) return false;
   const uint8_t* d = (const uint8_t*)src;
   const size_t es = ref ? 4 : 2, row = (size_t)c.HD * es, ixr = (size_t)c.IXD * es;
+  if (mtp) mtp_state(s);
   for (int p = p0; p < p1; p++)
-    for (int L = 0; L < c.NL; L++) {
-      if (lw[L].lin) continue;
+    for (int L = 0; L < c.NL + (mtp ? 1 : 0); L++) {
+      if (L < c.NL && lw[L].lin) continue;
       LState& st = s.ls[L];
       uint8_t* K = ref ? (uint8_t*)st.Kf : (uint8_t*)st.K;
       uint8_t* V = ref ? (uint8_t*)st.Vf : (uint8_t*)st.V;
@@ -463,8 +531,8 @@ bool Flash::load_pos(State& s0, int p0, int p1, const void* src) {
       d += ixr;
     }
   S = &s;  // the blocks these positions complete (the raw keys before p0 are the caller's: the same tokens)
-  for (int L = 0; L < c.NL; L++)
-    if (!lw[L].lin)
+  for (int L = 0; L < c.NL + (mtp ? 1 : 0); L++)
+    if (L == c.NL || !lw[L].lin)
       for (int p = p0; p < p1; p++)
         if ((p + 1) % c.ratio == 0) pool_key(L, p / c.ratio);
   return true;
@@ -483,6 +551,15 @@ void Flash::rope(float* v, int pos) const {
 }
 
 void Flash::ng_row(const uint8_t* rec, float* out) const {
+  if (c.ng_fp8) {  // the FP8 release's row as released: e4m3 x the table's bf16 scale, rounded to bf16 as transformers'
+    // FP8Embedding computes it in the release's dtype (rows.to(bf16) * weight_scale)
+    fp8_rows_bf16(rec, c.ng_dim, c.ng_scale, out);
+    return;
+  }
+  if (c.ng_aff4) {  // 4-bit row: code x scale + bias (fp16 scale and bias per row)
+    aff4_row(rec, c.ng_dim, out);
+    return;
+  }
   uint16_t sb;
   std::memcpy(&sb, rec, 2);
   _Float16 sh;
@@ -835,6 +912,129 @@ void Flash::hc_step(const HCw& w, const float* hyper, float* mixed, float* inj_o
   T->msg += ms_since(t0);  // the hyper-connection mixers (norms, down / inject / up products): their own stage
 }
 
+namespace {
+// hc_step's two fork-joins for m positions at once (a verify pass of a few positions): A quantises every position's
+// norm blocks (hc_step's expressions per position), then runs the injection and down rows over all m inputs in one pass
+// over the weights (mv_multi); B the up rows the same way, then each position's mix. The multi-vector kernels give each
+// input the one-vector kernel's bits, so every position's values are hc_step's for it alone.
+struct HcAN {
+  const float* const* hyper;
+  const float *nw, *rs;  // rs: [m][64] rmsnorm's factor per position and stream
+  float* const* nrm;
+  XQ* const* xq;
+  const Weight *down, *inj;
+  float* const* lo;
+  float* const* rinj;
+  int m, H, nblk, qcl, ninj, du, dnb, total;
+  alignas(128) std::atomic<int> next{0};
+  alignas(128) std::atomic<int> qleft{0};
+};
+void phase_hc_an(void* p, int, int) {
+  HcAN& X = *(HcAN*)p;
+  const int m = X.m, nq = m * X.qcl;
+  const XQ* xs[Flash::HC_MULTI];
+  const float* fs[Flash::HC_MULTI];
+  float* ys[Flash::HC_MULTI];
+  for (int i = 0; i < m; i++) xs[i] = X.xq[i], fs[i] = X.nrm[i];
+  for (int ch; (ch = X.next.fetch_add(1, std::memory_order_relaxed)) < X.total;) {
+    if (ch < nq) {
+      const int q = ch / X.qcl, b0 = (ch % X.qcl) * HC_QB, b1 = std::min(X.nblk, b0 + HC_QB);
+      for (int b = b0; b < b1; b++) {
+        const float r = X.rs[(size_t)q * 64 + (b * XB) / X.H];
+        const float *x = X.hyper[q] + (size_t)b * XB, *w = X.nw + (size_t)b * XB;
+        float* o = X.nrm[q] + (size_t)b * XB;
+        for (int i = 0; i < XB; i++) o[i] = x[i] * r * w[i];
+        xq_block(*X.xq[q], b, o);
+      }
+      X.qleft.fetch_sub(b1 - b0, std::memory_order_release);
+      continue;
+    }
+    while (X.qleft.load(std::memory_order_acquire) > 0) __builtin_arm_yield();
+    if (rows_stop()) break;
+    int c2 = ch - nq;
+    if (c2 < X.ninj) {
+      for (int i = 0; i < m; i++) ys[i] = X.rinj[i] + c2;
+      mv_multi(*X.inj, c2, c2 + 1, xs, fs, m, ys);
+      continue;
+    }
+    c2 -= X.ninj;
+    const int u0 = c2 < X.dnb ? 4 * c2 : 4 * X.dnb + (c2 - X.dnb), u1 = c2 < X.dnb ? u0 + 4 : u0 + 1;
+    const int r0 = u0 * 4, r1 = std::min(X.down->rows, u1 * 4);
+    for (int i = 0; i < m; i++) ys[i] = X.lo[i] + r0;
+    mv_multi(*X.down, r0, r1, xs, fs, m, ys);
+  }
+}
+struct HcBN {
+  const Weight* up;
+  const XQ* const* xq;
+  float* const* u;
+  float* const* mixed;
+  float* const* nrm;
+  int m, H, HC, ob, ncl;
+  alignas(128) std::atomic<int> next{0};
+};
+void phase_hc_bn(void* p, int, int) {
+  HcBN& X = *(HcBN*)p;
+  const int H = X.H, m = X.m;
+  float* ys[Flash::HC_MULTI];
+  for (int ch; (ch = X.next.fetch_add(1, std::memory_order_relaxed)) < X.ncl;) {
+    if (rows_stop()) break;
+    const int i0 = ch * X.ob, i1 = std::min(H, i0 + X.ob);
+    for (int s = 0; s < X.HC; s++) {
+      for (int q = 0; q < m; q++) ys[q] = X.u[q] + (size_t)s * H + i0;
+      mv_multi(*X.up, s * H + i0, s * H + i1, X.xq, nullptr, m, ys);
+    }
+    for (int q = 0; q < m; q++)
+      for (int i = i0; i < i1; i++) {
+        float acc = 0;
+        for (int s = 0; s < X.HC; s++) acc = __builtin_fmaf(sigm(X.u[q][(size_t)s * H + i]), X.nrm[q][(size_t)s * H + i], acc);
+        X.mixed[q][i] = acc / (float)X.HC;
+      }
+  }
+}
+}  // namespace
+
+void Flash::hc_multi(const HCw& w, int m, const float* const* hyper, float* const* nrm_o, XBuf* xa, XBuf* xb, float* const* lo_o,
+                     float* const* up_o, float* const* mixed, float* const* inj_out) {
+  const int N = c.N(), H = c.H;
+  std::vector<float> rs((size_t)m * 64), r((size_t)m * 64);
+  for (int q = 0; q < m; q++) {
+    const float* x[64];
+    for (int s = 0; s < c.HC; s++) x[s] = hyper[q] + (size_t)s * H;
+    rms_factors(x, c.HC, H, c.eps, rs.data() + (size_t)q * 64);
+  }
+  XQ* xq[HC_MULTI];
+  const XQ* xlq[HC_MULTI];
+  float* rr[HC_MULTI];
+  for (int q = 0; q < m; q++) xa[q].reset(N), xq[q] = &xa[q].q, rr[q] = r.data() + (size_t)q * 64;
+  HcAN A;
+  A.hyper = hyper, A.nw = w.norm, A.rs = rs.data(), A.nrm = nrm_o, A.xq = xq, A.down = &w.down, A.inj = &w.inj, A.lo = lo_o, A.rinj = rr;
+  A.m = m, A.H = H;
+  A.nblk = N / XB;
+  A.qcl = (A.nblk + HC_QB - 1) / HC_QB;
+  A.ninj = inj_out ? w.inj.rows : 0;
+  A.du = (w.down.rows + 3) / 4;
+  const int tail = 4 * core->pool->size();
+  A.dnb = A.du > tail ? (A.du - tail) / 4 : 0;
+  A.total = m * A.qcl + A.ninj + A.dnb + (A.du - 4 * A.dnb);
+  A.qleft.store(m * A.nblk, std::memory_order_relaxed);
+  T->bytes_res += (double)w.down.bytes() + (inj_out ? (double)w.inj.bytes() : 0.0);
+  core->pool->run_any(phase_hc_an, &A);
+  for (int q = 0; q < m; q++) {
+    hc_lo(lo_o[q]);
+    xb[q].prep(lo_o[q], c.LOW);
+    xlq[q] = &xb[q].q;
+  }
+  HcBN B;
+  B.up = &w.up, B.xq = xlq, B.u = up_o, B.mixed = mixed, B.nrm = nrm_o;
+  B.m = m, B.H = H, B.HC = c.HC, B.ob = 32, B.ncl = (H + 31) / 32;
+  T->bytes_res += (double)w.up.bytes();
+  core->pool->run_any(phase_hc_bn, &B);
+  if (inj_out)
+    for (int q = 0; q < m; q++)
+      for (int s = 0; s < c.HC; s++) inj_out[q][s] = 2.f * sigm(r[(size_t)q * 64 + s] / (float)c.HC);
+}
+
 void Flash::gdn_step(int L, const float* xh, float* y) {
   const Lw& W = lw[L];
   const int C = c.conv_dim(), ZD = c.NVH * c.DV;
@@ -879,9 +1079,9 @@ void Flash::gdn_step(int L, const float* xh, float* y) {
   T->attn_out += ms_since(t2);
 }
 
-void Flash::qsa_step(int L, const float* xh, float* y) {
+void Flash::qsa_step(int L, const float* xh, float* y, int pos_) {
   const Lw& W = lw[L];
-  const int HD = c.HD, pos = S->pos;
+  const int HD = c.HD, pos = pos_ < 0 ? S->pos : pos_;
   if (pos >= S->ctx) {
     fprintf(stderr, "context full (%d tokens)\n", S->ctx);
     abort();
@@ -920,12 +1120,15 @@ void Flash::qsa_step(int L, const float* xh, float* y) {
 }
 
 // the PLE of this step (its n-gram rows were issued at the step's start); commit = false: the run-ahead's evaluation
-void Flash::ple_step(int L, const float* hyper, float* out, bool commit) {
+void Flash::ple_step(int L, const float* hyper, float* out, bool commit, const uint8_t* ngd) {
   const Lw& W = lw[L];
   const int N = c.N();
   auto t0 = clk::now();
-  ngs.wait(*ng_cur);
-  for (int h = 0; h < c.heads(); h++) ng_row(ng_cur->data.data() + (size_t)h * c.ng_bpr, ple_e.data() + (size_t)h * c.ng_dim);
+  if (!ngd) {
+    ngs.wait(*ng_cur);
+    ngd = ng_cur->data.data();
+  }
+  for (int h = 0; h < c.heads(); h++) ng_row(ngd + (size_t)h * c.ng_bpr, ple_e.data() + (size_t)h * c.ng_dim);
   float* key = out + N;
   float* value = key + N;
   Job jb[2] = {{&W.pk, &xe.q, ple_e.data(), key}, {&W.pv, &xe.q, ple_e.data(), value}};
@@ -962,6 +1165,7 @@ void Flash::step(State& s0, int32_t tok, Want want) {
   S = (FState*)&s0;
   greedy_ = -1;
   const int H = c.H, N = c.N();
+  if (mtp) mtp_feed(S->pos, tok);  // the draft head's pending position (its next token is this one)
   auto t0 = clk::now();
   stage_mark(ST_EMBED);
   {  // the n-gram rows first: their reads run while the embedding and layer 0 compute
@@ -974,6 +1178,85 @@ void Flash::step(State& s0, int32_t tok, Want want) {
   T->embed += ms_since(t0);
   core->token_start(S->pos, tok, emb.data());
   float inj1[64], inj2[64];
+  if (gpu_decode_on && gd_gpu && !ref && S->pos < c.budget) {
+    static const bool chk_on = getenv("DMENG_GPU_DECODE_CHECK") && atoi(getenv("DMENG_GPU_DECODE_CHECK")) != 0;
+    static bool checked_once = false;
+    if (chk_on && !checked_once) {
+      checked_once = true;
+      auto hyp0 = hyp;
+      auto ls0 = S->ls[0];
+      std::vector<float> cpu_mix0, cpu_blk0;
+      hc_step(lw[0].ahc, hyp.data(), mix.data(), inj1);
+      cpu_mix0 = mix;
+      gdn_step(0, mix.data(), blk.data());
+      cpu_blk0 = blk;
+      hyp = hyp0;
+      S->ls[0] = ls0;
+      gd_gpu->ensure_state(S);
+      GpuDecode::RunOut rchk;
+      gd_gpu->run_range(*this, 0, 1, S->pos, false, rchk);
+      float dhyp = 0.f;
+      if (rchk.miss_layer < 0) {
+        // compare vs full CPU L=0 only if no miss, else print route miss
+        fprintf(stderr, "gpu_decode_check L0: completed on GPU (no miss)\n");
+      } else {
+        float dmix = 0.f;
+        // mix is mhc output; just check it's finite and print range
+        for (float v : mix) dmix = std::max(dmix, std::fabs(v));
+        fprintf(stderr, "gpu_decode_check L0: miss at L=%d, max|mhc_mix|=%.4f, cpu_ahc_mix[0..2]=(%.4f,%.4f,%.4f), cpu_gdn_blk[0..2]=(%.4f,%.4f,%.4f)\n",
+                rchk.miss_layer, dmix, cpu_mix0[0], cpu_mix0[1], cpu_mix0[2], cpu_blk0[0], cpu_blk0[1], cpu_blk0[2]);
+      }
+      hyp = hyp0;
+      S->ls[0] = ls0;
+      gd_gpu->ensure_state(S);
+      (void)dhyp;
+    }
+    bool fin_ran = false;
+    int L = 0;
+    while (L < c.NL) {
+      if (L == c.ple && lw[L].ple) {
+        ple_step(L, hyp.data(), ple_out.data(), true);
+        for (int i = 0; i < N; i++) hyp[i] = hyp[i] + ple_out[i];
+      }
+      const int L_end = (L < c.ple) ? c.ple : c.NL;
+      const bool do_fin = (L_end == c.NL && want != Want::NONE);
+      GpuDecode::RunOut rout;
+      if (!gd_gpu->run_range(*this, L, L_end, S->pos, do_fin, rout)) {
+        fprintf(stderr, "dmeng: gpu_decode run_range failed at L=%d\n", L);
+        abort();
+      }
+      for (int k = 0; k < rout.done_layers; k++) {
+        const int Lk = L + k;
+        int32_t pk[16], sl[16];
+        float pw[16];
+        int n_out = 0;
+        gd_gpu->layer_picks(Lk, pk, sl, pw, n_out);
+        if (core->cache.hazard_evict && n_out > 0) core->cache.pre_use(Lk, pk, n_out, core->tok_clock);
+        for (int j = 0; j < n_out; j++) {
+          if (sl[j] >= 0) core->cache.use(Lk, sl[j], core->tok_clock, Lk);
+        }
+        core->cache.st.n_hit += n_out;
+      }
+      if (rout.miss_layer >= 0) {
+        const int Lm = rout.miss_layer;
+        std::memcpy(inj2, rout.inj2, sizeof(inj2));
+        cur_inj2 = inj2;
+        core->moe_step(Lm, mix.data(), blk.data(), views[Lm]);
+        for (int s = 0; s < c.HC; s++)
+          for (int i = 0; i < H; i++) hyp[(size_t)s * H + i] = __builtin_fmaf(blk[i], inj2[s], hyp[(size_t)s * H + i]);
+        L = Lm + 1;
+      } else {
+        if (rout.fin_done) fin_ran = true;
+        L = L_end;
+      }
+    }
+    cur_inj2 = nullptr;
+    if (mtp) mtp_tap(S->pos, hyp.data());
+    if (want != Want::NONE) {
+      if (!fin_ran) hc_step(fin, hyp.data(), x.data(), nullptr);
+      head_step(x.data(), want);
+    }
+  } else {
   for (int L = 0; L < c.NL; L++) {
     const Lw& W = lw[L];
     if (W.ple) {
@@ -994,9 +1277,11 @@ void Flash::step(State& s0, int32_t tok, Want want) {
       for (int i = 0; i < H; i++) hyp[(size_t)s * H + i] = __builtin_fmaf(blk[i], inj2[s], hyp[(size_t)s * H + i]);
   }
   cur_inj2 = nullptr;
+  if (mtp) mtp_tap(S->pos, hyp.data());
   if (want != Want::NONE) {
     hc_step(fin, hyp.data(), x.data(), nullptr);
     head_step(x.data(), want);
+  }
   }
   S->ng_ctx[0] = S->ng_ctx[1];
   S->ng_ctx[1] = tok;
@@ -1017,8 +1302,146 @@ bool Flash::embed_row(int32_t tok, float* out) const {
 // after this returns) and the injection weights are not touched: the run-ahead has its own. Gives up as soon as the read
 // the step waits for lands (Core::ra_stopped). Approximate by design: it only decides reads.
 int Flash::run_ahead_step(int L, const float* ypart, int32_t* picks, int maxk) {
+  if (!cur_inj2) return 0;
+  return run_ahead_at(L, ypart, hyp.data(), cur_inj2, -1, nullptr, picks, maxk);
+}
+
+// A verify pass's positions one at a time, each from its own state (Core::run_ahead_chunk): position i's layer L + 1 as
+// the single step's run-ahead computes it, its attention over the committed state (a QSA layer writes its K, V and
+// indexer key at the position, which the pass writes again; a Gated DeltaNet layer reads the committed recurrence, so a
+// later position misses the pass's earlier ones: approximate by design, it only decides reads)
+// A verify pass's run-ahead (Core::run_ahead_chunk): run_ahead_at for every position of the pass at once, the products
+// over all positions in one pass over each matrix's rows; each position's attention over the committed state (a QSA layer
+// writes its keys at the pass's positions, which the pass writes again; a Gated DeltaNet layer reads the committed
+// recurrence and convolution, so a later position misses the pass's earlier ones: approximate by design, it only decides
+// reads). Gives up (0) as soon as the read the pass waits for lands.
+int Flash::run_ahead_multi(int L, int n, const float* const* yp, int32_t* picks, int* np, int maxk) {
   const int L1 = L + 1, H = c.H, N = c.N();
-  if (L1 >= c.NL || !cur_inj2) return 0;
+  if (L1 >= c.NL || n < 1 || n > rac_.n || !rac_.hyp || !rac_.inj) return 0;
+  Pool& pool = *core->pool;
+  const Times keep = *T;
+  struct Restore {
+    Times* T;
+    Times keep;
+    ~Restore() { *T = keep; }
+  } restore{T, keep};
+  const Lw& W = lw[L1];
+  const size_t PW = std::max((size_t)c.conv_dim() + c.NVH * c.DV + 2 * c.NVH,
+                             (size_t)2 * c.NQ * c.HD + 2 * c.NKV * c.HD + (c.IXH + 1) * c.IXD + 2 * c.NQ * c.HD);
+  const int AW = std::max(c.NVH * c.DV, c.NQ * c.HD);
+  rm_hyp.resize((size_t)n * N), rm_mix.resize((size_t)n * H), rm_blk.resize((size_t)n * H), rm_proj.resize((size_t)n * PW);
+  rm_cv.resize((size_t)n * c.conv_dim()), rm_att.resize((size_t)n * AW), rm_lg.resize((size_t)n * W.router.rows);
+  if ((int)rm_xa.size() < n) {
+    for (int i = (int)rm_xa.size(); i < 8; i++) {
+      rm_xa.emplace_back(), rm_xa.back().init(H, prec);
+      rm_xb.emplace_back(), rm_xb.back().init(AW, prec);
+    }
+    rm_sel.resize(8);
+  }
+  float ri[8][64];
+  const int nh = c.heads();
+  for (int i = 0; i < n; i++) {
+    float* hy = rm_hyp.data() + (size_t)i * N;
+    const float* h0 = rac_.hyp + (size_t)i * N;
+    const float* ij = rac_.inj + (size_t)i * 64;
+    for (int s = 0; s < c.HC; s++)
+      for (int k = 0; k < H; k++) hy[(size_t)s * H + k] = __builtin_fmaf(yp[i][k], ij[s], h0[(size_t)s * H + k]);
+    if (W.ple) {
+      ple_step(L1, hy, ple_out.data(), false, rac_.ng ? rac_.ng + (size_t)i * nh * c.ng_bpr : nullptr);
+      for (int k = 0; k < N; k++) hy[k] += ple_out[k];
+    }
+    hc_step(W.ahc, hy, rm_mix.data() + (size_t)i * H, ri[i]);
+  }
+  if (core->ra_stopped()) return 0;
+  const XQ* xq[8];
+  const float* xf[8];
+  float *o1[8], *o2[8], *o3[8], *o4[8];
+  auto inputs = [&](std::vector<XBuf>& xs, const float* base, size_t stride, int K) {
+    parallel_for(pool, n, [&](int i) {
+      xs[i].reset(K);
+      if (!ref) xs[i].prep(base + (size_t)i * stride, K);
+    });
+    for (int i = 0; i < n; i++) xq[i] = &xs[i].q, xf[i] = base + (size_t)i * stride;
+  };
+  inputs(rm_xa, rm_mix.data(), H, H);
+  if (W.lin) {
+    const int C = c.conv_dim(), ZD = c.NVH * c.DV;
+    for (int i = 0; i < n; i++) {
+      float* pr = rm_proj.data() + (size_t)i * PW;
+      o1[i] = pr, o2[i] = pr + C, o3[i] = pr + C + ZD, o4[i] = pr + C + ZD + c.NVH;
+    }
+    JobN jb[4] = {{&W.qkv, n, xq, xf, o1, nullptr}, {&W.z, n, xq, xf, o2, nullptr}, {&W.wb, n, xq, xf, o3, nullptr}, {&W.wa, n, xq, xf, o4, nullptr}};
+    run_rows_n(pool, jb, 4, 32, ref, nullptr);
+    if (core->ra_stopped()) return 0;
+    const float* St = S->ls[L1].S.data();
+    for (int i = 0; i < n; i++) gdn::conv_ro(gd, W.g, S->ls[L1].conv.data(), rm_proj.data() + (size_t)i * PW, rm_cv.data() + (size_t)i * C);
+    parallel_for(pool, n * c.NVH, [&](int j) {
+      const int i = j / c.NVH, h = j % c.NVH;
+      const float* pr = rm_proj.data() + (size_t)i * PW;
+      gdn::head_ro(gd, W.g, St + (size_t)h * c.DV * c.DK, rm_cv.data() + (size_t)i * C, pr + C + h * c.DV, pr[C + ZD + h], pr[C + ZD + c.NVH + h], h,
+                   rm_att.data() + (size_t)i * AW + h * c.DV);
+    });
+    if (core->ra_stopped()) return 0;
+    inputs(rm_xb, rm_att.data(), AW, ZD);
+  } else {
+    const int HD = c.HD, QW = 2 * c.NQ * HD, KW = c.NKV * HD;
+    const size_t IXW = (size_t)(c.IXH + 1) * c.IXD;
+    for (int i = 0; i < n; i++) {
+      float* pr = rm_proj.data() + (size_t)i * PW;
+      o1[i] = pr, o2[i] = pr + QW, o3[i] = pr + QW + KW, o4[i] = pr + QW + 2 * KW;
+    }
+    JobN jb[4] = {{&W.q, n, xq, xf, o1, nullptr}, {&W.k, n, xq, xf, o2, nullptr}, {&W.v, n, xq, xf, o3, nullptr}, {&W.ix, n, xq, xf, o4, nullptr}};
+    run_rows_n(pool, jb, 4, 32, ref, nullptr);
+    if (core->ra_stopped()) return 0;
+    auto qv = [&](int i) { return rm_proj.data() + (size_t)i * PW + QW + 2 * KW + IXW; };
+    const int p0 = rac_.pos0;
+    if (p0 + n > S->ctx) return 0;
+    parallel_for(pool, n, [&](int i) {
+      float* pr = rm_proj.data() + (size_t)i * PW;
+      qsa_kv(L1, p0 + i, pr, pr + QW, pr + QW + KW, pr + QW + 2 * KW, qv(i), qv(i) + (size_t)c.NQ * HD);
+    });
+    for (int i = 0; i < n; i++)
+      if ((p0 + i + 1) % c.ratio == 0) pool_key(L1, (p0 + i) / c.ratio);
+    parallel_for(pool, n, [&](int i) { qsa_select(L1, p0 + i, rm_proj.data() + (size_t)i * PW + QW + 2 * KW, rm_sel[i], false); });
+    if (core->ra_stopped()) return 0;
+    parallel_for(pool, n * c.NQ, [&](int j) {
+      const int i = j / c.NQ, h = j % c.NQ;
+      qsa_head(L1, h, qv(i) + (size_t)h * HD, qv(i) + (size_t)c.NQ * HD + (size_t)h * HD, rm_sel[i], rm_att.data() + (size_t)i * AW + (size_t)h * HD);
+    });
+    inputs(rm_xb, rm_att.data(), AW, c.NQ * HD);
+  }
+  for (int i = 0; i < n; i++) o1[i] = rm_blk.data() + (size_t)i * H;
+  JobN jo = {&W.o, n, xq, xf, o1, nullptr};
+  run_rows_n(pool, &jo, 1, 32, ref, nullptr);
+  if (core->ra_stopped()) return 0;
+  for (int i = 0; i < n; i++) {
+    float* hy = rm_hyp.data() + (size_t)i * N;
+    const float* b = rm_blk.data() + (size_t)i * H;
+    for (int s = 0; s < c.HC; s++)
+      for (int k = 0; k < H; k++) hy[(size_t)s * H + k] = __builtin_fmaf(b[k], ri[i][s], hy[(size_t)s * H + k]);
+    hc_step(W.mhc, hy, rm_mix.data() + (size_t)i * H, ri[i]);
+  }
+  if (core->ra_stopped()) return 0;
+  inputs(rm_xa, rm_mix.data(), H, H);
+  for (int i = 0; i < n; i++) o1[i] = rm_lg.data() + (size_t)i * W.router.rows;
+  JobN jr = {&W.router, n, xq, xf, o1, nullptr};
+  run_rows_n(pool, &jr, 1, 16, ref, nullptr);
+  if (core->ra_stopped()) return 0;
+  const int k = std::min(maxk, c.NE);
+  std::vector<int> idx(c.NE);
+  for (int i = 0; i < n; i++) {
+    const float* lg = rm_lg.data() + (size_t)i * W.router.rows;
+    for (int e = 0; e < c.NE; e++) idx[e] = e;
+    std::partial_sort(idx.begin(), idx.begin() + k, idx.end(), [&](int a, int b) { return lg[a] > lg[b] || (lg[a] == lg[b] && a < b); });
+    for (int j = 0; j < k; j++) picks[(size_t)i * maxk + j] = idx[j];
+    np[i] = k;
+  }
+  return n;
+}
+
+int Flash::run_ahead_at(int L, const float* ypart, const float* hy, const float* inj2, int pos, const uint8_t* ngd, int32_t* picks, int maxk) {
+  const int L1 = L + 1, H = c.H, N = c.N();
+  if (L1 >= c.NL || !inj2) return 0;
   const Times keep = *T;
   struct Restore {
     Times* T;
@@ -1031,9 +1454,9 @@ int Flash::run_ahead_step(int L, const float* ypart, int32_t* picks, int maxk) {
   ra_blk.resize(H);
   float ri[64];
   for (int s = 0; s < c.HC; s++)
-    for (int i = 0; i < H; i++) ra_hyp[(size_t)s * H + i] = __builtin_fmaf(ypart[i], cur_inj2[s], hyp[(size_t)s * H + i]);
+    for (int i = 0; i < H; i++) ra_hyp[(size_t)s * H + i] = __builtin_fmaf(ypart[i], inj2[s], hy[(size_t)s * H + i]);
   if (W.ple) {
-    ple_step(L1, ra_hyp.data(), ple_out.data(), false);
+    ple_step(L1, ra_hyp.data(), ple_out.data(), false, ngd);
     for (int i = 0; i < N; i++) ra_hyp[i] += ple_out[i];
   }
   hc_step(W.ahc, ra_hyp.data(), ra_mix.data(), ri);
@@ -1062,7 +1485,7 @@ int Flash::run_ahead_step(int L, const float* ypart, int32_t* picks, int maxk) {
     Job jo = {&W.o, &xatt.q, att.data(), ra_blk.data()};
     run_rows(*core->pool, &jo, 1, 32, ref);
   } else {
-    qsa_step(L1, ra_mix.data(), ra_blk.data());
+    qsa_step(L1, ra_mix.data(), ra_blk.data(), pos);
   }
   if (core->ra_stopped()) return 0;
   for (int s = 0; s < c.HC; s++)
@@ -1105,7 +1528,55 @@ bool Flash::set_option(const std::string& name, const std::string& value, std::s
     fast_head = true;
     return true;
   }
-  if (name == "head_topk") return (head_topk = std::min(std::stoi(value), ScreenHead::KMAX)), true;
+  if (name == "head_topk") {
+    head_topk = std::min(std::stoi(value), ScreenHead::KMAX);
+    if (mtp) mtp->head_k = std::max(1, head_topk);  // drafts through the screened head at the sampler's k
+    return true;
+  }
+  if (name == "draft_head") return std::stoi(value) <= 0 || load_mtp(err);  // Qwen4's MTP layer (mtp.cpp)
+  if (name == "draft_ctx" || name == "draft_exact" || name == "draft_q8") return true;  // (Inkling's head's; the state's ctx here)
+  if (name == "mtp_kv_only") {  // committed positions: the K, V and indexer key only (1, default) or the whole layer (0)
+    mtp_kv_only = std::stoi(value) != 0;
+    if (mtp) mtp->kv_only = mtp_kv_only;
+    return true;
+  }
+  if (name == "mtp_tap_dump") {  // checks (the real model's head against a reference): the streams each draft starts from
+    if (mtp_tap_dump) fclose(mtp_tap_dump);
+    mtp_tap_dump = value.empty() ? nullptr : fopen(value.c_str(), "wb");
+    return mtp_tap_dump || value.empty() ? true : (err = "mtp_tap_dump: cannot write " + value, false);
+  }
+  if (name == "mtp_prob_dump") {  // checks: each draft's probability as drafted and over the full head (mtp.cpp)
+    if (mtp_prob_dump) fclose(mtp_prob_dump);
+    mtp_prob_dump = value.empty() ? nullptr : fopen(value.c_str(), "wb");
+    return mtp_prob_dump || value.empty() ? true : (err = "mtp_prob_dump: cannot write " + value, false);
+  }
+  if (name == "mtp_ngram_ahead") return mtp ? (mtp->ngram_ahead = std::stoi(value) != 0, true) : (err = "mtp_ngram_ahead: load the draft head first", false);
+  // 0 | 1 (default 0): a verify pass runs ahead one layer, all its positions at once, while it waits for a read. Measured
+  // on the base M4 (router arm, 2 positions, 6.6 GB): its wait falls by two thirds but its compute rises as much or more
+  // (prose 69.7 -> 70.6 ms a pass, code 85.1 -> 87.1, chat 81.5 -> 114.7: its names add reads); off by default
+  if (name == "verify_run_ahead") {
+    ver_ra = std::stoi(value) != 0;
+    if (!ver_ra) return (core->run_ahead_chunk = nullptr), true;
+    core->run_ahead_chunk = [this](int step, int n, const float* const* yp, int32_t* pk, int* np, int maxk) {
+      return run_ahead_multi(step, n, yp, pk, np, maxk);
+    };
+    return true;
+  }
+  if (name == "verify_names") {  // prefill | none | router (names only schedule reads)
+    if (value != "prefill" && value != "none" && value != "router") return (err = "verify_names: prefill|none|router"), false;
+    ver_names = value == "none" ? 0 : value == "router" ? 2 : -1;
+    return true;
+  }
+  if (name == "draft_vocab") {  // drafts: the head's rows [0, value) plus the context's ids above them (0: every row)
+    mtp_vocab = std::max(0, std::stoi(value));
+    if (mtp) {
+      mtp->vocab = mtp_vocab;
+      std::fill(mtp->seen.begin(), mtp->seen.end(), 0);
+      mtp->extra.clear(), mtp->xnext = 0;
+    }
+    return true;
+  }
+  if (name == "draft_logits_depths") return mtp ? (mtp->logits_depths = std::stoi(value), true) : (err = "draft_logits_depths: load the draft head first", false);
   if ((name == "prefill_batched_always" && std::stoi(value) == 0) || (name == "prefill_record" && value.empty())) return true;  // off
   if (name == "prefill_batched_always" || name == "prefill_record")  // refused, not ignored
     return (err = name + ": not implemented for qwen4_exp's prefill"), false;
@@ -1127,6 +1598,15 @@ std::string Flash::stats_json(int ntok) const {
     o << ",\"fast_head\":{\"candidates_per_token\":" << sh.n_cand / nc << ",\"coarse_ms\":" << sh.ms_coarse / nc << ",\"exact_ms\":" << sh.ms_exact / nc << "}";
   }
   if (V) o << ",\"verify\":" << verify_json();
+  if (mtp) {
+    const Mtp& M = *mtp;
+    o << ",\"draft_head\":{\"kind\":\"mtp\",\"calls\":" << M.calls << ",\"drafted_by_depth\":[";
+    for (int k = 0; k < 8; k++) o << (k ? "," : "") << M.drafted[k];
+    o << "],\"positions_full\":" << M.full << ",\"positions_kv_only\":" << M.kvonly << ",\"ms_draft\":" << M.ms << ",\"ms_feed\":" << M.ms_feed
+      << ",\"ms_draft_per_call\":" << M.ms / std::max(1L, M.calls) << ",\"ms_feed_per_token\":" << M.ms_feed / n
+      << ",\"stages_ms_per_call\":{" << M.t.stages_json((double)std::max(1L, M.calls)) << "}"
+      << ",\"kv_only\":" << (M.kv_only ? "true" : "false") << ",\"head_k\":" << M.head_k << ",\"memory_gb\":" << draft_head_bytes() / 1e9 << "}";
+  }
   o << "}";
   return o.str();
 }
@@ -1134,6 +1614,11 @@ std::string Flash::stats_json(int ntok) const {
 void Flash::reset_stats() {
   sh.reset_stats();
   ngs.reset_stats();
+  if (mtp) {
+    mtp->full = mtp->kvonly = mtp->calls = 0, mtp->ms = mtp->ms_feed = 0;
+    mtp->t.zero();
+    for (auto& d : mtp->drafted) d = 0;
+  }
 }
 
 ModelMem Flash::mem(const State& s0) const {
