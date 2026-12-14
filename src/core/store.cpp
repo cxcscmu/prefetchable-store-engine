@@ -4,6 +4,7 @@
 
 #include "../format/json.h"
 
+#include <arm_neon.h>
 #include <fcntl.h>
 #include <mach/mach.h>
 #include <sys/mman.h>
@@ -62,6 +63,56 @@ void ExpertFormat::mats(const uint8_t* r, Weight& gu, Weight& up, Weight& dn) co
   if (fmt == Fmt::NVFP4) {
     gu.gmul = nv_gmul(r, trailer, 0);
     dn.gmul = nv_gmul(r, trailer, 1);
+  }
+}
+
+static void reconstruct_codes_2plane(const uint8_t* p0, const uint8_t* p1, size_t n2, uint8_t* dst) {
+  const size_t ng = n2 / 16;
+  const uint8x16_t m0 = vdupq_n_u8(0x03), m1 = vdupq_n_u8(0x0C), m2 = vdupq_n_u8(0x30), m3 = vdupq_n_u8(0xC0);
+  for (size_t g = 0; g < ng; g++) {
+    uint8x16_t v0 = vld1q_u8(p0 + g * 16);
+    uint8x16_t v1 = vld1q_u8(p1 + g * 16);
+    uint8x16_t q0 = vorrq_u8(vshlq_n_u8(vandq_u8(v0, m0), 2), vandq_u8(v1, m0));
+    uint8x16_t q1 = vorrq_u8(vshlq_n_u8(vandq_u8(v0, m1), 4), vshlq_n_u8(vandq_u8(v1, m1), 2));
+    uint8x16_t q2 = vorrq_u8(vshrq_n_u8(vandq_u8(v0, m2), 2), vshrq_n_u8(vandq_u8(v1, m2), 4));
+    uint8x16_t q3 = vorrq_u8(vandq_u8(v0, m3), vshrq_n_u8(vandq_u8(v1, m3), 2));
+    vst1q_u8(dst + g * 32, vorrq_u8(q0, q1));
+    vst1q_u8(dst + g * 32 + 16, vorrq_u8(q2, q3));
+  }
+}
+
+static void unpack_p0_inplace_2plane(uint8_t* dst, size_t mc, size_t msb) {
+  const size_t mc2 = mc / 2, mb = mc + msb, p0m = mc2 + msb, ng = mc2 / 16;
+  const uint8x16_t m0 = vdupq_n_u8(0x03), m1 = vdupq_n_u8(0x0C), m2 = vdupq_n_u8(0x30), m3 = vdupq_n_u8(0xC0);
+  for (int m = 2; m >= 0; m--) {
+    uint8_t* dst_m = dst + (size_t)m * mb;
+    const uint8_t* p0_m = dst + (size_t)m * p0m;
+    std::memmove(dst_m + mc, p0_m + mc2, msb);
+    for (size_t g = ng; g-- > 0;) {
+      uint8x16_t v0 = vld1q_u8(p0_m + g * 16);
+      uint8x16_t q0 = vshlq_n_u8(vandq_u8(v0, m0), 2);
+      uint8x16_t q1 = vshlq_n_u8(vandq_u8(v0, m1), 4);
+      uint8x16_t q2 = vshrq_n_u8(vandq_u8(v0, m2), 2);
+      uint8x16_t q3 = vandq_u8(v0, m3);
+      vst1q_u8(dst_m + g * 32, vorrq_u8(q0, q1));
+      vst1q_u8(dst_m + g * 32 + 16, vorrq_u8(q2, q3));
+    }
+  }
+}
+
+static void merge_lsb2_2plane(const uint8_t* p1_m, uint8_t* dst_m, size_t mc2) {
+  const size_t ng = mc2 / 16;
+  const uint8x16_t m0 = vdupq_n_u8(0x03), m1 = vdupq_n_u8(0x0C), m2 = vdupq_n_u8(0x30), m3 = vdupq_n_u8(0xC0);
+  for (size_t g = 0; g < ng; g++) {
+    uint8x16_t v1 = vld1q_u8(p1_m + g * 16);
+    uint8x16_t a = vld1q_u8(dst_m + g * 32);
+    uint8x16_t b = vld1q_u8(dst_m + g * 32 + 16);
+    uint8x16_t l0 = vandq_u8(v1, m0);
+    uint8x16_t l1 = vshlq_n_u8(vandq_u8(v1, m1), 2);
+    uint8x16_t l2 = vshrq_n_u8(vandq_u8(v1, m2), 4);
+    uint8x16_t l3 = vshrq_n_u8(vandq_u8(v1, m3), 2);
+    vst1q_u8(dst_m + g * 32, vorrq_u8(a, vorrq_u8(l0, l1)));
+    vst1q_u8(dst_m + g * 32 + 16, vorrq_u8(b, vorrq_u8(l2, l3)));
   }
 }
 
@@ -511,6 +562,22 @@ void Readers::loop() {
       bytes.fetch_add(j.n, std::memory_order_relaxed);
       bytes_cls[cls].fetch_add(j.n, std::memory_order_relaxed);
       if (j.pool >= 0 && j.pool < 4) bytes_pool[j.pool].fetch_add(j.n, std::memory_order_relaxed);
+      if (j.tp_mode == 2 && j.dst) {
+        unpack_p0_inplace_2plane(j.dst, j.tp_codes, j.tp_sb);
+      } else if (j.tp_mode == 1 && j.dst) {
+        static thread_local std::vector<uint8_t> tp_tmp;
+        const size_t mc2 = j.tp_codes / 2, mb = j.tp_codes + j.tp_sb, p0m = mc2 + j.tp_sb;
+        const size_t tot = 3 * mb;
+        if (tp_tmp.size() < tot) tp_tmp.resize(tot);
+        std::memcpy(tp_tmp.data(), j.dst, tot);
+        for (int m = 0; m < 3; m++) {
+          const uint8_t* p0_m = tp_tmp.data() + (size_t)m * p0m;
+          const uint8_t* p1_m = tp_tmp.data() + 3 * p0m + (size_t)m * mc2;
+          uint8_t* dst_m = j.dst + (size_t)m * mb;
+          reconstruct_codes_2plane(p0_m, p1_m, mc2, dst_m);
+          std::memcpy(dst_m + j.tp_codes, p0_m + mc2, j.tp_sb);
+        }
+      }
       if (!j.dst && file_prefault) {  // map the cached pages here (soft faults), not in the compute threads
         const size_t pg = (size_t)getpagesize();
         uint64_t acc = 0;
@@ -617,10 +684,33 @@ bool Cache::init(int NL_, int NE_, int K_, const std::vector<int>& step_layer_, 
   n_reads.assign((size_t)NL * NE, 0);
   ev_pf.assign((size_t)NL * NE, 0);
   pred.assign((size_t)NL * NE, -1.f);
+  const char* tp_env = getenv("DMENG_2PLANE_DIR");
+  const bool tp_ok = tp_env && *tp_env && npools > 0 && P[0].rec % 27 == 0;
+  tp_layer.assign(NL, 0);
+  if (tp_ok) {
+    const size_t mb = P[0].rec / 3;
+    tp_codes = mb * 8 / 9;
+    tp_sb = mb / 9;
+    tp_p0 = 3 * (tp_codes / 2 + tp_sb);
+    for (int p = 0; p < npools; p++) tp_tier[p].assign(P[p].n, 0);
+  }
   char buf[4096];
   for (int L = 0; L < NL; L++) {
     snprintf(buf, sizeof buf, layer_file.c_str(), L);
-    std::string p = dir + "/" + (L < (int)layer_paths.size() ? layer_paths[L] : std::string(buf));
+    std::string rel = L < (int)layer_paths.size() ? layer_paths[L] : std::string(buf);
+    std::string p = dir + "/" + rel;
+    if (tp_ok) {
+      std::string tp_p = std::string(tp_env) + "/" + rel;
+      if (access(tp_p.c_str(), R_OK) != 0) {
+        size_t sl = rel.rfind('/');
+        tp_p = std::string(tp_env) + "/" + (sl == std::string::npos ? rel : rel.substr(sl + 1));
+      }
+      if (access(tp_p.c_str(), R_OK) == 0) {
+        p = tp_p;
+        tp_layer[L] = 1;
+        two_plane = true;
+      }
+    }
     int fd = open(p.c_str(), O_RDONLY);
     if (fd < 0) {
       err = "cannot open " + p;
@@ -1338,27 +1428,37 @@ void Cache::issue(int L, int slot, int e, bool urgent, long step, float pp) {
     x.pseq = ++prob_seq_;
     S.pfifo.push_back({slot, x.pseq});
   }
-  (urgent ? st.bytes_urgent : st.bytes_pf) += S.rec;
-  n_reads[(size_t)L * NE + e]++;
-  if (bg_issue) st.bytes_bg += S.rec;
-  if (skip_reads) return;  // timing without reads: the slot keeps whatever bytes it has
-  const int sp = bg_issue ? std::max(1, bg_split) : split;
-  const size_t R = S.rec, piece = ((R / sp) + 16383) & ~size_t(16383);
-  const int parts = (int)((R + piece - 1) / piece);
-  S.pending[slot].store(parts, std::memory_order_release);
   uint8_t* dst = mem == Mem::FILE || pr ? nullptr : S.row(slot);
+  static const bool pf_coarse = getenv("DMENG_2PLANE_COARSEN_PF") != nullptr;
+  const bool tp_ram = two_plane && tp_layer[L] && dst != nullptr;
+  const bool tp_coarse = tp_ram && (want_coarse || (!urgent && pf_coarse));
+  const size_t nread = tp_coarse ? tp_p0 : S.rec;
+  (urgent ? st.bytes_urgent : st.bytes_pf) += nread;
+  n_reads[(size_t)L * NE + e]++;
+  if (bg_issue) st.bytes_bg += nread;
+  if (skip_reads) return;  // timing without reads: the slot keeps whatever bytes it has
+  if (tp_ram) tp_tier[layer_pool[L]][slot] = tp_coarse ? 1 : 2;
+  const int sp = tp_ram ? 1 : (bg_issue ? std::max(1, bg_split) : split);
+  const size_t R = S.rec, piece = tp_ram ? nread : (((R / sp) + 16383) & ~size_t(16383));
+  const int parts = tp_ram ? 1 : (int)((R + piece - 1) / piece);
+  S.pending[slot].store(parts, std::memory_order_release);
   const uint8_t* view = !fmap.empty() ? fmap[L] + (size_t)e * R : nullptr;  // (FILE, or the spare tier's mapping)
   // a slab read while the spare tier is on: through the layer's F_NOCACHE descriptor, a DMA into the slab as without
   // the tier (no copy through the file cache, no pages left there)
   const int fd = dst && !fds_nc.empty() ? fds_nc[L] : fds[L];
   for (int i = 0; i < parts; i++) {
-    size_t o = (size_t)i * piece, len = std::min(piece, R - o);
+    size_t o = (size_t)i * piece, len = std::min(piece, nread - o);
     Readers::Job j{fd, (long)((size_t)e * R + o), dst ? dst + o : nullptr, len, layer_pool[L], slot};
     if (view) j.view = view + o;
     j.prob = pr;
     j.key = prob_slots_ ? L * NE + e : -1;
     j.step = urgent ? 0 : step;
     j.pp = pp;
+    if (tp_ram) {
+      j.tp_mode = tp_coarse ? 2 : 1;
+      j.tp_codes = tp_codes;
+      j.tp_sb = tp_sb;
+    }
     rd.submit_cls(j, urgent ? 0 : read_bg || bg_issue ? 2 : 1);
   }
 }
@@ -1382,6 +1482,39 @@ void Cache::wait(int L, int slot) {
   dmc_spin(sa_, sb_);
 #endif
   st.wait_ms += ms_since(t0);
+}
+
+void Cache::ensure_full(int L, int slot) {
+  if (!two_plane || slot < 0 || L < 0 || L >= NL || !tp_layer[L]) return;
+  auto& P = pool(L);
+  const int p = layer_pool[L];
+  if (slot >= P.n) return;
+  wait(L, slot);
+  if (tp_tier[p][slot] == 2) return;
+  const auto t0 = clk::now();
+  const size_t mc2 = tp_codes / 2, mb = tp_codes + tp_sb, tp_p1 = 3 * mc2;
+  const int e = P.s[slot].e;
+  const int fd = !fds_nc.empty() ? fds_nc[L] : fds[L];
+  static thread_local std::vector<uint8_t> p1_buf;
+  if (p1_buf.size() < tp_p1) p1_buf.resize(tp_p1);
+  size_t done = 0;
+  const off_t off0 = (off_t)e * (off_t)P.rec + (off_t)tp_p0;
+  while (done < tp_p1) {
+    ssize_t r = pread(fd, p1_buf.data() + done, tp_p1 - done, off0 + (off_t)done);
+    if (r <= 0) {
+      fprintf(stderr, "ensure_full read failed (fd %d off %lld): %s\n", fd, (long long)off0, strerror(errno));
+      abort();
+    }
+    done += (size_t)r;
+  }
+  uint8_t* rec = P.row(slot);
+  for (int m = 0; m < 3; m++) merge_lsb2_2plane(p1_buf.data() + (size_t)m * mc2, rec + (size_t)m * mb, mc2);
+  tp_tier[p][slot] = 2;
+  st.bytes_urgent += tp_p1;
+  rd.bytes.fetch_add(tp_p1, std::memory_order_relaxed);
+  const double ms = ms_since(t0);
+  st.wait_ms += ms;
+  st.wait_ms_miss += ms;
 }
 
 void Cache::use(int L, int slot, long t_use, long step) {

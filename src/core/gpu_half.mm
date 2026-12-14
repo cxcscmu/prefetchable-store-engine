@@ -162,6 +162,97 @@ HG(hg_a2, 64, 64, 2, 2, 2)
 HG(hg_b2, 128, 32, 4, 1, 2)
 HG(hg_c2, 128, 16, 4, 1, 2)
 
+// Dedicated bandwidth-optimal Matvec (n = 1..4): 4 simdgroups/TG, 1 row/simdgroup, 32 lanes x 2 elems = 64-group.
+template <uint MODE>
+inline void hmv_impl(device const uchar* w, device uchar* st, device const HJob* jobs, device const uint* tj, uint t, uint tid, uint sg) {
+  const uint lane = tid & 31u;
+  const HJob j = jobs[tj[t]];
+  const uint local = t - j.tbase, rt = local % j.tr, kp = local / j.tr;
+  const uint r = rt * 4u + sg;
+  if (r >= j.R) return;
+  const uint K = j.K, Kp = K / j.ks, ka = kp * Kp, kb = ka + Kp, NG = K / 64u;
+  const uint n = min(j.N, 4u);
+  uint src[4], dstr[4];
+  for (uint q = 0; q < n; q++) {
+    src[q] = j.xm != NOMAP ? ((device const uint*)(st + j.xm))[q] : q;
+    if (MODE != 0) dstr[q] = ((device const uint*)(st + j.ym))[q];
+  }
+  float acc0[4] = {0.f, 0.f, 0.f, 0.f};
+  float acc1[4] = {0.f, 0.f, 0.f, 0.f};
+  device const half* s_ptr = (device const half*)(w + j.so) + (ulong)r * NG;
+  device const half* b_ptr = (device const half*)(w + j.bo) + (ulong)r * NG;
+  device const half* s2_ptr = MODE == 1 ? (device const half*)(w + j.so2) + (ulong)r * NG : nullptr;
+  device const half* b2_ptr = MODE == 1 ? (device const half*)(w + j.bo2) + (ulong)r * NG : nullptr;
+  for (uint k0 = ka; k0 < kb; k0 += 64u) {
+    const uint g = k0 / 64u, k = k0 + lane * 2u;
+    const float s = float(s_ptr[g]), b = float(b_ptr[g]);
+    float w0, w1, w20 = 0.f, w21 = 0.f;
+    if (j.fmt == 8) {
+      device const uchar* p = w + j.co + (ulong)r * K + k;
+      w0 = fma(float(p[0]), s, b);
+      w1 = fma(float(p[1]), s, b);
+      if (MODE == 1) {
+        const float s2 = float(s2_ptr[g]), b2 = float(b2_ptr[g]);
+        device const uchar* p2 = w + j.co2 + (ulong)r * K + k;
+        w20 = fma(float(p2[0]), s2, b2);
+        w21 = fma(float(p2[1]), s2, b2);
+      }
+    } else if (j.fmt == 2) {
+      const uchar by = w[j.co + (ulong)r * (K / 2u) + k / 2u];
+      w0 = fma(float(by & 12u) + 1.5f, s, b);
+      w1 = fma(float((by >> 4) & 12u) + 1.5f, s, b);
+      if (MODE == 1) {
+        const float s2 = float(s2_ptr[g]), b2 = float(b2_ptr[g]);
+        const uchar by2 = w[j.co2 + (ulong)r * (K / 2u) + k / 2u];
+        w20 = fma(float(by2 & 12u) + 1.5f, s2, b2);
+        w21 = fma(float((by2 >> 4) & 12u) + 1.5f, s2, b2);
+      }
+    } else {
+      const uchar by = w[j.co + (ulong)r * (K / 2u) + k / 2u];
+      w0 = fma(float(by & 15u), s, b);
+      w1 = fma(float(by >> 4), s, b);
+      if (MODE == 1) {
+        const float s2 = float(s2_ptr[g]), b2 = float(b2_ptr[g]);
+        const uchar by2 = w[j.co2 + (ulong)r * (K / 2u) + k / 2u];
+        w20 = fma(float(by2 & 15u), s2, b2);
+        w21 = fma(float(by2 >> 4), s2, b2);
+      }
+    }
+    const half wh0 = half(w0), wh1 = half(w1);
+    const half wh20 = half(w20), wh21 = half(w21);
+    for (uint q = 0; q < n; q++) {
+      device const half* xr = (device const half*)(st + j.x) + (ulong)src[q] * K + k;
+      const float x0 = float(xr[0]), x1 = float(xr[1]);
+      acc0[q] = fma(float(wh0), x0, fma(float(wh1), x1, acc0[q]));
+      if (MODE == 1) acc1[q] = fma(float(wh20), x0, fma(float(wh21), x1, acc1[q]));
+    }
+  }
+  for (uint q = 0; q < n; q++) {
+    const float v0 = simd_sum(acc0[q]);
+    const float v1 = MODE == 1 ? simd_sum(acc1[q]) : 0.0f;
+    if (lane == 0) {
+      if (MODE == 0) {
+        device float* Y = (device float*)(st + j.y) + (ulong)kp * j.ps;
+        Y[(ulong)q * j.ld + r] = v0;
+      } else if (dstr[q] != 0xFFFFFFFFu) {
+        device half* Y = (device half*)(st + j.y);
+        const float outv = MODE == 1 ? (v0 / (1.0f + exp(-v0))) * v1 : v0;
+        Y[(ulong)dstr[q] * j.ld + r] = half(outv);
+      }
+    }
+  }
+}
+
+#define HMV(NAME, MODE)                                                                                                      \
+  kernel void NAME(device const uchar* w [[buffer(0)]], device uchar* st [[buffer(1)]], device const HJob* jobs [[buffer(2)]], \
+                   device const uint* tj [[buffer(3)]], constant uint& t0 [[buffer(4)]], uint3 tgi [[threadgroup_position_in_grid]], \
+                   uint tid [[thread_index_in_threadgroup]], uint sg [[simdgroup_index_in_threadgroup]]) {                    \
+    hmv_impl<MODE>(w, st, jobs, tj, t0 + tgi.x, tid, sg);                                                                    \
+  }
+HMV(hmv_0, 0)
+HMV(hmv_1, 1)
+HMV(hmv_2, 2)
+
 // Attention over listed keys (QSA's selected positions; a dense prefix is the list 0..p): one threadgroup per (position,
 // key head), its G <= 16 query heads at once, the keys in chunks of 32 (half keys and values as the cache holds them,
 // scores and the running softmax in fp32: max, rescale, sum), the output divided by the sum at the end. D = 256.
@@ -360,8 +451,8 @@ struct HJob {  // the kernel's HJob (10 x 8 + 12 x 4 = 128 bytes)
 };
 static_assert(sizeof(HJob) == 128, "HJob layout");
 constexpr uint64_t NOMAP = ~0ull;
-constexpr int TRv[3][3] = {{64, 128, 128}, {32, 32, 32}, {64, 128, 128}}, TQv[3] = {64, 32, 16};  // output rows per tile [mode][variant]
-inline int variant(int n) { return n > 32 ? 0 : n > 16 ? 1 : 2; }
+constexpr int TRv[3][4] = {{64, 128, 128, 4}, {32, 32, 32, 4}, {64, 128, 128, 4}}, TQv[4] = {64, 32, 16, 4};  // output rows per tile [mode][variant]
+inline int variant(int n) { return n > 32 ? 0 : n > 16 ? 1 : n > 1 ? 2 : 3; }
 inline size_t al(size_t n) { return (n + 255) & ~size_t(255); }
 using hclk = std::chrono::steady_clock;
 inline double ms_from(hclk::time_point a) { return std::chrono::duration<double, std::milli>(hclk::now() - a).count(); }
@@ -370,7 +461,7 @@ inline double ms_from(hclk::time_point a) { return std::chrono::duration<double,
 struct HImpl {
   id<MTLDevice> dev;
   id<MTLCommandQueue> q;
-  id<MTLComputePipelineState> ps[3][3];  // [mode][variant]
+  id<MTLComputePipelineState> ps[3][4];  // [mode][variant]
   id<MTLComputePipelineState> comb, qa, gd;
   size_t page = 16384, max_len = 0;
   struct WB {
@@ -532,9 +623,9 @@ bool GpuHalf::init() {
       delete g;
       return false;
     }
-    const char* nm[3][3] = {{"hg_a0", "hg_b0", "hg_c0"}, {"hg_a1", "hg_b1", "hg_c1"}, {"hg_a2", "hg_b2", "hg_c2"}};
+    const char* nm[3][4] = {{"hg_a0", "hg_b0", "hg_c0", "hmv_0"}, {"hg_a1", "hg_b1", "hg_c1", "hmv_1"}, {"hg_a2", "hg_b2", "hg_c2", "hmv_2"}};
     for (int m = 0; m < 3; m++)
-      for (int v = 0; v < 3; v++) {
+      for (int v = 0; v < 4; v++) {
         g->ps[m][v] = [g->dev newComputePipelineStateWithFunction:[lib newFunctionWithName:[NSString stringWithUTF8String:nm[m][v]]] error:&err];
         if (!g->ps[m][v] || g->ps[m][v].maxTotalThreadsPerThreadgroup < 128) {
           fprintf(stderr, "gpu_half: kernel %s unavailable\n", nm[m][v]);

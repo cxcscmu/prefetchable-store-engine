@@ -54,11 +54,14 @@ int main(int argc, char** argv) {
     fprintf(stderr, "H and I must be positive multiples of 64\n");
     return 2;
   }
-  const size_t tot_codes = (size_t)3 * H * I / 2;
-  const size_t tot_sb = (size_t)3 * H * (I / 64) * 4;
-  const size_t rec_bytes = tot_codes + tot_sb;
-  const size_t p0_bytes = tot_codes / 2 + tot_sb;
-  const size_t p1_bytes = tot_codes / 2;
+  const size_t m_codes = (size_t)H * I / 2;
+  const size_t m_sb = (size_t)H * (I / 64) * 4;
+  const size_t mat_bytes = m_codes + m_sb;
+  const size_t rec_bytes = 3 * mat_bytes;
+  const size_t mc2 = m_codes / 2;
+  const size_t p0_mat = mc2 + m_sb;
+  const size_t p0_bytes = 3 * p0_mat;
+  const size_t p1_bytes = 3 * mc2;
 
   int fd_in = open(in_path, O_RDONLY);
   if (fd_in < 0) {
@@ -91,8 +94,13 @@ int main(int argc, char** argv) {
       close(fd_out);
       return 1;
     }
-    split_codes_2plane(rec.data(), tot_codes, p0.data(), p1.data());
-    std::memcpy(p0.data() + tot_codes / 2, rec.data() + tot_codes, tot_sb);
+    for (int m = 0; m < 3; m++) {
+      const uint8_t* src_m = rec.data() + (size_t)m * mat_bytes;
+      uint8_t* p0_m = p0.data() + (size_t)m * p0_mat;
+      uint8_t* p1_m = p1.data() + (size_t)m * mc2;
+      split_codes_2plane(src_m, m_codes, p0_m, p1_m);
+      std::memcpy(p0_m + mc2, src_m + m_codes, m_sb);
+    }
     if (pwrite(fd_out, p0.data(), p0_bytes, (off_t)e * (off_t)rec_bytes) != (ssize_t)p0_bytes ||
         pwrite(fd_out, p1.data(), p1_bytes, (off_t)e * (off_t)rec_bytes + (off_t)p0_bytes) != (ssize_t)p1_bytes) {
       perror("pwrite");
@@ -100,9 +108,54 @@ int main(int argc, char** argv) {
       close(fd_out);
       return 1;
     }
-    reconstruct_codes_2plane(p0.data(), p1.data(), tot_codes / 2, recon.data());
-    std::memcpy(recon.data() + tot_codes, p0.data() + tot_codes / 2, tot_sb);
+    for (int m = 0; m < 3; m++) {
+      const uint8_t* p0_m = p0.data() + (size_t)m * p0_mat;
+      const uint8_t* p1_m = p1.data() + (size_t)m * mc2;
+      uint8_t* dst_m = recon.data() + (size_t)m * mat_bytes;
+      reconstruct_codes_2plane(p0_m, p1_m, mc2, dst_m);
+      std::memcpy(dst_m + m_codes, p0_m + mc2, m_sb);
+    }
     if (std::memcmp(rec.data(), recon.data(), rec_bytes) != 0) mismatches++;
+    // Also verify incremental path: unpack Plane 0 (LSB2=0) in-place, then OR-merge Plane 1 LSB2
+    std::vector<uint8_t> inc(rec_bytes, 0);
+    std::memcpy(inc.data(), p0.data(), p0_bytes);
+    for (int m = 2; m >= 0; m--) {
+      uint8_t* dst_m = inc.data() + (size_t)m * mat_bytes;
+      const uint8_t* p0_m = inc.data() + (size_t)m * p0_mat;
+      std::memmove(dst_m + m_codes, p0_m + mc2, m_sb);
+      const size_t ng = mc2 / 16;
+      for (size_t g = ng; g-- > 0;) {
+        const uint8_t* s = p0_m + g * 16;
+        uint8_t* d = dst_m + g * 32;
+        uint8_t tmp0[16], tmp1[16];
+        for (int i = 0; i < 16; i++) {
+          const uint8_t v = s[i];
+          const uint8_t q0 = (v & 0x03) << 2;
+          const uint8_t q1 = ((v >> 2) & 0x03) << 2;
+          const uint8_t q2 = ((v >> 4) & 0x03) << 2;
+          const uint8_t q3 = ((v >> 6) & 0x03) << 2;
+          tmp0[i] = (uint8_t)(q0 | (q1 << 4));
+          tmp1[i] = (uint8_t)(q2 | (q3 << 4));
+        }
+        std::memcpy(d, tmp0, 16);
+        std::memcpy(d + 16, tmp1, 16);
+      }
+    }
+    for (int m = 0; m < 3; m++) {
+      uint8_t* dst_m = inc.data() + (size_t)m * mat_bytes;
+      const uint8_t* p1_m = p1.data() + (size_t)m * mc2;
+      const size_t ng = mc2 / 16;
+      for (size_t g = 0; g < ng; g++) {
+        const uint8_t* s = p1_m + g * 16;
+        uint8_t* d = dst_m + g * 32;
+        for (int i = 0; i < 16; i++) {
+          const uint8_t v = s[i];
+          d[i] |= (uint8_t)((v & 0x03) | (((v >> 2) & 0x03) << 4));
+          d[16 + i] |= (uint8_t)(((v >> 4) & 0x03) | (((v >> 6) & 0x03) << 4));
+        }
+      }
+    }
+    if (std::memcmp(rec.data(), inc.data(), rec_bytes) != 0) mismatches++;
   }
   close(fd_in);
   close(fd_out);

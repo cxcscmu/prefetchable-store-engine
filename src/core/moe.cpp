@@ -59,6 +59,7 @@ bool Approx::preset(const std::string& spec) {
   k1 = 0;
   sticky_unbiasw = 1;
   prog_fine = 0;
+  gate_thr = 0;
   for (size_t i = c == std::string::npos ? spec.size() : c + 1; i < spec.size();) {
     size_t j = spec.find(':', i);
     if (j == std::string::npos) j = spec.size();
@@ -81,6 +82,7 @@ bool Approx::preset(const std::string& spec) {
     else if (k == "k1" && v >= 0 && v <= MAXK && v == std::floor(v)) k1 = (int)v;
     else if (k == "unbiasw" && (v == 0 || v == 1)) sticky_unbiasw = (int)v;
     else if (k == "prog" && v >= 0 && v <= MAXK && v == std::floor(v)) prog_fine = (int)v;
+    else if (k == "gate" && v >= 0 && v <= 1) gate_thr = v;
     else return false;
     i = j + 1;
   }
@@ -1030,6 +1032,7 @@ void Core::lossless(int step, const float* x, float* y, const MoeView& v) {
         } else if (!cache.ready(L, sl[j])) {
           continue;
         }
+        if (cache.two_plane) cache.ensure_full(L, sl[j]);
         F.mats(cache.rec(L, sl[j]), jb[n].gu, jb[n].up, jb[n].dn);
         jb[n].inter = F.I;
         jb[n].slot_out = j;
@@ -1321,17 +1324,20 @@ void Core::approx(int step, const float* x, float* y, const MoeView& v) {
     }
     ch[j] = {e, j, s, j, 0, false};
   }
+  const bool gate_easy = ns.gate_thr > 0 && frac[0] >= ns.gate_thr;
+  const int gate_keep = std::max(1, ns.prog_fine);
   // the guarantees
   double miss_mass = 0;
   for (int j = 0; j < K; j++)
     if (stt[j]) {
+      if (gate_easy && j >= gate_keep) continue;
       if (frac[j] > ns.read_w) must[j] = true;
       else miss_mass += frac[j];
     }
   while (miss_mass > ns.read_mass) {
     int b = -1;
     for (int j = 0; j < K; j++)
-      if (stt[j] && !must[j] && (b < 0 || frac[j] > frac[b])) b = j;
+      if (stt[j] && !must[j] && !(gate_easy && j >= gate_keep) && (b < 0 || frac[j] > frac[b])) b = j;
     if (b < 0) break;
     must[b] = true;
     miss_mass -= frac[b];
@@ -1364,13 +1370,17 @@ void Core::approx(int step, const float* x, float* y, const MoeView& v) {
         ch[j].ls = ls;
         ch[j].kind = fresh ? 5 : 4;
       } else {  // (every light slot of the layer pinned: read in full)
+        cache.want_coarse = (ns.prog_fine > 0 && j >= ns.prog_fine);
         ch[j].slot = take_slot(L, pk[j], step);
+        cache.want_coarse = false;
         ch[j].kind = 3;
         ns.n_read_now++;
         ns.w_read_now += frac[j];
       }
     } else if (must[j] || (mix && (j < ns.k8 || frac[j] > ns.w8))) {  // (mix: a heavy pick is read in full)
+      cache.want_coarse = (ns.prog_fine > 0 && j >= ns.prog_fine);
       ch[j].slot = take_slot(L, pk[j], step);
+      cache.want_coarse = false;
       ch[j].kind = 3;
       ns.n_read_now++;
       ns.w_read_now += frac[j];
@@ -1405,6 +1415,7 @@ void Core::approx(int step, const float* x, float* y, const MoeView& v) {
         continue;
       }
       if (!cache.ready(L, q.slot)) continue;
+      if (cache.two_plane && (ns.prog_fine == 0 || q.rank < ns.prog_fine)) cache.ensure_full(L, q.slot);
       F.mats(cache.rec(L, q.slot), jb[n].gu, jb[n].up, jb[n].dn);
       if (ns.prog_fine > 0 && q.rank >= ns.prog_fine && jb[n].gu.kind == Weight::AFF4) {
         jb[n].gu.kind = Weight::AFF4_MSB2;

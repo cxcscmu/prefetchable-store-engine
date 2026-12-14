@@ -454,7 +454,9 @@ void Core::moe_chunk(int step, int n, const float* const* x, float* const* y, co
             continue;
           }
           if (cache.mem == Mem::PURGEABLE) cache.touch_nonvolatile(L, s);
+          cache.want_coarse = (ns.on && ns.prog_fine > 0 && j >= ns.prog_fine);
           cache.issue(L, s, e, true, now_s);
+          cache.want_coarse = false;
           cache.slot(L, s).pins = 1;
           S.n_miss++;
           miss_step[step]++;
@@ -754,6 +756,7 @@ void Core::moe_chunk(int step, int n, const float* const* x, float* const* y, co
         if (cache.ready(L, C.ent[q].slot)) take.push_back((int)q);
       for (int q : take) {  // (moved to the front of the remaining entries: the union's order is free)
         Chunk::Ent& E = C.ent[q];
+        if (cache.two_plane && (!ns.on || ns.prog_fine == 0 || E.min_rank < ns.prog_fine)) cache.ensure_full(L, E.slot);
         F.mats(cache.rec(L, E.slot), E.gu, E.up, E.dn);
         if (ns.on && ns.prog_fine > 0 && E.min_rank >= ns.prog_fine && E.gu.kind == Weight::AFF4) {
           E.gu.kind = Weight::AFF4_MSB2;
@@ -826,6 +829,7 @@ void Core::moe_chunk(int step, int n, const float* const* x, float* const* y, co
     E.done = true;
   };
   auto prepare = [&](Chunk::Ent& E) {  // the record's matrices (landed) and its kernel choice
+    if (cache.two_plane && (!ns.on || ns.prog_fine == 0 || E.min_rank < ns.prog_fine)) cache.ensure_full(L, E.slot);
     F.mats(cache.rec(L, E.slot), E.gu, E.up, E.dn);
     if (ns.on && ns.prog_fine > 0 && E.min_rank >= ns.prog_fine && E.gu.kind == Weight::AFF4) {
       E.gu.kind = Weight::AFF4_MSB2;
@@ -909,7 +913,9 @@ void Core::moe_chunk(int step, int n, const float* const* x, float* const* y, co
           s = run.empty() ? grab_wait() : grab();
           if (s < 0) break;  // the pool is full of this batch's pins
           if (cache.mem == Mem::PURGEABLE) cache.touch_nonvolatile(L, s);
+          cache.want_coarse = (ns.on && ns.prog_fine > 0 && E.min_rank >= ns.prog_fine);
           cache.issue(L, s, E.e, true, now_s);
+          cache.want_coarse = false;
           cache.slot(L, s).pins = 1;
           S.n_miss++;
           miss_step[step]++;

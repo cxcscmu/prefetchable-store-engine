@@ -98,6 +98,8 @@ struct Readers {
     long step = 0;      // speculative reads: the step (token * steps + step index) they serve
     float pp = 0.f;     // ... and the probability a planner gave them
     int64_t t_sub = 0;  // submit time (ns, steady clock)
+    uint8_t tp_mode = 0;  // 0: standard, 1: 2-plane full reconstruct, 2: 2-plane coarse Plane 0 only
+    size_t tp_codes = 0, tp_sb = 0;
   };
   void start(int n, std::atomic<int>** pending, bool skip);  // pending[pool][slot]: parts of a record still unread
   void stop();
@@ -338,6 +340,12 @@ struct Cache {
   std::vector<int> fds_nc;       // the spare tier: the layer files again, F_NOCACHE (slab reads); empty with it off
   Readers rd;
   Mem mem = Mem::PLAIN;
+  // Live 2-plane progressive store (DMENG_2PLANE_DIR): [Plane 0 (codes/2 + sb)][Plane 1 (codes/2)]
+  bool two_plane = false, want_coarse = false;
+  size_t tp_codes = 0, tp_sb = 0, tp_p0 = 0;
+  std::vector<uint8_t> tp_layer;     // [NL] 1 if layer L is opened from DMENG_2PLANE_DIR
+  std::vector<uint8_t> tp_tier[MAXP];  // per slot: 0=none, 1=coarse(MSB2), 2=full(AFF4)
+  void ensure_full(int L, int slot);
   // Mem::FILE
   std::vector<uint8_t*> fmap;    // [NL] the layer files mapped PROT_READ, MAP_SHARED
   std::vector<size_t> fmap_bytes;
