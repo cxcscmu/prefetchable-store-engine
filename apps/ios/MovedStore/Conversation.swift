@@ -158,7 +158,7 @@ struct ConversationFile: Codable {
         c.id = id; c.title = title; c.titleIsCustom = titleIsCustom; c.created = created; c.updated = updated
         c.contextTokens = contextTokens
         c.tools = tools
-        c.model = model.flatMap(ModelKind.init(rawValue:)) ?? .qwen36
+        c.model = model.flatMap(ModelKind.init(rawValue:)) ?? .inkling
         for m in messages where m.role != .system {
             c.messages.append(ChatMessage(id: m.id, role: m.role, content: m.content, modelNote: m.modelNote, noteFirst: m.modelNoteFirst))
             if let x = m.meta { c.meta[m.id] = x }

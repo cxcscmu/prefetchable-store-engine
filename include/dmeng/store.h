@@ -351,11 +351,11 @@ struct Cache {
   std::vector<int> fds_nc;       // the spare tier: the layer files again, F_NOCACHE (slab reads); empty with it off
   Readers rd;
   Mem mem = Mem::PLAIN;
-  // Live 2-plane progressive store (DMENG_2PLANE_DIR): [Plane 0 (codes/2 + sb)][Plane 1 (codes/2)]
+  // Live 2-plane progressive store (DMENG_2PLANE_DIR): AFF4 fallback or .tpmap sidecar (AFF4 / NVFP4 / MXFP4)
   bool two_plane = false, want_coarse = false;
-  size_t tp_codes = 0, tp_sb = 0, tp_p0 = 0;
+  size_t tp_codes = 0, tp_sb = 0, tp_p0 = 0;  // tp_codes: layout ID when .tpmap is present (else AFF4 code bytes)
   std::vector<uint8_t> tp_layer;     // [NL] 1 if layer L is opened from DMENG_2PLANE_DIR
-  std::vector<uint8_t> tp_tier[MAXP];  // per slot: 0=none, 1=coarse(MSB2), 2=full(AFF4)
+  std::vector<uint8_t> tp_tier[MAXP];  // per slot: 0=none, 1=coarse(MSB2), 2=full(AFF4/NVFP4/MXFP4)
   void ensure_full(int L, int slot);
   // Mem::FILE
   std::vector<uint8_t*> fmap;    // [NL] the layer files mapped PROT_READ, MAP_SHARED

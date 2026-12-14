@@ -417,6 +417,7 @@ void Flash::reset(State& s0) {
   s.ng_ctx[0] = s.ng_ctx[1] = c.eos;  // the n-gram history starts with EOS
   s.pos = 0;
   if (mtp) mtp->done = 0, mtp->tap_pos = -1;
+  if (gd_gpu) gd_gpu->invalidate_state();
 }
 
 // The state for the serving layer (include/dmeng/lm.h): the fixed part = every Gated DeltaNet layer's conv and fp32
@@ -433,6 +434,7 @@ size_t Flash::pos_bytes() const {
 }
 bool Flash::save_fixed(const State& s0, void* dst) const {
   const FState& s = (const FState&)s0;
+  if (gd_gpu) gd_gpu->sync_to_cpu((FState*)&s);
   uint8_t* d = (uint8_t*)dst;
   for (int L = 0; L < c.NL; L++)
     if (lw[L].lin) {
@@ -462,6 +464,7 @@ bool Flash::load_fixed(State& s0, const void* src, int p) {
   std::memcpy(s.pconv.data(), d + fixed_ple, s.pconv.size() * 4);
   std::memcpy(s.ng_ctx, d + fixed_ng, 8);
   s.pos = p;
+  if (gd_gpu) gd_gpu->invalidate_state();
   if (mtp) {
     int32_t cnt[2];
     std::memcpy(cnt, d + fixed_ng + 8, 8);
@@ -1251,12 +1254,14 @@ void Flash::step(State& s0, int32_t tok, Want want) {
       }
     }
     cur_inj2 = nullptr;
+    gd_gpu->mark_pos(S->pos + 1);
     if (mtp) mtp_tap(S->pos, hyp.data());
     if (want != Want::NONE) {
       if (!fin_ran) hc_step(fin, hyp.data(), x.data(), nullptr);
       head_step(x.data(), want);
     }
   } else {
+  if (gd_gpu) gd_gpu->sync_to_cpu(S);
   for (int L = 0; L < c.NL; L++) {
     const Lw& W = lw[L];
     if (W.ple) {
@@ -1286,6 +1291,7 @@ void Flash::step(State& s0, int32_t tok, Want want) {
   S->ng_ctx[0] = S->ng_ctx[1];
   S->ng_ctx[1] = tok;
   S->pos++;
+  if (gd_gpu && !(gpu_decode_on && !ref && S->pos - 1 < c.budget)) gd_gpu->invalidate_state();
   core->token_end();
   stage_mark(ST_OTHER);
 }

@@ -1482,7 +1482,8 @@
   "lend": 1,
   "apart": 1,
   "drop_upto": 64,
-  "notes": "carried from Qwen3.6-35B-A3B's published manifest (python/convert/qwen3_5_moe/moved-store.json, where its measurements are); not measured on this model; the batched prompt pass is the qwen4_exp family's (src/models/qwen4_exp/prefill.cpp)"
+  "fast": 1,
+  "notes": "carried from Qwen3.6-35B-A3B's published manifest (python/convert/qwen3_5_moe/moved-store.json, where its measurements are); fast=1 verified on Base M4 16 GB (32/32 exact greedy agreement on 512-tok code prompt; 124.5 tok/s at 512, 153.9 tok/s at 1024); the batched prompt pass is the qwen4_exp family's (src/models/qwen4_exp/prefill.cpp)"
  },
  "drafting": {
   "cost_prior": {

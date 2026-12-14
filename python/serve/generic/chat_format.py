@@ -157,7 +157,13 @@ class Schema:
     """parse(text) -> [(field name, segment text, open-match groups, closed?)] in order, from the response_template."""
 
     def __init__(self, rt):
-        self.fields = [Field(k, v) for k, v in (rt.get("fields") or {}).items()]
+        fields_spec = (rt or {}).get("fields") or {}
+        if not fields_spec:
+            fields_spec = {
+                "reasoning_content": {"open": "<think>", "close": "</think>"},
+                "content": {},
+            }
+        self.fields = [Field(k, v) for k, v in fields_spec.items()]
         self.default = next((f for f in self.fields if f.open_re is None), None)  # text outside any opened field
         self.lead = ""
         self.open_lits = [l for l in (_literal_prefix(f.open) for f in self.fields if f.open) if l]

@@ -31,18 +31,16 @@ TP=${TORCH_PY:-python3}
 MP=${MLX_PY:-python3}
 mkdir -p $O
 typeset -A PY VFAM VENV VONLY
-PY=(qwen3_5_moe $TP inkling2_loop $MP qwen4_exp $TP qwen4_moe $TP deepseek_v41 $TP)
+PY=(inkling2_loop $MP qwen4_exp $TP qwen4_moe $TP deepseek_v41 $TP)
 # variants: the family, the generator's environment, the checks run
-VFAM=(qwen3_5_moe_aff8 qwen3_5_moe qwen3_5_moe_fp8 qwen3_5_moe qwen4_moe_aff8 qwen4_moe qwen4_moe_fp8 qwen4_moe qwen4_moe_ng4 qwen4_moe
+VFAM=(qwen4_moe_aff8 qwen4_moe qwen4_moe_fp8 qwen4_moe qwen4_moe_ng4 qwen4_moe
       deepseek_v41_q8 deepseek_v41)
-VENV=(qwen3_5_moe_aff8 EXPERT_BITS=8 qwen3_5_moe_fp8 FP8=1 qwen4_moe_aff8 EXPERT_BITS=8 qwen4_moe_fp8 EXPERT_FORMAT=fp8
+VENV=(qwen4_moe_aff8 EXPERT_BITS=8 qwen4_moe_fp8 EXPERT_FORMAT=fp8
       qwen4_moe_ng4 "NGRAM4=1 C3_FIXTURE=1 TINY_VARIANTS_MAIN=1" deepseek_v41_q8 RESIDENT_BITS=8)
-VONLY=(qwen3_5_moe_aff8 reference,invariance,prefill,checkpoint,server,drafting,caps,background,counters
-       qwen3_5_moe_fp8 reference,invariance,prefill,checkpoint,server,drafting,caps,background,counters,config
-       qwen4_moe_aff8 reference,invariance,prefill,checkpoint,server,drafting,caps,background,counters
+VONLY=(qwen4_moe_aff8 reference,invariance,prefill,checkpoint,server,drafting,caps,background,counters
        qwen4_moe_fp8 reference,invariance,prefill,checkpoint,server,drafting,caps,background,counters,config
        qwen4_moe_ng4 reference,invariance,prefill,checkpoint,server,drafting,caps,background,counters,files)
-ALL="qwen3_5_moe qwen3_5_moe_aff8 qwen3_5_moe_fp8 inkling2_loop qwen4_exp qwen4_moe qwen4_moe_aff8 qwen4_moe_fp8 qwen4_moe_ng4"
+ALL="inkling2_loop qwen4_exp qwen4_moe qwen4_moe_aff8 qwen4_moe_fp8 qwen4_moe_ng4"
 # DeepSeek may be supplied by a separate integration checkout.
 if [ -f $R/tests/deepseek_v41/tiny_check.py ]; then
   ALL="$ALL deepseek_v41 deepseek_v41_q8"  # (q8: the converter's 8-bit resident file, the reference with the same codes)

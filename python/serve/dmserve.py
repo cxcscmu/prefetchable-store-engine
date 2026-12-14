@@ -8,7 +8,7 @@ engine's model worker (build/dmserve: one model process, one request at a time, 
   (tools/dmserve.cpp; a worker flag overrides that one default, `--profile none` drops the profile)
 
 This process owns what is specific to a model folder and to HTTP: the release's tokenizer and chat template (through the
-model's format module, python/serve/qwen3_5_moe/chat_format.py for Qwen3.6), the reasoning / tool-call split of the generated text, stop
+model's format module, python/serve/deepseek_v41/chat_format.py or python/serve/generic/chat_format.py), the reasoning / tool-call split of the generated text, stop
 strings, the request queue. Nothing in the prompt is changed: the template renders the client's messages as they come.
 
 Scheduling: requests with tools (the agent's main thread) go first. A request without tools (a client's title request) runs
@@ -134,7 +134,7 @@ ap.add_argument("--mode", default=None, choices=["exact", "fast"], help="exact: 
 ap.add_argument("--profile", default="auto", help="mac | phone | phone-small (default: from the device); none: the worker's built-in values")
 ap.add_argument("--drafts", type=int, default=0, help="1: draft and verify (the lookup and tool-call drafts), greedy and sampled requests, the same tokens as plain decoding (default: the profile's drafts, off in every published profile)")
 ap.add_argument("--format", default=None, help=adv("folder holding the model's chat_format.py (default: python/serve/<family> if it exists, else python/serve/generic, which reads the model folder's own template and response format)"))
-ap.add_argument("--model-id", default=None, help=adv("the model name /v1/models reports (default: the release's name from the manifest's source repo, lower case, e.g. qwen3.6-35b-a3b)"))
+ap.add_argument("--model-id", default=None, help=adv("the model name /v1/models reports (default: the release's name from the manifest's source repo, lower case, e.g. qwen4-35b-a3b)"))
 ap.add_argument("--worker", default=os.path.join(REPO, "build", "dmserve"), help=adv("the worker binary"))
 ap.add_argument("--log", default="server.jsonl", help=adv("request log (JSON lines)"))
 ap.add_argument("--max-new-cap", type=int, default=0, help=adv("cap on max_tokens (0: the client's value); the replay uses it to bound decode"))

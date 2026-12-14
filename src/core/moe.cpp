@@ -37,6 +37,7 @@ constexpr int MAXK = 16;
 void Approx::reset_stats() {
   steps = w_replaced = n_replaced = n_read_now = w_read_now = n_late_waited = n_late_dropped = 0;
   n_full = n_lite = n_lite_read = 0;
+  n_i8 = 0;
   steps_replaced = w_replaced_max = 0;
   for (auto& h : w_hist) h = 0;
   w_tok_cur = 0;
@@ -61,6 +62,8 @@ bool Approx::preset(const std::string& spec) {
   prog_fine = 0;
   gate_thr = 0;
   dynk_thr = 0;
+  nvi8 = 0;
+  bdrop = 0;
   for (size_t i = c == std::string::npos ? spec.size() : c + 1; i < spec.size();) {
     size_t j = spec.find(':', i);
     if (j == std::string::npos) j = spec.size();
@@ -85,12 +88,23 @@ bool Approx::preset(const std::string& spec) {
     else if (k == "prog" && v >= 0 && v <= MAXK && v == std::floor(v)) prog_fine = (int)v;
     else if (k == "gate" && v >= 0 && v <= 1) gate_thr = v;
     else if (k == "dynk" && v > 0 && v <= 1) dynk_thr = v;
+    else if (k == "nvi8" && (v == 0 || v == 1)) nvi8 = (int)v;  // NVFP4 routed experts on I8 activations (fast mode only)
+    else if (k == "bdrop" && (v == 0 || v == 1)) bdrop = (int)v;  // misses shared by >= 2 positions of a pass are read
     else return false;
     i = j + 1;
   }
   on = true;
   prio = cancel = true;
   return true;
+}
+
+std::string Approx::approx_json() const {
+  char b[320];
+  snprintf(b, sizeof b,
+           "\"beta\":%g,\"depth\":%d,\"unbiasw\":%d,\"dynk\":%g,\"k1\":%d,\"prog_fine\":%d,\"gate_thr\":%g,\"bdrop\":%d,"
+           "\"nvi8\":%d,\"i8_experts\":%.0f",
+           sticky_beta, sticky_depth, sticky_unbiasw, dynk_thr, k1, prog_fine, gate_thr, bdrop, on ? nvi8 : 0, n_i8);
+  return b;
 }
 
 bool Approx::mode(const std::string& m) {
@@ -105,7 +119,10 @@ const char* Approx::presets_help() {
          "those left out weigh <= M; a light pick in flight is left out); or mix[:w=W][:w8=X][:k8=K][:k8n=K][:share=F] (a "
          "folder with light copies of its experts: a missing pick in the top K (1) or of weight > X (0.25) is read in full, "
          "another one computed from its light copy, held or read when its weight > W (0.1), else left out; names ranked "
-         ">= k8n (2) read light copies; F (0.5) of the expert budget holds light copies)";
+         ">= k8n (2) read light copies; F (0.5) of the expert budget holds light copies); either rule takes :nvi8=1 (NVFP4 "
+         "routed experts computed with I8 activations, one SDOT plane instead of two: faster, not lossless) and :bdrop=1 (in a "
+         "pass of several positions, a missing pick two or more positions chose is read for all of them; the leave-out "
+         "rule applies to the misses of one position)";
 }
 
 // ------------------------------------------------------------------------------------------------ setup
@@ -685,7 +702,12 @@ Core::ExpJob Core::shared_job(const MoeView& v) const {
   return j;
 }
 
-void Core::run_experts(ExpJob* jobs, int n, const MoeView& v, const float* x) {
+bool Core::nvi8_on(int step) const {
+  return ns.on && ns.nvi8 && !(force && pos < force_n) && !o.ref && o.prec == Prec::I16 &&
+         mi.formats[mi.layer_fmt[mi.step_layer[step]]].fmt == Fmt::NVFP4;
+}
+
+void Core::run_experts(ExpJob* jobs, int n, const MoeView& v, const float* x, bool i8) {
   ExpertStep s;
   s.pool = pool.get();
   s.IA = std::max(I_, sh_inter_);
@@ -695,11 +717,11 @@ void Core::run_experts(ExpJob* jobs, int n, const MoeView& v, const float* x) {
   s.clamped_act = v.act == MoeView::CLAMPED_SWIGLU;
   s.gcap = v.gate_cap;
   s.ucap = v.up_cap;
-  s.xq = &xin.q;
+  s.xq = i8 ? &xin8.q : &xin.q;  // (i8: fast mode's :nvi8=1, the experts' input and activations as I8)
   s.xf = x;
   s.actf = actf.data();
   s.eout = eout.data();
-  s.act = act.data();
+  s.act = i8 ? act8.data() : act.data();
   s.spin_ns = &exp_spin_ns;
   s.reruns = &rr_count;
   static const bool rr_ab = getenv("DMENG_RERUN_AB") && atoi(getenv("DMENG_RERUN_AB")) > 0;  // measurement
@@ -895,11 +917,18 @@ void Core::moe_step(int step, const float* x, float* y, const MoeView& v) {
   jobs.push_back({v.router, &xin.q, x, lg.data()});
   if (v.shared && v.sh_scalar_gate) jobs.push_back({v.sh_scalar_gate, &xin.q, x, lg.data() + NE});
   if (hook) hook->router_rows(*this, step, x, jobs);
+  const bool i8 = nvi8_on(step);  // fast mode's :nvi8=1: the routed experts' input also as I8
+  if (i8 && xin8.cap == 0) {
+    const int IA = std::max(I_, sh_inter_);
+    xin8.init(H, Prec::I8);
+    act8.resize(K + 1);
+    for (auto& a : act8) a.init(IA, Prec::I8);
+  }
   {  // the MoE input's quantisation (the experts' input) inside the router's fork-join
-    XBuf* qs[1] = {&xin};
-    const float* xs[1] = {x};
-    const int ks[1] = {H};
-    run_rows_q(*pool, jobs.data(), (int)jobs.size(), 16, o.ref, &t.bytes_res, qs, xs, ks, 1);
+    XBuf* qs[2] = {&xin, &xin8};
+    const float* xs[2] = {x, x};
+    const int ks[2] = {H, H};
+    run_rows_q(*pool, jobs.data(), (int)jobs.size(), 16, o.ref, &t.bytes_res, qs, xs, ks, i8 ? 2 : 1);
   }
   route(v, step);
   // the run-ahead's names for this step: scored against the real picks, unpinned (no slot is taken before this step's own
@@ -1290,6 +1319,7 @@ std::string Core::ra_json() const {
 void Core::approx(int step, const float* x, float* y, const MoeView& v) {
   const int L = mi.step_layer[step], pass = mi.step_pass[step];
   const ExpertFormat& F = mi.formats[mi.layer_fmt[L]];
+  const bool i8 = nvi8_on(step);  // :nvi8=1 (xin8 quantised with xin in moe_step)
   const int reg = looped(step) ? 0 : 1;
   const auto t_dec = clk::now();
   stage_mark(ST_MOE_CACHE);
@@ -1454,17 +1484,32 @@ void Core::approx(int step, const float* x, float* y, const MoeView& v) {
       if (!cache.ready(L, q.slot)) continue;
       if (cache.two_plane && (ns.prog_fine == 0 || q.rank < ns.prog_fine)) cache.ensure_full(L, q.slot);
       F.mats(cache.rec(L, q.slot), jb[n].gu, jb[n].up, jb[n].dn);
-      if (ns.prog_fine > 0 && q.rank >= ns.prog_fine && jb[n].gu.kind == Weight::AFF4) {
-        jb[n].gu.kind = Weight::AFF4_MSB2;
-        if (jb[n].up.kind == Weight::AFF4) jb[n].up.kind = Weight::AFF4_MSB2;
-        jb[n].dn.kind = Weight::AFF4_MSB2;
+      // the coarse tier (prog_fine and below in rank): each 4-bit matrix as its MSB2 kind (AFF4 -> AFF4_MSB2, NVFP4 ->
+      // NVFP4_MSB2, MXFP4 -> MXFP4_MSB2), the same bytes, whether Plane 1 has landed or not
+      if (ns.prog_fine > 0 && q.rank >= ns.prog_fine && Weight::msb2_of(jb[n].gu.kind) != jb[n].gu.kind) {
+        jb[n].gu.kind = Weight::msb2_of(jb[n].gu.kind);
+        jb[n].up.kind = Weight::msb2_of(jb[n].up.kind);  // (NONE: the fused gate_up, stays NONE)
+        jb[n].dn.kind = Weight::msb2_of(jb[n].dn.kind);
       }
       jb[n].inter = F.I;
       jb[n].slot_out = q.row;
       n++;
       q.done = true;
     }
-    if (n) run_experts(jb, n, v, x);
+    if (!n) return;
+    if (!i8) return run_experts(jb, n, v, x);
+    // :nvi8=1: the NVFP4 routed jobs on the I8 input (one fork-join); the others (the shared expert, light copies of other
+    // kinds) on the I16 input, in their own
+    ExpJob j8[MAXK + 1], j16[MAXK + 1];
+    int n8 = 0, n16 = 0;
+    for (int e = 0; e < n; e++) {
+      const bool r8 = jb[e].slot_out != K && jb[e].gu.kind == Weight::NVFP4 && jb[e].dn.kind == Weight::NVFP4 &&
+                      (jb[e].up.kind == Weight::NONE || jb[e].up.kind == Weight::NVFP4);
+      (r8 ? j8[n8++] : j16[n16++]) = jb[e];
+    }
+    if (n16) run_experts(j16, n16, v, x);
+    if (n8) run_experts(j8, n8, v, x, true);
+    ns.n_i8 += n8;
   };
   run_pass(true);
   if (run_ahead) {  // run ahead one step if a pick this step keeps is still in flight (it is about to be waited for)

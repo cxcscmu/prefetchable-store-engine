@@ -15,7 +15,10 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
+#include <cstdio>
 #include <cstring>
+#include <mutex>
 
 #if DM_COUNTERS
 #include <cstdint>
@@ -90,55 +93,139 @@ void ExpertFormat::mats(const uint8_t* r, Weight& gu, Weight& up, Weight& dn) co
   }
 }
 
-static void reconstruct_codes_2plane(const uint8_t* p0, const uint8_t* p1, size_t n2, uint8_t* dst) {
-  const size_t ng = n2 / 16;
-  const uint8x16_t m0 = vdupq_n_u8(0x03), m1 = vdupq_n_u8(0x0C), m2 = vdupq_n_u8(0x30), m3 = vdupq_n_u8(0xC0);
-  for (size_t g = 0; g < ng; g++) {
-    uint8x16_t v0 = vld1q_u8(p0 + g * 16);
-    uint8x16_t v1 = vld1q_u8(p1 + g * 16);
-    uint8x16_t q0 = vorrq_u8(vshlq_n_u8(vandq_u8(v0, m0), 2), vandq_u8(v1, m0));
-    uint8x16_t q1 = vorrq_u8(vshlq_n_u8(vandq_u8(v0, m1), 4), vshlq_n_u8(vandq_u8(v1, m1), 2));
-    uint8x16_t q2 = vorrq_u8(vshrq_n_u8(vandq_u8(v0, m2), 2), vshrq_n_u8(vandq_u8(v1, m2), 4));
-    uint8x16_t q3 = vorrq_u8(vandq_u8(v0, m3), vshrq_n_u8(vandq_u8(v1, m3), 2));
-    vst1q_u8(dst + g * 32, vorrq_u8(q0, q1));
-    vst1q_u8(dst + g * 32 + 16, vorrq_u8(q2, q3));
+// ---------------------------------------------------------------------------------------------- the 2-plane store
+// DMENG_2PLANE_DIR: layer files whose records are split into a prefix (Plane 0) and a suffix (Plane 1), the same bytes in
+// total. A record of a 4-bit format (AFF4, NVFP4, MXFP4) is a sequence of segments: code regions (a multiple of 32 bytes)
+// and raw bytes (scales, biases, an NVFP4 trailer, padding). Plane 0 = every segment in record order, a code region as
+// its tp_split_codes Plane 0 (the nibbles' high two bits: half its bytes), a raw segment as is; Plane 1 = the code
+// regions' low-two-bit halves, in the same order. Reading Plane 0 alone gives the coarse tier (Weight::*_MSB2 kernels:
+// every scale exact, each nibble's sign and MSB); Plane 1 later completes the record bit for bit.
+// The segments come from a sidecar written by tools/repack_2plane ("<layer file>.tpmap": "DMTP1 <rec>", then one line per
+// segment, "C <bytes>" or "R <bytes>", tiling the record from offset 0), else the legacy AFF4 rule: a record of 3 equal
+// matrices [codes | fp16 scales and biases] (record % 27 == 0, codes : rest = 8 : 1).
+// One map per Cache (Cache::tp_codes holds its id here, Readers::Job::tp_codes likewise; tp_sb is unused): every 2-plane
+// layer must share it (a layer with another layout is read from the normal store).
+namespace {
+struct TpMap {
+  static constexpr int MAXSEG = 16;
+  struct Seg {
+    size_t off = 0, n = 0;        // in the record
+    size_t p0_off = 0, p1_off = 0;  // in Plane 0 (from the record's start), in Plane 1 (from Plane 1's start)
+    bool codes = false;
+  };
+  size_t rec = 0, p0 = 0, p1 = 0;  // record bytes, Plane 0 bytes, Plane 1 bytes (p0 + p1 = rec)
+  int nseg = 0;
+  Seg seg[MAXSEG];
+  bool add(bool codes, size_t n) {  // the next segment (a raw one after a raw one: merged)
+    if (n == 0) return true;
+    if (codes && n % 32) return false;
+    if (!codes && nseg > 0 && !seg[nseg - 1].codes) {
+      seg[nseg - 1].n += n;
+      rec += n;
+      return true;
+    }
+    if (nseg == MAXSEG) return false;
+    Seg& g = seg[nseg++];
+    g.off = rec;
+    g.n = n;
+    g.codes = codes;
+    rec += n;
+    return true;
   }
-}
-
-static void unpack_p0_inplace_2plane(uint8_t* dst, size_t mc, size_t msb) {
-  const size_t mc2 = mc / 2, mb = mc + msb, p0m = mc2 + msb, ng = mc2 / 16;
-  const uint8x16_t m0 = vdupq_n_u8(0x03), m1 = vdupq_n_u8(0x0C), m2 = vdupq_n_u8(0x30), m3 = vdupq_n_u8(0xC0);
-  for (int m = 2; m >= 0; m--) {
-    uint8_t* dst_m = dst + (size_t)m * mb;
-    const uint8_t* p0_m = dst + (size_t)m * p0m;
-    std::memmove(dst_m + mc, p0_m + mc2, msb);
-    for (size_t g = ng; g-- > 0;) {
-      uint8x16_t v0 = vld1q_u8(p0_m + g * 16);
-      uint8x16_t q0 = vshlq_n_u8(vandq_u8(v0, m0), 2);
-      uint8x16_t q1 = vshlq_n_u8(vandq_u8(v0, m1), 4);
-      uint8x16_t q2 = vshrq_n_u8(vandq_u8(v0, m2), 2);
-      uint8x16_t q3 = vandq_u8(v0, m3);
-      vst1q_u8(dst_m + g * 32, vorrq_u8(q0, q1));
-      vst1q_u8(dst_m + g * 32 + 16, vorrq_u8(q2, q3));
+  void finish() {  // the plane offsets
+    p0 = p1 = 0;
+    for (int i = 0; i < nseg; i++) {
+      seg[i].p0_off = p0;
+      p0 += seg[i].codes ? seg[i].n / 2 : seg[i].n;
+      if (seg[i].codes) {
+        seg[i].p1_off = p1;
+        p1 += seg[i].n / 2;
+      }
     }
   }
+  bool same(const TpMap& o) const {
+    if (rec != o.rec || nseg != o.nseg) return false;
+    for (int i = 0; i < nseg; i++)
+      if (seg[i].n != o.seg[i].n || seg[i].codes != o.seg[i].codes) return false;
+    return true;
+  }
+};
+// interned maps (immutable once published; a fixed array so a reader thread's lookup never races an insertion)
+constexpr int TP_MAX = 32;
+TpMap g_tp[TP_MAX];
+std::atomic<int> g_tp_n{0};
+std::mutex g_tp_mu;
+int tp_intern(const TpMap& m) {
+  std::lock_guard<std::mutex> lk(g_tp_mu);
+  const int n = g_tp_n.load(std::memory_order_relaxed);
+  for (int i = 0; i < n; i++)
+    if (g_tp[i].same(m)) return i;
+  if (n == TP_MAX) return -1;
+  g_tp[n] = m;
+  g_tp_n.store(n + 1, std::memory_order_release);
+  return n;
+}
+inline const TpMap& tp_map(size_t id) { return g_tp[id]; }
+
+// the legacy AFF4 layout: 3 equal matrices, each [codes | scales + biases], codes : rest = 8 : 1
+bool tp_legacy(size_t rec, TpMap& m) {
+  if (rec == 0 || rec % 27) return false;
+  const size_t mb = rec / 3, mc = mb * 8 / 9, msb = mb / 9;
+  m = TpMap();
+  for (int k = 0; k < 3; k++)
+    if (!m.add(true, mc) || !m.add(false, msb)) return false;
+  m.finish();
+  return m.rec == rec;
 }
 
-static void merge_lsb2_2plane(const uint8_t* p1_m, uint8_t* dst_m, size_t mc2) {
-  const size_t ng = mc2 / 16;
-  const uint8x16_t m0 = vdupq_n_u8(0x03), m1 = vdupq_n_u8(0x0C), m2 = vdupq_n_u8(0x30), m3 = vdupq_n_u8(0xC0);
-  for (size_t g = 0; g < ng; g++) {
-    uint8x16_t v1 = vld1q_u8(p1_m + g * 16);
-    uint8x16_t a = vld1q_u8(dst_m + g * 32);
-    uint8x16_t b = vld1q_u8(dst_m + g * 32 + 16);
-    uint8x16_t l0 = vandq_u8(v1, m0);
-    uint8x16_t l1 = vshlq_n_u8(vandq_u8(v1, m1), 2);
-    uint8x16_t l2 = vshrq_n_u8(vandq_u8(v1, m2), 4);
-    uint8x16_t l3 = vshrq_n_u8(vandq_u8(v1, m3), 2);
-    vst1q_u8(dst_m + g * 32, vorrq_u8(a, vorrq_u8(l0, l1)));
-    vst1q_u8(dst_m + g * 32 + 16, vorrq_u8(b, vorrq_u8(l2, l3)));
+// the sidecar "<path>.tpmap" (repack_2plane): false if absent; err set if present but malformed
+bool tp_sidecar(const std::string& path, TpMap& m, std::string& err) {
+  FILE* f = fopen((path + ".tpmap").c_str(), "r");
+  if (!f) return false;
+  m = TpMap();
+  unsigned long long rec = 0, n = 0;
+  char k[8];
+  bool ok = fscanf(f, " DMTP1 %llu", &rec) == 1;
+  while (ok && fscanf(f, " %7s %llu", k, &n) == 2) {
+    if (k[0] != 'C' && k[0] != 'R') ok = false;
+    else ok = m.add(k[0] == 'C', (size_t)n);
+  }
+  fclose(f);
+  m.finish();
+  if (!ok || m.rec != rec || m.nseg == 0) {
+    err = path + ".tpmap: malformed (segments must tile the record; code regions a multiple of 32 bytes; at most 16)";
+    return false;
+  }
+  return true;
+}
+
+// Plane 0 at the front of a record's slot -> the coarse record in place (low two bits of every code 0). The segments from
+// the last: each one's record offset is at or past its Plane 0 offset, and past every earlier segment's Plane 0 bytes
+void tp_unpack_p0(const TpMap& m, uint8_t* dst) {
+  for (int i = m.nseg; i-- > 0;) {
+    const TpMap::Seg& g = m.seg[i];
+    if (g.codes) tp_expand_p0(dst + g.p0_off, g.n, dst + g.off);
+    else std::memmove(dst + g.off, dst + g.p0_off, g.n);
   }
 }
+// both planes (the whole record as stored) -> the record, bit for bit
+void tp_unpack_full(const TpMap& m, uint8_t* dst) {
+  static thread_local std::vector<uint8_t> tmp;
+  if (tmp.size() < m.rec) tmp.resize(m.rec);
+  std::memcpy(tmp.data(), dst, m.rec);
+  const uint8_t* p1 = tmp.data() + m.p0;
+  for (int i = 0; i < m.nseg; i++) {
+    const TpMap::Seg& g = m.seg[i];
+    if (g.codes) tp_join_codes(tmp.data() + g.p0_off, p1 + g.p1_off, g.n, dst + g.off);
+    else std::memcpy(dst + g.off, tmp.data() + g.p0_off, g.n);
+  }
+}
+// Plane 1 (p1: its m.p1 bytes) into a coarse record (tp_unpack_p0's) -> the full record
+void tp_merge_full(const TpMap& m, const uint8_t* p1, uint8_t* rec) {
+  for (int i = 0; i < m.nseg; i++)
+    if (m.seg[i].codes) tp_merge_p1(p1 + m.seg[i].p1_off, m.seg[i].n, rec + m.seg[i].off);
+}
+}  // namespace
 
 // ---------------------------------------------------------------------------------------------- readers
 static inline int64_t now_ns() {
@@ -586,21 +673,10 @@ void Readers::loop() {
       bytes.fetch_add(j.n, std::memory_order_relaxed);
       bytes_cls[cls].fetch_add(j.n, std::memory_order_relaxed);
       if (j.pool >= 0 && j.pool < 4) bytes_pool[j.pool].fetch_add(j.n, std::memory_order_relaxed);
-      if (j.tp_mode == 2 && j.dst) {
-        unpack_p0_inplace_2plane(j.dst, j.tp_codes, j.tp_sb);
-      } else if (j.tp_mode == 1 && j.dst) {
-        static thread_local std::vector<uint8_t> tp_tmp;
-        const size_t mc2 = j.tp_codes / 2, mb = j.tp_codes + j.tp_sb, p0m = mc2 + j.tp_sb;
-        const size_t tot = 3 * mb;
-        if (tp_tmp.size() < tot) tp_tmp.resize(tot);
-        std::memcpy(tp_tmp.data(), j.dst, tot);
-        for (int m = 0; m < 3; m++) {
-          const uint8_t* p0_m = tp_tmp.data() + (size_t)m * p0m;
-          const uint8_t* p1_m = tp_tmp.data() + 3 * p0m + (size_t)m * mc2;
-          uint8_t* dst_m = j.dst + (size_t)m * mb;
-          reconstruct_codes_2plane(p0_m, p1_m, mc2, dst_m);
-          std::memcpy(dst_m + j.tp_codes, p0_m + mc2, j.tp_sb);
-        }
+      if (j.tp_mode == 2 && j.dst) {  // Plane 0 alone (the coarse tier); j.tp_codes: the plane map's id
+        tp_unpack_p0(tp_map(j.tp_codes), j.dst);
+      } else if (j.tp_mode == 1 && j.dst) {  // both planes
+        tp_unpack_full(tp_map(j.tp_codes), j.dst);
       }
       if (!j.dst && file_prefault) {  // map the cached pages here (soft faults), not in the compute threads
         const size_t pg = (size_t)getpagesize();
@@ -709,15 +785,13 @@ bool Cache::init(int NL_, int NE_, int K_, const std::vector<int>& step_layer_, 
   ev_pf.assign((size_t)NL * NE, 0);
   pred.assign((size_t)NL * NE, -1.f);
   const char* tp_env = getenv("DMENG_2PLANE_DIR");
-  const bool tp_ok = tp_env && *tp_env && npools > 0 && P[0].rec % 27 == 0;
+  const bool tp_ok = tp_env && *tp_env && npools > 0;
   tp_layer.assign(NL, 0);
-  if (tp_ok) {
-    const size_t mb = P[0].rec / 3;
-    tp_codes = mb * 8 / 9;
-    tp_sb = mb / 9;
-    tp_p0 = 3 * (tp_codes / 2 + tp_sb);
+  two_plane = false;
+  int tp_id = -1;  // the plane map every 2-plane layer shares (the first one found)
+  int tp_refused = 0;
+  if (tp_ok)
     for (int p = 0; p < npools; p++) tp_tier[p].assign(P[p].n, 0);
-  }
   char buf[4096];
   for (int L = 0; L < NL; L++) {
     snprintf(buf, sizeof buf, layer_file.c_str(), L);
@@ -730,9 +804,25 @@ bool Cache::init(int NL_, int NE_, int K_, const std::vector<int>& step_layer_, 
         tp_p = std::string(tp_env) + "/" + (sl == std::string::npos ? rel : rel.substr(sl + 1));
       }
       if (access(tp_p.c_str(), R_OK) == 0) {
-        p = tp_p;
-        tp_layer[L] = 1;
-        two_plane = true;
+        // the layer's plane map: its sidecar, else the legacy AFF4 rule; used only if it covers this pool's record and
+        // is the map of the 2-plane layers before it (else the layer is read from the normal store)
+        TpMap m;
+        std::string merr;
+        const size_t prec = P[layer_pool[L]].rec;
+        const bool have = tp_sidecar(tp_p, m, merr) || (merr.empty() && tp_legacy(prec, m));
+        const int id = have && m.rec == prec && m.p1 > 0 ? tp_intern(m) : -1;
+        if (id >= 0 && (tp_id < 0 || id == tp_id)) {
+          tp_id = id;
+          p = tp_p;
+          tp_layer[L] = 1;
+          two_plane = true;
+        } else if (!tp_refused++) {
+          fprintf(stderr, "2-plane: layer %d (and any others so refused) read from the normal store (%s)\n", L,
+                  !merr.empty() ? merr.c_str() : !have ? "no plane map: no .tpmap and not the AFF4 layout"
+                                    : m.rec != prec ? "plane map's record size differs from the layer's"
+                                    : id < 0        ? "plane map without code regions, or too many maps"
+                                                    : "a second plane map (one per cache)");
+        }
       }
     }
     int fd = open(p.c_str(), O_RDONLY);
@@ -764,6 +854,11 @@ bool Cache::init(int NL_, int NE_, int K_, const std::vector<int>& step_layer_, 
       fmap.push_back((uint8_t*)m);
       fmap_bytes.push_back((size_t)sz);
     }
+  }
+  if (two_plane) {
+    tp_codes = (size_t)tp_id;  // (the plane map's id; see "the 2-plane store")
+    tp_sb = 0;
+    tp_p0 = tp_map(tp_codes).p0;
   }
   file_under = prob_slots_ > 0;  // (the tier is on only with probation slots)
   pcap_.assign(MAXP, 0);
@@ -1520,7 +1615,8 @@ void Cache::ensure_full(int L, int slot) {
   wait(L, slot);
   if (tp_tier[p][slot] == 2) return;
   const auto t0 = clk::now();
-  const size_t mc2 = tp_codes / 2, mb = tp_codes + tp_sb, tp_p1 = 3 * mc2;
+  const TpMap& M = tp_map(tp_codes);
+  const size_t tp_p1 = M.p1;
   const int e = P.s[slot].e;
   const int fd = !fds_nc.empty() ? fds_nc[L] : fds[L];
   static thread_local std::vector<uint8_t> p1_buf;
@@ -1535,8 +1631,7 @@ void Cache::ensure_full(int L, int slot) {
     }
     done += (size_t)r;
   }
-  uint8_t* rec = P.row(slot);
-  for (int m = 0; m < 3; m++) merge_lsb2_2plane(p1_buf.data() + (size_t)m * mc2, rec + (size_t)m * mb, mc2);
+  tp_merge_full(M, p1_buf.data(), P.row(slot));
   tp_tier[p][slot] = 2;
   st.bytes_urgent += tp_p1;
   rd.bytes.fetch_add(tp_p1, std::memory_order_relaxed);

@@ -12,18 +12,16 @@
 
 namespace dm {
 
-std::unique_ptr<Model> make_qwen3_5_moe();
 std::unique_ptr<Model> make_inkling2_loop();
 std::unique_ptr<Model> make_qwen4_exp();
 std::unique_ptr<Model> make_deepseek_v41();
 
 std::unique_ptr<Model> make_model(const std::string& family, std::string& err) {
-  if (family == "qwen3_5_moe") return make_qwen3_5_moe();
   if (family == "inkling2_loop") return make_inkling2_loop();
   // qwen4_moe (Qwen4-35B-A3B): transformers' Qwen4Moe classes are its Qwen4Exp classes unchanged, so the same code runs it
   if (family == "qwen4_exp" || family == "qwen4_moe") return make_qwen4_exp();
   if (family == "deepseek_v41") return make_deepseek_v41();
-  err = "unknown model family '" + family + "' (this build: qwen3_5_moe, inkling2_loop, qwen4_exp, qwen4_moe, deepseek_v41)";
+  err = "unknown model family '" + family + "' (this build: inkling2_loop, qwen4_exp, qwen4_moe, deepseek_v41)";
   return nullptr;
 }
 
@@ -32,7 +30,6 @@ std::string detect_family(const std::string& resident, std::string& err) {
   if (!ResFile::read_cfg(resident, cfg, err)) return "";
   auto it = cfg.find("model");
   if (it != cfg.end()) return it->second;
-  if (cfg.count("layer_types") && cfg.count("lin_nk")) return "qwen3_5_moe";
   err = resident + ": cannot tell the model family (no cfg `model`)";
   return "";
 }

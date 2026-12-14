@@ -37,7 +37,7 @@ using namespace dm;
 
 static const char* HELP_SHORT = R"(usage: dmeng --model DIR (--prompt TEXT | --prompt-file IDS | --prompt-ids IDS) [options]
 
-  Supported families: qwen3_5_moe, inkling2_loop, qwen4_exp, qwen4_moe, deepseek_v41
+  Supported families: inkling2_loop, qwen4_exp, qwen4_moe, deepseek_v41
 
   --model DIR            the model folder, as downloaded from the Hub
   --prompt TEXT          text in, text out (runs python/run.py of this repo: needs the tokenizers package);
@@ -176,6 +176,11 @@ outputs
                          from the model's own steps). lookup / head / both: a controller picks the source and the draft
                          length from running acceptance and measured step costs (or a plain step); fixed: the whole
                          lookup draft every step
+  --draft comp           RAM-only self-speculation (draft.h CompDraft): the lookup's drafts, each chain cut where its
+                         positions' predicted experts (the released picks of the copied positions) are not in memory:
+                         at the first draft whose predicted misses cost more than its expected gain (the EVICT utility
+                         rule), or with --comp-ram 1 at the first predicted miss; lossless (--mode lossless: the ids are
+                         plain decoding's)
   --draft-q8 0|1         the draft head's matrices in the engine's 8-bit format (AFF8; default 1) or bf16 as released (0);
                          drafts only propose, so the ids do not depend on it
   --draft-thr P          head drafts are used only while their top-1 probability is >= P (default 0.9: the best measured on the
@@ -264,6 +269,7 @@ struct Args {
   std::string draft_check, check_out, draft_dump;
   int draft_dump_depths = 3, draft_dump_every = 1, draft_fixed = 0, draft_dump_probs = 0;
   int draft_bench = 0;
+  int comp_ram = 0;  // --draft comp: stop at the first predicted miss (0: the EVICT utility rule)
   int file_check = 1, file_hint = 0, file_skip_resident = 1, file_prefault = 1, file_adapt = 0;
   double file_min_gb = 1.0, file_core_gb = 0;
   double ra_budget = 0;
@@ -511,6 +517,7 @@ int main(int argc, char** argv) {
     else if (k == "--draft-cost") a.draft_cost = v();
     else if (k == "--draft-margin") a.draft_margin = std::stod(v());
     else if (k == "--skeleton") a.skeleton = v();
+    else if (k == "--comp-ram") a.comp_ram = std::stoi(v());
     else if (k == "--draft-light") a.draft_light = v();
     else if (k == "--draft-light-q8") a.draft_light_q8 = std::stoi(v());
     else if (k == "--draft-light-thr") a.draft_light_thr = std::stod(v());
@@ -787,7 +794,7 @@ int main(int argc, char** argv) {
   if (a.start_pos > 0 && !M->seek(*S, a.start_pos)) return die("model", "--start-pos is not supported by this model");
   const bool use_lookup = a.draft == "lookup" || a.draft == "fixed" || a.draft == "both";
   const bool use_head = a.draft == "head" || a.draft == "both" || !a.draft_check.empty() || !a.draft_dump.empty();
-  if (a.draft != "none" && !use_lookup && !use_head) return die("draft", "--draft lookup|fixed|head|both");
+  if (a.draft != "none" && a.draft != "comp" && !use_lookup && !use_head) return die("draft", "--draft lookup|fixed|head|both|comp");
   if ((a.draft != "none" || a.verify_check > 0) && !mi.has_verify)  // never silently plain decoding
     return die("draft", "drafting is not supported for this family (" + family + "): the model has no multi-position verify pass");
   double head_load_s = 0;
@@ -1042,7 +1049,7 @@ int main(int argc, char** argv) {
          << ",\"replaced_per_token\":" << per(N.n_replaced) << ",\"steps_with_a_replacement\":" << N.steps_replaced / ns
          << ",\"max_replaced_weight\":" << N.w_replaced_max << ",\"read_now_per_token\":" << per(N.n_read_now)
          << ",\"weight_read_now\":" << N.w_read_now / ns << ",\"late_waited_per_token\":" << per(N.n_late_waited)
-         << ",\"late_dropped_per_token\":" << per(N.n_late_dropped)
+         << ",\"late_dropped_per_token\":" << per(N.n_late_dropped) << "," << N.approx_json()
          << ",\"replaced_by_weight_per_token\":[";
       for (int i = 0; i < 6; i++) js << (i ? "," : "") << per(N.w_hist[i]);
       js << "]";
@@ -1282,7 +1289,7 @@ int main(int argc, char** argv) {
     HeadSource hs;
     dr.o.mode = a.draft == "none" || a.draft == "fixed" ? a.draft : "lookup";
     if (a.draft_fixed && a.draft != "none") dr.o.mode = "fixed";  // every source's whole draft every step (a test of the verify)
-    dr.o.lookup = a.draft != "head";
+    dr.o.lookup = a.draft != "head" && a.draft != "comp";
     dr.o.max = a.draft_max;
     dr.o.probe_every = a.probe_every;
     dr.o.gate = a.draft_gate != 0;
@@ -1313,6 +1320,16 @@ int main(int argc, char** argv) {
       hs.backoff_max = a.backoff_max;
       if (hs.cost_rule) hs.est = [&dr](int n) { return dr.est_whole(n); };
       dr.extra.push_back(&hs);
+    }
+    CompDraft comp;  // --draft comp: the lookup's drafts cut by the predicted expert misses of their positions
+    if (a.draft == "comp") {
+      if (C.ns.on) return die("draft", "--draft comp is lossless: --mode lossless");
+      comp.ram = a.comp_ram != 0;
+      comp.core = &C;
+      comp.log = &dr.pick_log;
+      comp.est = [&dr](int n) { return dr.est(n); };
+      C.pick_log = &dr.pick_log;  // every position's released picks, from the prompt on
+      dr.extra.push_back(&comp);
     }
     dr.o.copy_free = a.copy_free != 0;
     dr.init(family, a.early > 0 ? &C : nullptr, draft_cost_prior(a.model));
@@ -1643,6 +1660,7 @@ int main(int argc, char** argv) {
         dj.insert(dj.size() - 1, ",\"head\":" + hj);
       }
       if (!a.draft_light.empty()) dj.insert(dj.size() - 1, ",\"light\":" + lh.stats_json());
+      if (a.draft == "comp") dj.insert(dj.size() - 1, ",\"comp\":" + comp.stats_json());
       if (lh.dump) fclose(lh.dump), lh.dump = nullptr;
       js << ",\"draft\":" << dj;
     }

@@ -26,6 +26,23 @@ static const char* PUBLISHED_DEFAULTS = R"JSON({
     "engine": "approx:drop:w=0.12:beta=0.35:depth=1:unbiasw=1:dynk=0.72"
    }
   },
+  "prefill": {
+   "apart": 1,
+   "chunk": 256,
+   "dn_rows": 64,
+   "drop_upto": 64,
+   "fast": 1,
+   "gpu_min": 64,
+   "gpu_min_wave": 128,
+   "join": 0.25,
+   "lend": 1,
+   "pack_min": 1,
+   "scratch_mb": 768,
+   "short_names": "router",
+   "span": 8192,
+   "waves": true,
+   "whole_from": 1000
+  },
   "profiles": {
    "mac": {
     "cache": "auto",
@@ -42,7 +59,7 @@ static const char* PUBLISHED_DEFAULTS = R"JSON({
     },
     "prefill_gpu": {
      "experts": 0,
-     "projections": 0
+     "projections": 0.4
     },
     "resident": "resident_q8",
     "run_ahead": {
@@ -81,7 +98,7 @@ static const char* PUBLISHED_DEFAULTS = R"JSON({
     "engine": "lossless"
    },
    "fast": {
-    "engine": "approx:drop:w=0.15:beta=0.05:depth=1:unbiasw=1:dynk=0.75"
+    "engine": "approx:drop:w=0.15:beta=0.05:depth=1:unbiasw=1:dynk=0.80:nvi8=1"
    }
   },
   "prefill": {
@@ -200,167 +217,6 @@ static const char* PUBLISHED_DEFAULTS = R"JSON({
     "prefill_gpu": {
      "experts": 0,
      "projections": 0
-    },
-    "readers": 8,
-    "resident": "resident_q4",
-    "run_ahead": {
-     "budget": 0.2,
-     "depth": 1,
-     "modes": [
-      "exact"
-     ],
-     "picks": 8,
-     "sat_skip": true
-    }
-   }
-  }
- },
- "qwen3_5_moe": {
-  "defaults": {
-   "cross_token": null,
-   "eviction": "auto",
-   "names": {
-    "candidates": 16,
-    "rule": "confidence",
-    "tau": 0.5
-   },
-   "priority_reads": true,
-   "routers": [
-    "linear_k2"
-   ]
-  },
-  "drafting": {
-   "cost_prior": {
-    "measured": "base M4, dmeng step costs of passes of 1-8 positions (the drafting controller's prior; a draft_cost.txt measured by the engine replaces it)",
-    "pass_ms_over_step_ms": [
-     0,
-     1.0,
-     1.64,
-     2.07,
-     2.5,
-     2.95,
-     3.41,
-     3.86,
-     4.32
-    ]
-   }
-  },
-  "modes": {
-   "exact": {
-    "engine": "lossless"
-   },
-   "fast": {
-    "engine": "approx:drop:w=0.15:beta=0.35:depth=1:unbiasw=1:dynk=0.72"
-   }
-  },
-  "prefill": {
-   "apart": 1,
-   "chunk": 512,
-   "dn_rows": 64,
-   "drop_upto": 64,
-   "gpu_min": 64,
-   "gpu_min_wave": 128,
-   "join": 0,
-   "lend": 1,
-   "pack_min": 1,
-   "scratch_mb": 768,
-   "short_names": "router",
-   "span": 8192,
-   "waves": true,
-   "whole_from": 1000
-  },
-  "profiles": {
-   "mac": {
-    "cache": "auto",
-    "drafts": {
-     "head": false,
-     "lookup": false
-    },
-    "mode": "exact",
-    "names": {
-     "candidates": 16,
-     "rule": "confidence",
-     "tau": 0.5
-    },
-    "prefill": {
-     "apart": 0
-    },
-    "prefill_gpu": {
-     "experts": 0.4,
-     "projections": 0.4
-    },
-    "resident": "resident_q8",
-    "run_ahead": {
-     "depth": 1,
-     "picks": 8
-    }
-   },
-   "phone": {
-    "cache": "slab",
-    "drafts": {
-     "head": false,
-     "lookup": false
-    },
-    "min_available_gb": 5.0,
-    "mode": "fast",
-    "names": {
-     "candidates": 16,
-     "rule": "confidence",
-     "tau": 0.5
-    },
-    "prefill_gpu": {
-     "experts": 0.65,
-     "projections": 0.65
-    },
-    "readers": 8,
-    "resident": "resident_q8",
-    "run_ahead": {
-     "budget": 0.2,
-     "depth": 1,
-     "modes": [
-      "exact"
-     ],
-     "picks": 8,
-     "sat_skip": true
-    }
-   },
-   "phone-small": {
-    "cache": "slab",
-    "cache_slab": {
-     "non_cache_gb": 1.54,
-     "rule": "footprint_target",
-     "target_gb": 2.96
-    },
-    "ctx": {
-     "positions": 16384
-    },
-    "drafts": {
-     "head": false,
-     "lookup": false
-    },
-    "mode": "fast",
-    "modes": {
-     "fast": {
-      "engine": "approx:drop:w=0.10"
-     }
-    },
-    "names": {
-     "exact": {
-      "candidates": 16,
-      "rule": "confidence",
-      "tau": 0.5
-     },
-     "fast": {
-      "m": 3,
-      "rule": "top"
-     }
-    },
-    "prefill": {
-     "apart": 1
-    },
-    "prefill_gpu": {
-     "experts": 0.65,
-     "projections": 0.65
     },
     "readers": 8,
     "resident": "resident_q4",
@@ -504,6 +360,7 @@ static const char* PUBLISHED_DEFAULTS = R"JSON({
    "chunk": 512,
    "dn_rows": 64,
    "drop_upto": 64,
+   "fast": 1,
    "gpu_min": 64,
    "gpu_min_wave": 128,
    "join": 0,

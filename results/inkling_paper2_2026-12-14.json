@@ -1,0 +1,82 @@
+{
+  "exact_nll": 1.5075097874613124,
+  "n_eval": 12,
+  "window_len": 192,
+  "runs": [
+    {
+      "name": "W4_g64",
+      "kl": 0.0129,
+      "dnll": 0.00122,
+      "top1": 0.95768
+    },
+    {
+      "name": "W3_g64",
+      "kl": 0.03632,
+      "dnll": 0.02776,
+      "top1": 0.92016
+    },
+    {
+      "name": "p2_dynk0.75_beta0.02_w0.15_cap24",
+      "kl": 0.04098,
+      "dnll": 0.02799,
+      "top1": 0.93281,
+      "k_eff_mean": 5.247,
+      "reads_per_app": 1.356,
+      "sec": 202.2
+    },
+    {
+      "name": "p2_dynk0.75_beta0.05_w0.15_cap24",
+      "kl": 0.04383,
+      "dnll": 0.03721,
+      "top1": 0.92583,
+      "k_eff_mean": 5.217,
+      "reads_per_app": 1.144,
+      "sec": 200.1
+    },
+    {
+      "name": "p2_dynk0.8_beta0.02_w0.15_cap24",
+      "kl": 0.02846,
+      "dnll": 0.01666,
+      "top1": 0.9459,
+      "k_eff_mean": 5.751,
+      "reads_per_app": 1.541,
+      "sec": 214.0
+    },
+    {
+      "name": "p2_dynk0.8_beta0.05_w0.15_cap24",
+      "kl": 0.03302,
+      "dnll": 0.02515,
+      "top1": 0.93543,
+      "k_eff_mean": 5.726,
+      "reads_per_app": 1.292,
+      "sec": 198.1
+    },
+    {
+      "name": "p2_dynk0.75_beta0.05_w0.15_nvi8_cap24",
+      "kl": 0.04447,
+      "dnll": 0.03573,
+      "top1": 0.93325,
+      "k_eff_mean": 5.217,
+      "reads_per_app": 1.146,
+      "sec": 191.6
+    },
+    {
+      "name": "p2_dynk0.80_beta0.05_w0.15_nvi8_cap24",
+      "kl": 0.03375,
+      "dnll": 0.02598,
+      "top1": 0.9363,
+      "k_eff_mean": 5.725,
+      "reads_per_app": 1.293,
+      "sec": 206.6
+    },
+    {
+      "name": "p2_dynk0.75_beta0.05_w0.15_rescomp_cap24",
+      "kl": 0.13259,
+      "dnll": 0.20843,
+      "top1": 0.863,
+      "k_eff_mean": 5.22,
+      "reads_per_app": 1.17,
+      "sec": 222.0
+    }
+  ]
+}

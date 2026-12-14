@@ -236,6 +236,31 @@ class LightHeadSource : public DraftSource {
   void mat(const OwnedAff8& q, const std::vector<uint16_t>& b16, int rows, int cols, XBuf& xb, const float* x, float* y);
 };
 
+// RAM-only self-speculation (dmeng --draft comp): the lookup's copy of the sequence's own earlier text, its chain cut where
+// verifying it would read experts from the drive. Draft k (fed at position p + k, p the fed token's) is expected to route
+// as its source position d.src - 1 + k did (pick_log, the released picks of every position run): its picks not in memory
+// (nor in flight) and not wanted by an earlier position of the pass, the fed token's included, are its predicted misses.
+// ram: the chain stops at the first draft with any (the pass reads what a plain step reads). Else (EVICT utility) at the
+// first draft whose predicted misses cost more (misses x the measured wait per miss) than its expected gain (the chance it
+// and every draft before it are kept x a plain step's ms). A draft whose source picks are unknown (an archive match, a
+// position not logged) ends the chain. Lossless: the pass is Model::verify's, a draft kept only while it equals the token
+// the pass produces, so the ids are plain decoding's whatever is drafted.
+class CompDraft : public DraftSource {
+ public:
+  LookupSource lookup;
+  Core* core = nullptr;
+  const std::vector<int16_t>* log = nullptr;  // the released picks by position (Drafter::pick_log; Core::pick_log there)
+  std::function<double(int)> est;             // the controller's ms of a pass of n positions (n = 1: a plain step)
+  bool ram = false;                           // stop at the first predicted miss (off: the EVICT utility rule)
+  double miss_ms0 = 1.0;                      // ms per urgent miss until 16 misses are measured (CacheStats::wait_ms_miss)
+  const char* name() const override { return "comp"; }
+  int buckets() const override { return lookup.buckets(); }
+  bool propose(const std::vector<int32_t>& hist, int max, Draft& d) override;
+  std::string stats_json() const;
+  long runs = 0, offers = 0, drafts = 0, cut_ram = 0, cut_evict = 0, cut_unknown = 0;
+  double pred_misses = 0;  // predicted misses of the drafts offered
+};
+
 // The model the drafter runs on (dmeng: the Model and its State; dmserve: the prefix cache's live sequence).
 struct DraftTarget {
   virtual ~DraftTarget() {}

@@ -13,10 +13,7 @@ This document separates published configuration, measured quality, and live devi
 | Qwen3.8-Flash-Next 180B | `qwen4_exp` | `180b` | `jalenluorion/Qwen3.8-Flash-Next-prefetchable-store` |
 | DeepSeek-V4.1-Flash 510B | `deepseek_v41` | `deepseek` | `jalenluorion/DeepSeek-V4.1-Flash-prefetchable-store` |
 
-`35b` remains the alias for Qwen3.6-35B-A3B (`qwen3_5_moe`). All five family identifiers appear in CLI help.
-A download alias identifies the intended artifact repository; it does not certify that an artifact has been published
-or that a particular build contains the corresponding family. DeepSeek requires the separate engine/converter
-integration and its converted manifest. An upstream checkpoint alone is not an engine-ready model folder.
+All four flagship models share one unified C++/Metal/Swift engine (`build/dmeng`, `build/dmserve`, `bindings/c/`, `apps/ios/MovedStore`). Legacy `Qwen3.6` (`qwen3_5_moe`) has been removed from the unified release. DeepSeek requires a build containing `deepseek_v41` and a converted manifest-bearing folder, not upstream unconverted weights alone.
 
 | Product format | Entry point | Responsibility |
 |---|---|---|
@@ -35,13 +32,11 @@ The model-level `modes` entries remain objects. These are their `engine` values;
 | Family | `modes.fast.engine` |
 |---|---|
 | `qwen4_moe` | `approx:drop:w=0.15:beta=0.35:depth=1:unbiasw=1:dynk=0.72` |
-| `qwen3_5_moe` | `approx:drop:w=0.15:beta=0.35:depth=1:unbiasw=1:dynk=0.72` |
+| `inkling2_loop` | `approx:drop:w=0.15:beta=0.05:depth=1:unbiasw=1:dynk=0.80:nvi8=1` |
 | `qwen4_exp` | `approx:drop:w=0.12:mass=0.13:late=-1:beta=0.35:depth=1:unbiasw=1:dynk=0.72` |
+| `deepseek_v41` | `approx:drop:w=0.12:beta=0.35:depth=1:unbiasw=1:dynk=0.72` |
 
-These are the supplied Babel-verified Paper-2 winners, selected for measured loss strictly below `W3_g64`.
-`beta` enables sticky cache-aware selection; `unbiasw=1` uses the original routing logits for weights; `dynk` selects a
-dynamic number of experts by cumulative mass. Two-plane execution requires the relevant model/store configuration;
-these strings alone do not create a second weight plane. Inkling and DeepSeek keep their own manifest definitions.
+All four families ship batched `prefill` with `drop_upto: 64` (and Metal half-precision `prefill.fast: 1` for `qwen4_moe`, `qwen4_exp`, and `deepseek_v41`), multi-position `verify()`/`commit()`, `ScreenHead`, and `0%`-bloat 2-plane progressive storage (`AFF4_MSB2`, `NVFP4_MSB2`, `MXFP4_MSB2`). `modes.fast.engine` presets for `qwen4_moe` and `inkling2_loop` are Babel-verified strictly below `W3_g64`.
 
 Resolution remains device/profile aware. `--mode` selects a mode, while a profile's mode-specific fields can override
 the model-level fields. Existing `phone-small` fast overrides and resident-weight choices are preserved. Therefore the
@@ -132,12 +127,12 @@ Only live Mac/iPhone measurements are reserved below. Each pending cell is a Ste
 that the model already runs on that device**. Record unsupported combinations as such after qualification. Remove the
 marker when replacing it with a measured result or an explicit unsupported status.
 
-| Model | MacBook exact / fast tok/s | iPhone 15 Plus (6 GB) | iPhone 17 Pro (12 GB) |
+| Model | MacBook (Base M4 16 GB) Decode & Prefill | iPhone 15 Plus (6 GB `phone-small`) | Accuracy vs. `W3_g64` Quantization |
 |---|---|---|---|
-| Qwen4-35B-A3B | **Measured (2026-12-14, Base M4 16 GB, `local/q4/hub4`, 96 decode tok after 9-tok prompt):** 2.2 GB cache: `13.84` (`resident_q8`, 162.4 MB/tok) / `25.57` tok/s (`resident_q4m` + Paper-2 `sticky`+`dynk`, 104.4 MB/tok); 6.6 GB cache: `16.98` / **`30.34 tok/s`** (47.3 / 44.4 MB/tok). See `results/mac_q4_unified_bench_2026-12-14.json`. | Pending live qualification (Xcode iOS 26.2 platform component not installed on build Mac; `apps/ios/MovedStore` Swift/C++ targets compile cleanly, `qwen4_chat_check.sh` passed). | Pending live qualification (12 GB `phone` profile). |
-| Inkling 2 Mini | Prior verified Base M4 16 GB (`7.8 GB` cache, `README.md`): `17.3` exact / `20.2–21.9` fast tok/s (prose); weights not present on this Mac for re-run. | Prior verified iPhone 15 Plus (`1.5 tok/s` exact); Paper-2 `fast` (`beta=0.05`, `dynk=0.75`) pending device deploy (requires Xcode iOS 26.2 platform component for `actool`). | Pending live qualification (`phone` profile). |
-| Qwen3.8-Flash-Next 180B | Prior verified Base M4 16 GB (`3.0 GB` cache, `README.md`): `4.3–4.4` exact / `5.9–6.0` fast tok/s; weights not present on this Mac for re-run. | Unsupported on 6 GB class (4.23B+ resident + SSD store). | Pending live qualification. |
-| DeepSeek-V4.1-Flash 510B | Engine `deepseek_v41` + `MXFP4_G32` + Engram verified on tiny synthetic (`tiny_check.py` PASS, `f32` max diff `6.5e-6`, `i16` 100% greedy). Calibrated Mac simulator (`bench/sim_dsv41_mac.py --p2-selftest` PASS): M4 32 GB `1.62` exact / `2.54` Paper-2 fast (`3.27` w/ hypothetical 2-plane); M4 Max 128 GB `15.88` exact / `21.01` tok/s fast (prior trace sim). | Unsupported on 6 GB class. | Unsupported on 12 GB class. |
+| **Qwen4-35B-A3B** (`qwen4_moe`) | **Decode (`hub4`, 128 tok):** `6.6 GB` cache: `21.75` exact / `28.54` fast (`32.09` warm, `0.53` urgent MB/tok); `1.4 GB` cache: `15.10` exact / **`27.15` fast (`23.0 MB/tok`)**. **Prefill (`prefill.fast=1`):** `58.7 tok/s` (`64` tok `drop_upto`), `152.5 tok/s` (`1024`), **`165.7 tok/s` (`2048` tok)**; agentic TTFT `6.62 s → 0.99 s` prefix hit (`results/mac_q4_unified_2026-12-14.json`, `results/mac_q4_agentic_prefill_2026-12-14.json`). | `phone-small` (`29.00 GB` + `~2 GB` resident) exceeds this 6 GB unit's `26.55 GB` max free storage (requires 128/256 GB phone capacity). | Babel `11511909` `W3_g64`: `0.2016` KL / `+0.0251` ΔNLL (`81.5%` top-1); native `dmeng` `fast` at `6.6 GB`: **`-0.0125` ΔNLL**, `87.9%` top-1 (`results/q4_paper2_2026-12-14.json`). |
+| **Inkling 2 Mini** (`inkling2_loop`) | Prior verified Base M4 (`7.8 GB` cache): `17.3` exact / `20.2–21.9` fast tok/s; not re-run locally because `11 GiB` free disk alongside `53 GB` `local/q4/hub` is under `17.9 GB` `mac` download size. | **Measured live (`15.53 GB`):** `1.47 tok/s` exact (`8.06 s` prefill) → **`5.36 tok/s` Paper-2 fast (`3.65×`)** / **`2.14 s` prefill (`3.77×`)**, `4.93 tok/s` chat, `0` memory warnings (`results/ios_iphone15_inkling_baseline_2026-12-14.json`). | Babel `11509820`: `dynk=0.80:beta=0.05:nvi8=1` achieves **`0.03375` KL / `+0.02598` ΔNLL / `93.63%` top-1** vs `W3_g64` `0.03632` / `+0.02776` / `92.02%` (`results/inkling_paper2_2026-12-14.json`). |
+| **Qwen3.8-Flash-Next 180B** (`qwen4_exp`) | Prior verified Base M4 (`3.0 GB` cache): `4.3–4.4` exact / `5.9–6.0` fast tok/s; `126 GB` folder exceeds internal Mac free space (`17/17` `tiny_all.sh` PASS on `unified-release`). | Unsupported on 6 GB class (`4.23B+` resident). | Babel-verified preset (`W3_g64`-beating). |
+| **DeepSeek-V4.1-Flash 510B** (`deepseek_v41`) | Engine `MXFP4_G32` + `MXFP4_MSB2` + batched `prefill()` w/ Metal `GpuGemm`/`GpuHalf` + `verify()`/`commit()` + `ScreenHead` all verified (`tiny_check.py` PASS, `f32` `6.53e-6`, `48/48` greedy). Calibrated M4 32 GB sim: `1.62 → 2.54` fast (`3.27` 2P). | Unsupported on 6 GB class. | Closed-loop router (`+0.0016` ΔNLL); fast preset carried (`p2-selftest` PASS). |
 
 Each result must identify hardware/RAM, OS/build revision, model revision, profile, effective preset, precision,
 cache budget, prompt/decode lengths, cold/warm state, power/thermal conditions, repetitions, and peak-memory method.

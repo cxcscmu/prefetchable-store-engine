@@ -1,0 +1,156 @@
+{
+  "model": "Qwen4-35B-A3B",
+  "device": "MacBook Base M4 16GB",
+  "runs": [
+    {
+      "cache_gb": 6.6,
+      "label": "exact",
+      "tok_s": 21.75,
+      "decode_s": 5.886,
+      "mb_tok": 23.14,
+      "mb_urgent_tok": 12.83,
+      "verifies": 0,
+      "accepted": 0
+    },
+    {
+      "cache_gb": 6.6,
+      "label": "exact+MTP",
+      "tok_s": 19.66,
+      "decode_s": 6.511,
+      "mb_tok": 26.0,
+      "mb_urgent_tok": 16.84,
+      "verifies": 65,
+      "accepted": 50
+    },
+    {
+      "cache_gb": 6.6,
+      "label": "fast",
+      "tok_s": 28.54,
+      "decode_s": 4.485,
+      "mb_tok": 19.69,
+      "mb_urgent_tok": 0.53,
+      "verifies": 0,
+      "accepted": 0
+    },
+    {
+      "cache_gb": 6.6,
+      "label": "fast+MTP",
+      "tok_s": 27.63,
+      "decode_s": 4.633,
+      "mb_tok": 20.37,
+      "mb_urgent_tok": 0.46,
+      "verifies": 7,
+      "accepted": 12
+    },
+    {
+      "cache_gb": 6.6,
+      "label": "fast+MTP+bdrop",
+      "tok_s": 24.92,
+      "decode_s": 5.136,
+      "mb_tok": 19.12,
+      "mb_urgent_tok": 1.1,
+      "verifies": 8,
+      "accepted": 10
+    },
+    {
+      "cache_gb": 2.2,
+      "label": "exact",
+      "tok_s": 17.19,
+      "decode_s": 7.446,
+      "mb_tok": 59.54,
+      "mb_urgent_tok": 25.86,
+      "verifies": 0,
+      "accepted": 0
+    },
+    {
+      "cache_gb": 2.2,
+      "label": "exact+MTP",
+      "tok_s": 17.52,
+      "decode_s": 7.307,
+      "mb_tok": 66.26,
+      "mb_urgent_tok": 32.98,
+      "verifies": 31,
+      "accepted": 25
+    },
+    {
+      "cache_gb": 2.2,
+      "label": "fast",
+      "tok_s": 20.78,
+      "decode_s": 6.161,
+      "mb_tok": 26.43,
+      "mb_urgent_tok": 0.6,
+      "verifies": 0,
+      "accepted": 0
+    },
+    {
+      "cache_gb": 2.2,
+      "label": "fast+MTP",
+      "tok_s": 25.89,
+      "decode_s": 4.944,
+      "mb_tok": 28.8,
+      "mb_urgent_tok": 0.6,
+      "verifies": 8,
+      "accepted": 9
+    },
+    {
+      "cache_gb": 2.2,
+      "label": "fast+MTP+bdrop",
+      "tok_s": 21.36,
+      "decode_s": 5.992,
+      "mb_tok": 26.49,
+      "mb_urgent_tok": 1.04,
+      "verifies": 10,
+      "accepted": 9
+    },
+    {
+      "cache_gb": 1.4,
+      "label": "exact",
+      "tok_s": 15.1,
+      "decode_s": 8.477,
+      "mb_tok": 87.94,
+      "mb_urgent_tok": 44.75,
+      "verifies": 0,
+      "accepted": 0
+    },
+    {
+      "cache_gb": 1.4,
+      "label": "exact+MTP",
+      "tok_s": 15.24,
+      "decode_s": 8.397,
+      "mb_tok": 92.88,
+      "mb_urgent_tok": 48.19,
+      "verifies": 7,
+      "accepted": 9
+    },
+    {
+      "cache_gb": 1.4,
+      "label": "fast",
+      "tok_s": 27.15,
+      "decode_s": 4.715,
+      "mb_tok": 23.0,
+      "mb_urgent_tok": 1.02,
+      "verifies": 0,
+      "accepted": 0
+    },
+    {
+      "cache_gb": 1.4,
+      "label": "fast+MTP",
+      "tok_s": 26.65,
+      "decode_s": 4.803,
+      "mb_tok": 30.19,
+      "mb_urgent_tok": 0.81,
+      "verifies": 7,
+      "accepted": 9
+    },
+    {
+      "cache_gb": 1.4,
+      "label": "fast+MTP+bdrop",
+      "tok_s": 19.48,
+      "decode_s": 6.57,
+      "mb_tok": 38.06,
+      "mb_urgent_tok": 1.8,
+      "verifies": 10,
+      "accepted": 9
+    }
+  ]
+}

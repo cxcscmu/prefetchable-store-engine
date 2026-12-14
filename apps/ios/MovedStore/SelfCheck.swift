@@ -92,13 +92,12 @@ enum SelfCheck {
     /// are not its prompt: Documents/p2/q4_code_ids.txt, else the row is left out.
     static var pittIds: [Int] {
         switch ModelKind.selected {
-        case .qwen36, .qwen4: return builtInIds
+        case .qwen4: return builtInIds
         case .inkling: return idsFile("p2/ink_pitt_ids.txt") ?? inkPittBuiltIn
         }
     }
     static var codeRowIds: [Int]? {
         switch ModelKind.selected {
-        case .qwen36: return codeIds
         case .inkling: return idsFile("p2/ink_code_ids.txt")
         case .qwen4: return idsFile("p2/q4_code_ids.txt")
         }
@@ -217,7 +216,7 @@ enum SelfCheck {
     /// `-selfcheck-remove-35b`: the swap's removal (approved procedure): the 35B's model folder (Documents/dmeng-model) and
     /// its saved states (Application Support/<bundle>/dmeng-prefix) are deleted, every file logged with its size; nothing
     /// else (conversations, Inkling's folder and states, settings) is touched. Then the result is written and the app exits.
-    static func remove35B() -> [String: Any] { removeModel(.qwen36, states: true, tag: "remove-35b") }
+    static func remove35B() -> [String: Any] { removeModel(.qwen4, states: true, tag: "remove-35b") }
 
     /// `-selfcheck-remove-inkling`: Inkling's model folder (Documents/dmeng-model-inkling) only, the same way; its saved
     /// states, the conversations, the 35B's folder and the settings are kept.

@@ -14,12 +14,11 @@ import Foundation
 ///   limit setting ends a long reasoning segment as it does Qwen's think block. Qwen4 likewise: effort "high" (the
 ///   template's default) when on, "off" when off (TextCodec.qwen4EffortOn / qwen4EffortOff).
 enum ModelKind: String, CaseIterable, Identifiable, Codable {
-    case qwen36, inkling, qwen4
+    case inkling, qwen4
     var id: String { rawValue }
 
     var displayName: String {
         switch self {
-        case .qwen36: return "Qwen3.6 35B"
         case .inkling: return "Inkling 2 Mini"
         case .qwen4: return "Qwen4 35B"
         }
@@ -27,7 +26,6 @@ enum ModelKind: String, CaseIterable, Identifiable, Codable {
     /// The Model files footer: who made it, the license.
     var credit: String {
         switch self {
-        case .qwen36: return "Qwen3.6-35B-A3B by the Qwen team, Apache 2.0."
         case .inkling: return "Inkling 2 Mini by Thinking Machines, Apache 2.0."
         case .qwen4: return "Qwen4-35B-A3B by the Qwen team, Apache 2.0."
         }
@@ -35,7 +33,6 @@ enum ModelKind: String, CaseIterable, Identifiable, Codable {
     /// Documents/<folder>: the Hub layout (moved-store.json, store/, ngram/ (Qwen4), derived/, the small files).
     var folderName: String {
         switch self {
-        case .qwen36: return "dmeng-model"
         case .inkling: return "dmeng-model-inkling"
         case .qwen4: return "dmeng-model-qwen4"
         }
@@ -43,7 +40,6 @@ enum ModelKind: String, CaseIterable, Identifiable, Codable {
     var folder: URL { docsURL.appendingPathComponent(folderName, isDirectory: true) }
     var hubRepo: String {
         switch self {
-        case .qwen36: return "jalenluorion/Qwen3.6-35B-A3B-prefetchable-store"
         case .inkling: return "jalenluorion/Inkling-2-Mini-prefetchable-store"
         case .qwen4: return "jalenluorion/Qwen4-35B-A3B-prefetchable-store"
         }
@@ -52,7 +48,6 @@ enum ModelKind: String, CaseIterable, Identifiable, Codable {
     /// one model's weights is never offered to another.
     var prefixDirName: String {
         switch self {
-        case .qwen36: return "dmeng-prefix"
         case .inkling: return "dmeng-prefix-inkling"
         case .qwen4: return "dmeng-prefix-qwen4"
         }
@@ -60,7 +55,6 @@ enum ModelKind: String, CaseIterable, Identifiable, Codable {
     /// The mode setting's key: one per model (each model has its default per profile).
     var modeKey: String {
         switch self {
-        case .qwen36: return "engine.mode"
         case .inkling: return "engine.mode.inkling"
         case .qwen4: return "engine.mode.qwen4"
         }
@@ -72,7 +66,6 @@ enum ModelKind: String, CaseIterable, Identifiable, Codable {
     /// profiles.<profile>.bytes, nil while it states none (the store is not converted yet).
     func approxBytes(profile: String) -> Int64? {
         switch self {
-        case .qwen36: return profile == "phone-small" ? 20_352_447_020 : 21_309_272_620
         case .inkling: return profile == "phone-small" ? 15_526_167_637 : 17_992_385_621
         case .qwen4:
             guard let u = ManifestChoice.bundledURL(self), let d = try? Data(contentsOf: u),
@@ -86,7 +79,6 @@ enum ModelKind: String, CaseIterable, Identifiable, Codable {
     func tokensPerSec(profile: String, fast: Bool) -> Double? {
         guard profile == "phone-small", !fast else { return nil }
         switch self {
-        case .qwen36: return 3.1
         case .inkling: return 1.5
         case .qwen4: return nil
         }
@@ -98,7 +90,7 @@ enum ModelKind: String, CaseIterable, Identifiable, Codable {
     /// A switch in this process (switchModel).
     private static var switched: ModelKind?
     static var selected: ModelKind {
-        get { switched ?? UserDefaults.standard.string(forKey: selectedKey).flatMap(ModelKind.init(rawValue:)) ?? .qwen36 }
+        get { switched ?? UserDefaults.standard.string(forKey: selectedKey).flatMap(ModelKind.init(rawValue:)) ?? .inkling }
         set {
             switched = newValue
             UserDefaults.standard.set(newValue.rawValue, forKey: selectedKey)

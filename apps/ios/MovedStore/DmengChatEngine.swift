@@ -21,12 +21,13 @@ enum DmengLaunch {
     static var modelDir: URL { kind.folder }
     /// What is missing in a model folder for this device's profile (empty: complete): manifest, the 40 store layers, the
     /// profile's in-memory weights, the embedding table, tokenizer and template. Inkling and Qwen4: partsCompleteness.
-    static func completeness(_ d: URL, kind: ModelKind = .qwen36) -> [String] {
+    static func completeness(_ d: URL, kind: ModelKind = .qwen4) -> [String] {
         switch kind {
-        case .qwen36: break
         case .inkling: return partsCompleteness(d, fallback: inklingFiles)
         case .qwen4: return partsCompleteness(d, fallback: bundledParts(.qwen4))
         }
+    }
+    private static func completeness_unused(_ d: URL) -> [String] {
         let fm = FileManager.default
         func sz(_ p: String) -> Int64 { ((try? fm.attributesOfItem(atPath: d.appendingPathComponent(p).path))?[.size] as? NSNumber)?.int64Value ?? -1 }
         var miss: [String] = []
@@ -178,7 +179,6 @@ enum ManifestChoice {
     struct Pick { var dir: String; var bundled: Bool; var label: String }
     static func family(_ k: ModelKind) -> String {
         switch k {
-        case .qwen36: return "qwen3_5_moe"
         case .inkling: return "inkling2_loop"
         case .qwen4: return "qwen4_moe"
         }
@@ -472,7 +472,7 @@ final class DmengChatEngine: ChatEngine, @unchecked Sendable {
         // override); the 35B and Qwen4: the C API's own choice from the memory available at open
         switch kind {
         case .inkling: o.profile = DmengLaunch.profile
-        case .qwen36, .qwen4: break
+        case .qwen4: break
         }
         o.fileMinBytes = 0
         o.fileCoreBytes = 0

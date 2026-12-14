@@ -331,7 +331,8 @@ void Core::moe_chunk(int step, int n, const float* const* x, float* const* y, co
   // > read_w (then the largest missing until the position's missing weight is <= read_mass); a missing pick of lower
   // weight is left out, unless another position of the pass reads that expert now (then it is in memory when computed,
   // at no wait). Kept picks keep their released weights; nothing is substituted. With nothing left out the step is the
-  // lossless chunk's, bit for bit.
+  // lossless chunk's, bit for bit. :bdrop=1 (batch-aware): a missing pick two or more positions chose is read now whatever
+  // its weight at each (one read serves them all); the weight rules above apply to the misses of a single position.
   const bool drop = ns.on;
   uint8_t* keep = nullptr;
   if (drop) {
@@ -340,7 +341,10 @@ void Core::moe_chunk(int step, int n, const float* const* x, float* const* y, co
     keep = C.keep.data();
     const int k_eff = (ns.k1 > 0 && ns.k1 < K) ? ns.k1 : K;
     const float wscale = v.rule == MoeView::SOFTMAX_TOPK_RENORM ? 1.f : v.route_scale;
-    std::vector<uint8_t> rd(NE, 0);
+    std::vector<uint8_t> rd(NE, 0), shared(NE, 0);  // shared: positions choosing the expert (:bdrop=1; capped at 2)
+    if (ns.bdrop && n > 1)
+      for (size_t r = 0; r < (size_t)n * K; r++)
+        if ((int)(r % K) < k_eff && shared[C.pk[r]] < 2) shared[C.pk[r]]++;
     for (int i = 0; i < n; i++) {
       const int32_t* pk = C.pk.data() + (size_t)i * K;
       const float* w = C.pw.data() + (size_t)i * K;
@@ -350,7 +354,7 @@ void Core::moe_chunk(int step, int n, const float* const* x, float* const* y, co
         if (cache.slot_for_use(L, pk[j]) >= 0) continue;
         miss[j] = true;
         const double f = w[j] / wscale;
-        if (f > ns.read_w) must[j] = true;
+        if (f > ns.read_w || shared[pk[j]] >= 2) must[j] = true;
         else mass += f;
       }
       while (mass > ns.read_mass) {
@@ -768,10 +772,10 @@ void Core::moe_chunk(int step, int n, const float* const* x, float* const* y, co
         Chunk::Ent& E = C.ent[q];
         if (cache.two_plane && (!ns.on || ns.prog_fine == 0 || E.min_rank < ns.prog_fine)) cache.ensure_full(L, E.slot);
         F.mats(cache.rec(L, E.slot), E.gu, E.up, E.dn);
-        if (ns.on && ns.prog_fine > 0 && E.min_rank >= ns.prog_fine && E.gu.kind == Weight::AFF4) {
-          E.gu.kind = Weight::AFF4_MSB2;
-          if (E.up.kind == Weight::AFF4) E.up.kind = Weight::AFF4_MSB2;
-          E.dn.kind = Weight::AFF4_MSB2;
+        if (ns.on && ns.prog_fine > 0 && E.min_rank >= ns.prog_fine && Weight::msb2_of(E.gu.kind) != E.gu.kind) {
+          E.gu.kind = Weight::msb2_of(E.gu.kind);  // the coarse tier (as Core::moe_step: AFF4 / NVFP4 / MXFP4 -> *_MSB2)
+          E.up.kind = Weight::msb2_of(E.up.kind);
+          E.dn.kind = Weight::msb2_of(E.dn.kind);
         }
         E.inter = F.I;
         E.done = true;
@@ -841,10 +845,10 @@ void Core::moe_chunk(int step, int n, const float* const* x, float* const* y, co
   auto prepare = [&](Chunk::Ent& E) {  // the record's matrices (landed) and its kernel choice
     if (cache.two_plane && (!ns.on || ns.prog_fine == 0 || E.min_rank < ns.prog_fine)) cache.ensure_full(L, E.slot);
     F.mats(cache.rec(L, E.slot), E.gu, E.up, E.dn);
-    if (ns.on && ns.prog_fine > 0 && E.min_rank >= ns.prog_fine && E.gu.kind == Weight::AFF4) {
-      E.gu.kind = Weight::AFF4_MSB2;
-      if (E.up.kind == Weight::AFF4) E.up.kind = Weight::AFF4_MSB2;
-      E.dn.kind = Weight::AFF4_MSB2;
+    if (ns.on && ns.prog_fine > 0 && E.min_rank >= ns.prog_fine && Weight::msb2_of(E.gu.kind) != E.gu.kind) {
+      E.gu.kind = Weight::msb2_of(E.gu.kind);  // the coarse tier (AFF4 / NVFP4 / MXFP4 -> *_MSB2); not packed below
+      E.up.kind = Weight::msb2_of(E.up.kind);
+      E.dn.kind = Weight::msb2_of(E.dn.kind);
     }
     E.inter = F.I;
     pack(E);

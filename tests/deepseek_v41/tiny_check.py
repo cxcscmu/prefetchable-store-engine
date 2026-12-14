@@ -19,6 +19,16 @@ clamped SwiGLU routed + shared experts.
   C. dmeng --prec i16 (the speed path), greedy decoding: the generated ids equal the reference's greedy ids (100%)
   D. fast mode (--profile mac --mode fast: the manifest's Paper-2 preset) runs cleanly (exit 0, ids in range, finite
      logits) and reads fewer MB from the store than exact mode with the same cache
+  E. the batched prefill (layer-major chunk pass) equals single steps bit for bit: dmserve --check (the logits after the
+     prompt, every byte of the fixed state and of the KV, the greedy continuation) over sub-chunks of 64 / 7, several
+     spans, few slots; dmeng --prefill-chunk N vs 1 on the f32 and i16 paths (logits after the prompt, generated ids,
+     --state-check); dmserve --check-ckpt (the prefix cache's captured checkpoints)
+  F. multi-position verify + commit equals single steps: dmeng --verify-check (passes of 2-8 positions, every third with a
+     wrong last draft rolled back: every kept position's logits and the final state bit for bit; f32 and i16, few
+     slots), and --draft fixed / lookup / comp generate exactly plain decoding's ids
+  G. the screened head (fast_head, on an 8-bit resident copy of the tiny model: make_tiny.py --resident-bits 8): greedy
+     ids equal the full head's (plain, after a batched prefill, under --draft fixed / lookup), --verify-check with the
+     screened head (each verify position screened as its single step), exact top-k sampling equal to the full head's
 """
 import argparse, json, math, os, struct, subprocess, sys, tempfile
 
@@ -381,8 +391,8 @@ class Ref:
 BASE = ["--ctx", "512", "--threads", "2", "--readers", "2", "--mem", "plain", "--res-mem", "plain"]
 
 
-def dmeng(*flags, name="run", ids=None, teacher=True, n=0, profile="none"):
-    cmd = [BIN, "--model", MOD, "--profile", profile, *BASE]
+def dmeng(*flags, name="run", ids=None, teacher=True, n=0, profile="none", model=None):
+    cmd = [BIN, "--model", model or MOD, "--profile", profile, *BASE]
     lp = os.path.join(TMP, name + ".f32")
     ip = os.path.join(TMP, name + ".ids")
     open(ip, "w").write(",".join(map(str, ids)))
@@ -485,6 +495,124 @@ check("D fast reads fewer store bytes than exact", mbf < mbx,
       f"{ap_.get('replaced_per_token', 0):.2f}; ids equal to exact {sum(int(a == b) for a, b in zip(gf, gx))}/{len(gx)}")
 res["D"] = {"exact": {"mb_read": mbx, "hit_rate": ix["hit_rate"], "picks": ix["picks"]},
             "fast": {"mb_read": mbf, "hit_rate": ifa["hit_rate"], "picks": ifa["picks"]}, "fast_approx": ap_, "engine": fast_engine}
+
+# ---------------------------------------------------------------- E, F, G: the chunk pass, verify + commit, screened head
+SRV = os.path.abspath(os.environ.get("DMSERVE_BIN", os.path.join(os.path.dirname(BIN), "dmserve")))
+
+
+def run_json(cmd, env=None):
+    """a command's exit code and its last stdout line as JSON (None when it is not JSON)"""
+    r = subprocess.run(cmd, capture_output=True, text=True, env=env)
+    try:
+        js = json.loads(r.stdout.strip().splitlines()[-1])
+    except Exception:
+        js = None
+    return r.returncode, js, (r.stdout[-1500:] + "\n" + r.stderr[-2500:])
+
+
+def ids_file(ids, name):
+    p = os.path.join(TMP, name + ".ids")
+    open(p, "w").write(",".join(map(str, ids)))
+    return p
+
+
+say("== E. the batched prefill equals single steps, bit for bit")
+rng_e = np.random.default_rng(7)
+ids300 = rng_e.integers(2, V, 300).tolist()
+ip300 = ids_file(ids300, "e300")
+if os.path.exists(SRV):
+    for nm, extra in (("sub-chunks of 64", ["--chunk", "64", "--span", "8192"]),
+                      ("sub-chunks of 7", ["--chunk", "7", "--span", "8192"]),
+                      ("3 spans of 100, sub-chunks of 32", ["--chunk", "32", "--span", "100"]),
+                      ("few slots, sub-chunks of 64", ["--chunk", "64", "--span", "8192", "--cache-gb", "0.0002"])):
+        cmd = [SRV, "--model", MOD, "--profile", "none", "--cache-gb", "0.01", "--mem", "plain", "--res-mem", "plain", "--ctx", "512",
+               "--threads", "2", "--readers", "2", "--check", ip300, "--gen", "16", *extra]
+        rc, js, tail = run_json(cmd)
+        ok = bool(js) and js.get("logit_bits_differ") == 0 and js.get("fixed_state_bytes_differ") == 0 and js.get("kv_bytes_differ") == 0 \
+            and js.get("greedy_identical") is True
+        keys = ("logit_bits_differ", "fixed_state_bytes_differ", "kv_bytes_differ", "kv_first_differing_position", "greedy_identical")
+        check(f"E dmserve --check, 300 tokens, {nm}", ok, json.dumps({k: js.get(k) for k in keys}) if js else tail)
+    # the prefix cache: checkpoints captured inside batched spans (the Engram history delivered through the sink), each
+    # restored request equal to a cold computation
+    ck = ids_file(rng_e.integers(2, V, 400).tolist(), "eck")
+    rc, js, tail = run_json([SRV, "--model", MOD, "--profile", "none", "--cache-gb", "0.01", "--mem", "plain", "--res-mem", "plain", "--ctx", "512",
+                             "--chunk", "32", "--span", "8192", "--ckpt-every", "64", "--ckpt-min", "64", "--ckpt-gb", "0", "--check-ckpt", ck, "--gen", "8",
+                             "--threads", "2", "--readers", "2"])
+    check("E dmserve --check-ckpt (captured checkpoints, restored requests equal to cold ones)", bool(js) and bool(js.get("passed")),
+          json.dumps({k: js.get(k) for k in ("passed", "long", "identical", "diverging") if k in js}) if js else tail)
+else:
+    check("E dmserve found (the batched prefill checks need it)", False, SRV)
+for prec in ("f32", "i16"):
+    prompt = ids300[:180]
+    g1, l1, i1 = dmeng("--prec", prec, *FEW, "--prefill-chunk", "1", ids=prompt, teacher=False, n=24, name=f"e1{prec}")
+    for pc in ("32", "5"):
+        gb, lb, ib = dmeng("--prec", prec, *FEW, "--prefill-chunk", pc, ids=prompt, teacher=False, n=24, name=f"eb{prec}{pc}")
+        check(f"E dmeng {prec}: --prefill-chunk {pc} == 1: logits after a 180-token prompt bit-identical, 24 ids equal",
+              np.array_equal(lb, l1) and gb == g1, f"logit bits differ {int((lb.view(np.uint32) != l1.view(np.uint32)).sum())}, "
+              f"ids equal {sum(int(a == b) for a, b in zip(gb, g1))}/{len(g1)}; prefill {ib.get('prefill', ib.get('prefill_s'))}")
+    gs, _, isc = dmeng("--prec", prec, *FEW, "--prefill-chunk", "32", "--state-check", ids=prompt, teacher=False, n=16, name=f"es{prec}")
+    sc = isc.get("state_check", {})
+    check(f"E dmeng {prec} --state-check after a batched prefill: the saved state restored decodes the same ids", sc.get("same_ids") is True, json.dumps(sc))
+
+say("== F. multi-position verify + commit equals single steps (rejected drafts rolled back exactly)")
+prompt_f = ids300[:40]
+for prec, cache in (("f32", ALL), ("i16", ALL), ("i16", FEW), ("f32", FEW)):
+    cmd = [BIN, "--model", MOD, "--profile", "none", *BASE, "--prec", prec, *cache, "--prompt-file", ids_file(prompt_f, "fv"), "--n", "4",
+           "--verify-check", "48"]
+    rc, js, tail = run_json(cmd)
+    vc = (js or {}).get("verify_check", {})
+    ok = rc == 0 and vc.get("ok") is True and vc.get("rollbacks", 0) > 0 and vc.get("logits_compared", 0) >= 40
+    check(f"F --verify-check 48, {prec}, {'few slots' if cache is FEW else 'all held'}: logits and state bit for bit, rollbacks exercised",
+          ok, json.dumps(vc) if vc else tail)
+# drafting: a repetitive prompt (the lookup finds earlier matches), greedy; the ids must be plain decoding's
+pat = rng_e.integers(2, V, 10).tolist()
+prompt_d = pat * 6
+for prec in ("i16", "f32"):
+    base_ids, _, _ = dmeng("--prec", prec, *FEW, ids=prompt_d, teacher=False, n=64, name=f"fp{prec}")
+    for mode, extra in (("fixed", ["--draft-gate", "0"]), ("lookup", ["--draft-gate", "0"]), ("comp", ["--mode", "lossless"])):
+        g, _, inf = dmeng("--prec", prec, *FEW, "--draft", mode, *extra, ids=prompt_d, teacher=False, n=64, name=f"fd{prec}{mode}")
+        dj = inf.get("draft", {})
+        ok = g[:len(base_ids)] == base_ids
+        check(f"F --draft {mode}, {prec}: 64 ids equal plain decoding's", ok,
+              f"ids equal {sum(int(a == b) for a, b in zip(g, base_ids))}/{len(base_ids)}; verifies {dj.get('verifies')}, drafted "
+              f"{dj.get('drafted')}, accepted {dj.get('accepted')}")
+
+say("== G. the screened head (8-bit resident): exact greedy and top-k")
+T8 = os.path.join(o.out, "tiny8")
+if not os.path.exists(os.path.join(T8, "model", "moved-store.json")):
+    r = subprocess.run([sys.executable, os.path.join(REPO, "tests", "deepseek_v41", "make_tiny.py"), T8, "--resident-bits", "8"],
+                       capture_output=True, text=True)
+    if r.returncode:
+        raise SystemExit(f"make_tiny.py --resident-bits 8 failed:\n{r.stdout}\n{r.stderr}")
+M8 = os.path.join(T8, "model")
+prompt_g = rng_e.integers(2, V, 24).tolist()
+g0, _, i0 = dmeng("--prec", "i16", *FEW, "--fast-head", "0", ids=prompt_g, teacher=False, n=48, name="g0", model=M8)
+g1, _, i1 = dmeng("--prec", "i16", *FEW, "--fast-head", "1", ids=prompt_g, teacher=False, n=48, name="g1", model=M8)
+fh = i1.get("model", {}).get("fast_head")
+check("G screened head ran (stats present) and its greedy ids equal the full head's (48 tokens)", fh is not None and g1 == g0,
+      f"ids equal {sum(int(a == b) for a, b in zip(g1, g0))}/{len(g0)}; fast_head {json.dumps(fh)}")
+gp, _, _ = dmeng("--prec", "i16", *FEW, "--fast-head", "1", "--prefill-chunk", "8", ids=prompt_g, teacher=False, n=48, name="gp", model=M8)
+check("G screened head after a batched prefill: ids equal the full head's single-step run", gp == g0,
+      f"ids equal {sum(int(a == b) for a, b in zip(gp, g0))}/{len(g0)}")
+rc, js, tail = run_json([BIN, "--model", M8, "--profile", "none", *BASE, "--prec", "i16", *FEW, "--fast-head", "1",
+                         "--prompt-file", ids_file(prompt_g, "gv"), "--n", "4", "--verify-check", "40"])
+vc = (js or {}).get("verify_check", {})
+check("G --verify-check 40 with the screened head: each verify position's screened logits are its single step's, state exact",
+      rc == 0 and vc.get("ok") is True and vc.get("rollbacks", 0) > 0, json.dumps(vc) if vc else tail)
+prompt_gd = pat * 4 + rng_e.integers(2, V, 4).tolist()
+gd0, _, _ = dmeng("--prec", "i16", *FEW, "--fast-head", "0", ids=prompt_gd, teacher=False, n=48, name="gd0", model=M8)
+for mode, extra in (("fixed", []), ("lookup", ["--draft-gate", "0"])):
+    g, _, inf = dmeng("--prec", "i16", *FEW, "--fast-head", "1", "--draft", mode, *extra, ids=prompt_gd, teacher=False, n=48,
+                      name=f"gd{mode}", model=M8)
+    dj, fh = inf.get("draft", {}), inf.get("model", {}).get("fast_head")
+    check(f"G screened head under --draft {mode}: ids equal the full head's plain decoding", g[:len(gd0)] == gd0 and fh is not None,
+          f"ids equal {sum(int(a == b) for a, b in zip(g, gd0))}/{len(gd0)}; verifies {dj.get('verifies')}, accepted {dj.get('accepted')}; "
+          f"verify {json.dumps(inf.get('model', {}).get('verify'))}")
+samp = ["--temp", "0.9", "--top-k", "8", "--seed", "3"]
+gs0, _, _ = dmeng("--prec", "i16", *FEW, "--fast-head", "0", *samp, ids=prompt_g, teacher=False, n=48, name="gs0", model=M8)
+gs1, _, is1 = dmeng("--prec", "i16", *FEW, "--fast-head", "1", *samp, ids=prompt_g, teacher=False, n=48, name="gs1", model=M8)
+check("G screened exact top-8 (head_topk 8): sampled ids equal the full head's for the same seed",
+      gs1 == gs0 and is1.get("model", {}).get("fast_head") is not None, f"ids equal {sum(int(a == b) for a, b in zip(gs1, gs0))}/{len(gs0)}")
 
 json.dump({"checks": res, "fails": fails}, open(os.path.join(o.out, "tiny_check.json"), "w"), indent=1)
 open(os.path.join(o.out, "tiny_check.txt"), "w").write("\n".join(lines) + "\n")

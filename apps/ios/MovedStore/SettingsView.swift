@@ -213,7 +213,7 @@ struct SettingsView: View {
             switch ModelKind.selected {
             case .inkling:
                 Text("The brain button turns thinking on or off for each chat. With it off, Inkling 2 Mini answers without reasoning first.")
-            case .qwen36, .qwen4:
+            case .qwen4:
                 Text("The brain button turns thinking on or off for each chat.")
             }
         }

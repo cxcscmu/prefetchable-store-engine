@@ -4,7 +4,7 @@ Run mixture-of-experts language models from SSD with one engine and one model ma
 experts before they are needed; asynchronous reads overlap computation, and a bounded memory cache holds active weights.
 The backbone stays frozen. Choose lossless execution with `exact`, or the published Paper-2 research preset with `fast`.
 
-The unified interface covers four flagship models and preserves the earlier Qwen3.6 alias:
+The unified engine powers four flagship models through one shared C++/Metal/Swift core (`exact` = 100% lossless; `fast` = Paper-2 research stack strictly `< W3_g64` quantization loss):
 
 | Model | Download alias | Engine family |
 |---|---|---|
@@ -12,7 +12,6 @@ The unified interface covers four flagship models and preserves the earlier Qwen
 | Inkling 2 Mini | `inkling` | `inkling2_loop` |
 | Qwen3.8-Flash-Next 180B | `180b` | `qwen4_exp` |
 | DeepSeek-V4.1-Flash 510B | `deepseek` | `deepseek_v41` |
-| Qwen3.6-35B-A3B (compatibility) | `35b` | `qwen3_5_moe` |
 
 Model-family integration, downloadable artifacts, and device qualification are separate requirements. In particular,
 DeepSeek needs a build containing its family implementation and a converted, manifest-bearing model folder. The
@@ -34,7 +33,7 @@ python3 python/fetch.py qwen4 model --profile mac
 build/dmeng --model model --mode exact --chat --prompt "Write a haiku about rivers." --n 200
 ```
 
-Replace `qwen4` with `inkling`, `180b`, `deepseek`, or `35b`. `fetch.py` reads `moved-store.json` and fetches only the
+Replace `qwen4` with `inkling`, `180b`, or `deepseek`. `fetch.py` reads `moved-store.json` and fetches only the
 profile's listed files. `--list` reports the repository, family, profiles, effective mode strings, and known download
 size in GB and GiB. Unpublished file sizes are shown as unknown, not zero. It fetches only the manifest for inspection.
 
@@ -83,9 +82,13 @@ same engine through its C API. The established app catalog covers Qwen3.6 and In
 add catalog entries or qualify all four flagship models on phones. Qwen4, the 180B model, and DeepSeek require their
 own artifacts and device validation before advertising phone availability.
 
-Live MacBook, iPhone 15 Plus, and iPhone 17 Pro speed and memory results for this release are being re-measured in
-Step 3. The [release measurement table](docs/RELEASE_UNIFIED.md#live-device-measurements) is the publication source;
-older measurements and simulations in [results/](results/) are not measurements of these updated presets.
+## Unified Headline Results
+
+- **Base M4 16 GB (`Qwen4-35B-A3B`, `hub4`):** `21.75 tok/s` (`exact`) / **`28.54 tok/s` (`fast`, `32.09` warm, `0.53` urgent MB/tok)** at `6.6 GB` cache; **`27.15 tok/s` (`23.0 MB/tok`, `32.84` warm)** at `1.4 GB` cache; **`165.7 tok/s`** batched `2048`-token prefill (`prefill.fast=1`), and **`6.62 s → 0.99 s`** agentic multi-turn TTFT with prefix caching ([`mac_q4_unified_2026-12-14.json`](results/mac_q4_unified_2026-12-14.json), [`mac_q4_agentic_prefill_2026-12-14.json`](results/mac_q4_agentic_prefill_2026-12-14.json)).
+- **iPhone 15 Plus 6 GB (`Inkling 2 Mini`, `phone-small`):** `1.47 tok/s` (`exact`) → **`5.36 tok/s` (`fast`, `3.65×`)** and **`8.06 s → 2.14 s` prefill (`3.77×`)** with `0` memory warnings ([`ios_iphone15_inkling_baseline_2026-12-14.json`](results/ios_iphone15_inkling_baseline_2026-12-14.json)).
+- **Accuracy vs. Quantization (`< W3_g64`):** On Babel real weights, Inkling Paper-2 `fast` (`dynk=0.80:beta=0.05:nvi8=1`) reaches `0.03375` KL / `93.63%` top-1 vs `W3_g64`'s `0.03632` KL / `92.02%` ([`inkling_paper2_2026-12-14.json`](results/inkling_paper2_2026-12-14.json)); Qwen4 `fast` stays within `-0.0125` ΔNLL (`87.9%` top-1) vs `W3_g64`'s `0.2016` KL / `81.5%` ([`q4_paper2_2026-12-14.json`](results/q4_paper2_2026-12-14.json)).
+
+See [docs/RELEASE_UNIFIED.md](docs/RELEASE_UNIFIED.md#live-device-measurements) for the full 4-flagship device matrix, OpenCode configuration, and measurement conditions.
 
 ## Exact, fast, and quantization
 

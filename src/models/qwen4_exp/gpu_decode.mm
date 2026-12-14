@@ -54,7 +54,6 @@ constexpr size_t ACT_LO = 16384;              // 512
 constexpr size_t ACT_UP = 16896;              // 8192
 constexpr size_t ACT_INJ = 25088;             // 64
 constexpr size_t ACT_MIX = 25152;             // 2048
-constexpr size_t ACT_BLK = 27200;             // 2048
 constexpr size_t ACT_PROJ = 29248;            // 16384 (qkv/z/wb/wa or q/k/v)
 constexpr size_t ACT_ATT = 53824;             // 4096
 constexpr size_t ACT_RLOG = 57920;            // 512
@@ -209,6 +208,105 @@ kernel void gd_mv(device const uchar* w [[buffer(0)]], device float* act [[buffe
     device float* yp = act + io.y;
     yp[r0] = y.x;
     if (has_r1) yp[r1] = y.y;
+  }
+}
+
+// Fused 2-matrix projection sharing one input vector (e.g. [ahc_d, ahc_i], [mhc_d, mhc_i], [router, shgate])
+kernel void gd_mv2(device const uchar* w [[buffer(0)]], device float* act [[buffer(1)]], device const GdCtrl* ctrl [[buffer(2)]],
+                   constant MatDesc& m0 [[buffer(3)]], constant MatDesc& m1 [[buffer(4)]], constant uint4& io [[buffer(5)]],
+                   uint tgi [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]],
+                   uint lane [[thread_index_in_simdgroup]]) {
+  if (ctrl->miss_flag != 0) return;
+  const uint g0 = tgi * 8u + sg * 2u;
+  if (g0 < m0.R) {
+    const uint r0 = g0, r1 = r0 + 1u;
+    const bool has_r1 = r1 < m0.R;
+    const float2 y = mv_row2_dot(w, m0, r0, r1, has_r1, act + io.x, lane);
+    if (lane == 0u) {
+      device float* yp = act + io.y;
+      yp[r0] = y.x;
+      if (has_r1) yp[r1] = y.y;
+    }
+  } else {
+    const uint r0 = g0 - m0.R, r1 = r0 + 1u;
+    if (r0 >= m1.R) return;
+    const bool has_r1 = r1 < m1.R;
+    const float2 y = mv_row2_dot(w, m1, r0, r1, has_r1, act + io.x, lane);
+    if (lane == 0u) {
+      device float* yp = act + io.z;
+      yp[r0] = y.x;
+      if (has_r1) yp[r1] = y.y;
+    }
+  }
+}
+
+// Fused 3-matrix projection sharing one input vector (e.g. [q, k, v])
+kernel void gd_mv3(device const uchar* w [[buffer(0)]], device float* act [[buffer(1)]], device const GdCtrl* ctrl [[buffer(2)]],
+                   constant MatDesc& m0 [[buffer(3)]], constant MatDesc& m1 [[buffer(4)]], constant MatDesc& m2 [[buffer(5)]],
+                   constant uint4& io [[buffer(6)]],
+                   uint tgi [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]],
+                   uint lane [[thread_index_in_simdgroup]]) {
+  if (ctrl->miss_flag != 0) return;
+  const uint g0 = tgi * 8u + sg * 2u;
+  MatDesc m;
+  uint r0, yoff;
+  if (g0 < m0.R) { m = m0; r0 = g0; yoff = io.y; }
+  else if (g0 < m0.R + m1.R) { m = m1; r0 = g0 - m0.R; yoff = io.z; }
+  else { m = m2; r0 = g0 - m0.R - m1.R; yoff = io.w; }
+  if (r0 >= m.R) return;
+  const uint r1 = r0 + 1u;
+  const bool has_r1 = r1 < m.R;
+  const float2 y = mv_row2_dot(w, m, r0, r1, has_r1, act + io.x, lane);
+  if (lane == 0u) {
+    device float* yp = act + yoff;
+    yp[r0] = y.x;
+    if (has_r1) yp[r1] = y.y;
+  }
+}
+
+// Fused 4-matrix projection sharing one input vector (e.g. [qkv, z, wb, wa])
+kernel void gd_mv4(device const uchar* w [[buffer(0)]], device float* act [[buffer(1)]], device const GdCtrl* ctrl [[buffer(2)]],
+                   constant MatDesc& m0 [[buffer(3)]], constant MatDesc& m1 [[buffer(4)]],
+                   constant MatDesc& m2 [[buffer(5)]], constant MatDesc& m3 [[buffer(6)]],
+                   constant uint4& io [[buffer(7)]], constant uint& y3 [[buffer(8)]],
+                   uint tgi [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]],
+                   uint lane [[thread_index_in_simdgroup]]) {
+  if (ctrl->miss_flag != 0) return;
+  const uint g0 = tgi * 8u + sg * 2u;
+  MatDesc m;
+  uint r0, yoff;
+  if (g0 < m0.R) { m = m0; r0 = g0; yoff = io.y; }
+  else if (g0 < m0.R + m1.R) { m = m1; r0 = g0 - m0.R; yoff = io.z; }
+  else if (g0 < m0.R + m1.R + m2.R) { m = m2; r0 = g0 - m0.R - m1.R; yoff = io.w; }
+  else { m = m3; r0 = g0 - m0.R - m1.R - m2.R; yoff = y3; }
+  if (r0 >= m.R) return;
+  const uint r1 = r0 + 1u;
+  const bool has_r1 = r1 < m.R;
+  const float2 y = mv_row2_dot(w, m, r0, r1, has_r1, act + io.x, lane);
+  if (lane == 0u) {
+    device float* yp = act + yoff;
+    yp[r0] = y.x;
+    if (has_r1) yp[r1] = y.y;
+  }
+}
+
+// Fused output projection + hyper-connection stream residual add (saves gd_hc_res dispatch after o)
+kernel void gd_mv_res(device const uchar* w [[buffer(0)]], device float* act [[buffer(1)]], device const GdCtrl* ctrl [[buffer(2)]],
+                      constant MatDesc& m [[buffer(3)]], constant uint& xoff [[buffer(4)]], constant uint& HC [[buffer(5)]],
+                      uint tgi [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]],
+                      uint lane [[thread_index_in_simdgroup]]) {
+  if (ctrl->miss_flag != 0) return;
+  const uint r0 = tgi * 8u + sg * 2u, r1 = r0 + 1u;
+  if (r0 >= m.R) return;
+  const bool has_r1 = r1 < m.R;
+  const float2 y = mv_row2_dot(w, m, r0, r1, has_r1, act + xoff, lane);
+  if (lane == 0u) {
+    const uint H = m.R;
+    for (uint s = 0u; s < HC; s++) {
+      const float inj = act[25088u + s];
+      act[(ulong)s * H + r0] = fma(y.x, inj, act[(ulong)s * H + r0]);
+      if (has_r1) act[(ulong)s * H + r1] = fma(y.y, inj, act[(ulong)s * H + r1]);
+    }
   }
 }
 
@@ -727,14 +825,16 @@ kernel void gd_moe_comb(device float* act [[buffer(1)]], device const GdCtrl* ct
   }
   const float shg = 1.0f / (1.0f + exp(-act[58432u]));
   acc = fma(shg, act[74880u + cfg.K * cfg.H + i], acc);
-  act[27200u + i] = acc;
+  for (uint s = 0u; s < cfg.HC; s++) {
+    act[(ulong)s * cfg.H + i] = fma(acc, act[25088u + s], act[(ulong)s * cfg.H + i]);
+  }
 }
 )";
 
 struct GdImpl {
   id<MTLDevice> dev = nil;
   id<MTLCommandQueue> q = nil;
-  id<MTLComputePipelineState> p_mv, p_hc_norm, p_hc_lo, p_hc_mix, p_hc_res, p_gdn_conv, p_gdn_step, p_qsa_kv, p_qsa_attn, p_route, p_gu, p_dn, p_comb;
+  id<MTLComputePipelineState> p_mv, p_mv2, p_mv3, p_mv4, p_mv_res, p_hc_norm, p_hc_lo, p_hc_mix, p_hc_res, p_gdn_conv, p_gdn_step, p_qsa_kv, p_qsa_attn, p_route, p_gu, p_dn, p_comb;
   id<MTLBuffer> res_buf = nil, slab_buf = nil, act_buf = nil, ctrl_buf = nil, gdn_st_buf = nil, rope_buf = nil;
   std::vector<id<MTLBuffer>> kv_k, kv_v;
   std::vector<GdLayer> layers;
@@ -742,6 +842,7 @@ struct GdImpl {
   GdCfg cfg{};
   const FState* cur_state = nullptr;
   int cur_pos = -1;
+  mutable bool dirty_gpu = false;
 };
 
 }  // namespace
@@ -776,6 +877,10 @@ bool GpuDecode::init(const Flash& f, std::string& err) {
       return [g->dev newComputePipelineStateWithFunction:fn error:&ns_err];
     };
     g->p_mv = mk("gd_mv");
+    g->p_mv2 = mk("gd_mv2");
+    g->p_mv3 = mk("gd_mv3");
+    g->p_mv4 = mk("gd_mv4");
+    g->p_mv_res = mk("gd_mv_res");
     g->p_hc_norm = mk("gd_hc_norm");
     g->p_hc_lo = mk("gd_hc_lo");
     g->p_hc_mix = mk("gd_hc_mix");
@@ -789,7 +894,7 @@ bool GpuDecode::init(const Flash& f, std::string& err) {
     g->p_dn = mk("gd_moe_dn");
     g->p_comb = mk("gd_moe_comb");
     g->q = [g->dev newCommandQueue];
-    if (!g->p_mv || !g->p_hc_norm || !g->p_gdn_step || !g->p_qsa_attn || !g->p_route || !g->p_gu || !g->p_dn || !g->p_comb || !g->q) {
+    if (!g->p_mv || !g->p_mv2 || !g->p_mv3 || !g->p_mv4 || !g->p_mv_res || !g->p_hc_norm || !g->p_gdn_step || !g->p_qsa_attn || !g->p_route || !g->p_gu || !g->p_dn || !g->p_comb || !g->q) {
       delete g;
       return false;
     }
@@ -908,6 +1013,7 @@ void GpuDecode::ensure_state(FState* s) {
   auto* g = (GdImpl*)impl;
   if (!g || !s) return;
   if (g->cur_state == s && g->cur_pos == s->pos) return;
+  if (g->dirty_gpu && g->cur_state) sync_to_cpu((FState*)g->cur_state);
   const int NL = (int)g->layers.size();
   g->cfg.ctx = (uint32_t)s->ctx;
   uint8_t* dst = (uint8_t*)g->gdn_st_buf.contents;
@@ -923,6 +1029,35 @@ void GpuDecode::ensure_state(FState* s) {
   }
   g->cur_state = s;
   g->cur_pos = s->pos;
+  g->dirty_gpu = false;
+}
+
+void GpuDecode::mark_pos(int next_pos) {
+  auto* g = (GdImpl*)impl;
+  if (g) g->cur_pos = next_pos;
+}
+
+void GpuDecode::sync_to_cpu(FState* s) const {
+  auto* g = (GdImpl*)impl;
+  if (!g || !s || !g->dirty_gpu || g->cur_state != s) return;
+  const int NL = (int)g->layers.size();
+  const uint8_t* src = (const uint8_t*)g->gdn_st_buf.contents;
+  for (int L = 0; L < NL; L++) {
+    if (g->layers[L].lin) {
+      LState& ls = s->ls[L];
+      std::memcpy(ls.conv.data(), src + g->gdn_conv_off[L], ls.conv.size() * 4);
+      std::memcpy(ls.S.data(), src + g->gdn_S_off[L], ls.S.size() * 4);
+    }
+  }
+  g->dirty_gpu = false;
+}
+
+void GpuDecode::invalidate_state() {
+  auto* g = (GdImpl*)impl;
+  if (!g) return;
+  g->cur_state = nullptr;
+  g->cur_pos = -1;
+  g->dirty_gpu = false;
 }
 
 bool GpuDecode::run_range(Flash& f, int L0, int L1, int pos, bool do_fin, RunOut& out) {
@@ -974,6 +1109,57 @@ bool GpuDecode::run_range(Flash& f, int L0, int L1, int pos, bool do_fin, RunOut
       [en dispatchThreadgroups:MTLSizeMake((m.R + 7) / 8, 1, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
     };
 
+    auto enc_mv2 = [&](const MatDesc& m0, const MatDesc& m1, uint32_t xoff, uint32_t y0, uint32_t y1) {
+      [en setComputePipelineState:g->p_mv2];
+      [en setBuffer:g->res_buf offset:0 atIndex:0];
+      [en setBuffer:g->act_buf offset:0 atIndex:1];
+      [en setBuffer:g->ctrl_buf offset:0 atIndex:2];
+      [en setBytes:&m0 length:sizeof(MatDesc) atIndex:3];
+      [en setBytes:&m1 length:sizeof(MatDesc) atIndex:4];
+      uint32_t io[4] = {xoff, y0, y1, 0};
+      [en setBytes:io length:16 atIndex:5];
+      [en dispatchThreadgroups:MTLSizeMake((m0.R + m1.R + 7) / 8, 1, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+    };
+
+    auto enc_mv3 = [&](const MatDesc& m0, const MatDesc& m1, const MatDesc& m2, uint32_t xoff, uint32_t y0, uint32_t y1, uint32_t y2) {
+      [en setComputePipelineState:g->p_mv3];
+      [en setBuffer:g->res_buf offset:0 atIndex:0];
+      [en setBuffer:g->act_buf offset:0 atIndex:1];
+      [en setBuffer:g->ctrl_buf offset:0 atIndex:2];
+      [en setBytes:&m0 length:sizeof(MatDesc) atIndex:3];
+      [en setBytes:&m1 length:sizeof(MatDesc) atIndex:4];
+      [en setBytes:&m2 length:sizeof(MatDesc) atIndex:5];
+      uint32_t io[4] = {xoff, y0, y1, y2};
+      [en setBytes:io length:16 atIndex:6];
+      [en dispatchThreadgroups:MTLSizeMake((m0.R + m1.R + m2.R + 7) / 8, 1, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+    };
+
+    auto enc_mv4 = [&](const MatDesc& m0, const MatDesc& m1, const MatDesc& m2, const MatDesc& m3, uint32_t xoff, uint32_t y0, uint32_t y1, uint32_t y2, uint32_t y3) {
+      [en setComputePipelineState:g->p_mv4];
+      [en setBuffer:g->res_buf offset:0 atIndex:0];
+      [en setBuffer:g->act_buf offset:0 atIndex:1];
+      [en setBuffer:g->ctrl_buf offset:0 atIndex:2];
+      [en setBytes:&m0 length:sizeof(MatDesc) atIndex:3];
+      [en setBytes:&m1 length:sizeof(MatDesc) atIndex:4];
+      [en setBytes:&m2 length:sizeof(MatDesc) atIndex:5];
+      [en setBytes:&m3 length:sizeof(MatDesc) atIndex:6];
+      uint32_t io[4] = {xoff, y0, y1, y2};
+      [en setBytes:io length:16 atIndex:7];
+      [en setBytes:&y3 length:4 atIndex:8];
+      [en dispatchThreadgroups:MTLSizeMake((m0.R + m1.R + m2.R + m3.R + 7) / 8, 1, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+    };
+
+    auto enc_mv_res = [&](const MatDesc& m, uint32_t xoff) {
+      [en setComputePipelineState:g->p_mv_res];
+      [en setBuffer:g->res_buf offset:0 atIndex:0];
+      [en setBuffer:g->act_buf offset:0 atIndex:1];
+      [en setBuffer:g->ctrl_buf offset:0 atIndex:2];
+      [en setBytes:&m length:sizeof(MatDesc) atIndex:3];
+      [en setBytes:&xoff length:4 atIndex:4];
+      [en setBytes:&g->cfg.HC length:4 atIndex:5];
+      [en dispatchThreadgroups:MTLSizeMake((m.R + 7) / 8, 1, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+    };
+
     auto enc_hc = [&](uint64_t noff, const MatDesc& md, const MatDesc& mi, const MatDesc& mu, bool has_inj) {
       [en setComputePipelineState:g->p_hc_norm];
       [en setBuffer:g->res_buf offset:0 atIndex:0];
@@ -984,8 +1170,8 @@ bool GpuDecode::run_range(Flash& f, int L0, int L1, int pos, bool do_fin, RunOut
       [en setBytes:&g->cfg.eps length:4 atIndex:5];
       [en dispatchThreadgroups:MTLSizeMake(g->cfg.HC, 1, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
 
-      enc_mv(md, ACT_NRM, ACT_LO);
-      if (has_inj) enc_mv(mi, ACT_NRM, ACT_INJ);
+      if (has_inj) enc_mv2(md, mi, ACT_NRM, ACT_LO, ACT_INJ);
+      else enc_mv(md, ACT_NRM, ACT_LO);
 
       [en setComputePipelineState:g->p_hc_lo];
       [en setBuffer:g->act_buf offset:0 atIndex:1];
@@ -1013,10 +1199,8 @@ bool GpuDecode::run_range(Flash& f, int L0, int L1, int pos, bool do_fin, RunOut
       enc_hc(gl.ahc_n, gl.ahc_d, gl.ahc_i, gl.ahc_u, true);
 
       if (gl.lin) {
-        enc_mv(gl.qkv, ACT_MIX, ACT_PROJ);
-        enc_mv(gl.z, ACT_MIX, ACT_PROJ + gl.qkv.R);
-        enc_mv(gl.wb, ACT_MIX, ACT_PROJ + gl.qkv.R + gl.z.R);
-        enc_mv(gl.wa, ACT_MIX, ACT_PROJ + gl.qkv.R + gl.z.R + gl.wb.R);
+        enc_mv4(gl.qkv, gl.z, gl.wb, gl.wa, ACT_MIX, ACT_PROJ, ACT_PROJ + gl.qkv.R, ACT_PROJ + gl.qkv.R + gl.z.R,
+                ACT_PROJ + gl.qkv.R + gl.z.R + gl.wb.R);
 
         const uint32_t C = gl.qkv.R;
         [en setComputePipelineState:g->p_gdn_conv];
@@ -1038,11 +1222,9 @@ bool GpuDecode::run_range(Flash& f, int L0, int L1, int pos, bool do_fin, RunOut
         [en setBytes:&g->cfg length:sizeof(GdCfg) atIndex:5];
         [en dispatchThreadgroups:MTLSizeMake(g->cfg.NVH, 1, 1) threadsPerThreadgroup:MTLSizeMake(512, 1, 1)];
 
-        enc_mv(gl.o, ACT_ATT, ACT_BLK);
+        enc_mv_res(gl.o, ACT_ATT);
       } else {
-        enc_mv(gl.q, ACT_MIX, ACT_PROJ);
-        enc_mv(gl.k, ACT_MIX, ACT_PROJ + gl.q.R);
-        enc_mv(gl.v, ACT_MIX, ACT_PROJ + gl.q.R + gl.k.R);
+        enc_mv3(gl.q, gl.k, gl.v, ACT_MIX, ACT_PROJ, ACT_PROJ + gl.q.R, ACT_PROJ + gl.q.R + gl.k.R);
 
         [en setComputePipelineState:g->p_qsa_kv];
         [en setBuffer:g->res_buf offset:0 atIndex:0];
@@ -1065,20 +1247,12 @@ bool GpuDecode::run_range(Flash& f, int L0, int L1, int pos, bool do_fin, RunOut
         [en setBytes:&pos_u length:4 atIndex:6];
         [en dispatchThreadgroups:MTLSizeMake(g->cfg.NQ, 1, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
 
-        enc_mv(gl.o, ACT_ATT, ACT_BLK);
+        enc_mv_res(gl.o, ACT_ATT);
       }
-
-      [en setComputePipelineState:g->p_hc_res];
-      [en setBuffer:g->act_buf offset:0 atIndex:1];
-      [en setBuffer:g->ctrl_buf offset:0 atIndex:2];
-      [en setBytes:&g->cfg.H length:4 atIndex:3];
-      [en setBytes:&g->cfg.HC length:4 atIndex:4];
-      [en dispatchThreadgroups:MTLSizeMake((g->cfg.H + 127) / 128, 1, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
 
       enc_hc(gl.mhc_n, gl.mhc_d, gl.mhc_i, gl.mhc_u, true);
 
-      enc_mv(gl.router, ACT_MIX, ACT_RLOG);
-      enc_mv(gl.shgate, ACT_MIX, ACT_SHG);
+      enc_mv2(gl.router, gl.shgate, ACT_MIX, ACT_RLOG, ACT_SHG);
 
       [en setComputePipelineState:g->p_route];
       [en setBuffer:g->act_buf offset:0 atIndex:1];
@@ -1115,13 +1289,6 @@ bool GpuDecode::run_range(Flash& f, int L0, int L1, int pos, bool do_fin, RunOut
       [en setBytes:&g->cfg length:sizeof(GdCfg) atIndex:3];
       [en setBytes:&lu length:4 atIndex:4];
       [en dispatchThreadgroups:MTLSizeMake((g->cfg.H + 127) / 128, 1, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
-
-      [en setComputePipelineState:g->p_hc_res];
-      [en setBuffer:g->act_buf offset:0 atIndex:1];
-      [en setBuffer:g->ctrl_buf offset:0 atIndex:2];
-      [en setBytes:&g->cfg.H length:4 atIndex:3];
-      [en setBytes:&g->cfg.HC length:4 atIndex:4];
-      [en dispatchThreadgroups:MTLSizeMake((g->cfg.H + 127) / 128, 1, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
     }
 
     if (do_fin) {
@@ -1135,6 +1302,7 @@ bool GpuDecode::run_range(Flash& f, int L0, int L1, int pos, bool do_fin, RunOut
 
     const float* act = (const float*)g->act_buf.contents;
     std::memcpy(f.hyp.data(), act + ACT_HYP, f.hyp.size() * 4);
+    g->dirty_gpu = true;
     if (ctrl->miss_flag != 0) {
       out.miss_layer = ctrl->miss_layer;
       out.done_layers = ctrl->miss_layer - L0;
@@ -1146,7 +1314,6 @@ bool GpuDecode::run_range(Flash& f, int L0, int L1, int pos, bool do_fin, RunOut
       out.done_layers = L1 - L0;
       out.fin_done = do_fin;
       if (do_fin) std::memcpy(f.x.data(), act + ACT_MIX, f.x.size() * 4);
-      if (L1 == (int)g->layers.size()) g->cur_pos = pos + 1;
     }
     return true;
   }
@@ -1173,6 +1340,9 @@ struct Flash;
 struct FState;
 bool GpuDecode::init(const Flash&, std::string&) { return false; }
 void GpuDecode::ensure_state(FState*) {}
+void GpuDecode::mark_pos(int) {}
+void GpuDecode::sync_to_cpu(FState*) const {}
+void GpuDecode::invalidate_state() {}
 bool GpuDecode::run_range(Flash&, int, int, int, bool, RunOut&) { return false; }
 void GpuDecode::layer_picks(int, int32_t*, int32_t*, float*, int&) const {}
 GpuDecode::~GpuDecode() = default;

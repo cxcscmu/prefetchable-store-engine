@@ -12,6 +12,10 @@ namespace dm {
 class ModelLM : public LM {
  public:
   ModelLM(Model& m, Core& c, State& s, int max_ctx);
+  void refresh_info() {
+    inf_.fixed_bytes = m_.fixed_bytes(s_);
+    inf_.pos_bytes = m_.pos_bytes();
+  }
   const LMInfo& info() const override { return inf_; }
   int pos() const override { return s_.pos; }
   void reset() override { m_.reset(s_); }

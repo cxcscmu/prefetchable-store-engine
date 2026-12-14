@@ -498,27 +498,65 @@ void mv_aff8s_i16(const uint8_t* codes, int rows, const _Float16* scales, const 
 // ------------------------------------------------------------------------------------------------ NVFP4
 // E2M1 nibble -> 2 x value as int8 (0, .5, 1, 1.5, 2, 3, 4, 6 and negatives)
 static const int8_t E2M1X2[16] = {0, 1, 2, 3, 4, 6, 8, 12, 0, -1, -2, -3, -4, -6, -8, -12};
-// four E4M3 bytes -> float32 x 2^-8 (exact: the E4M3 bits shifted into an fp16, subnormals included)
-static inline float32x4_t e4m3x4(const uint8_t* p) {
-  uint32_t w;
-  std::memcpy(&w, p, 4);
-  uint16x4_t u = vget_low_u16(vmovl_u8(vcreate_u8(w)));
-  uint16x4_t f = vorr_u16(vshl_n_u16(vand_u16(u, vdup_n_u16(0x7F)), 7), vshl_n_u16(vand_u16(u, vdup_n_u16(0x80)), 8));
-  return vcvt_f32_f16(vreinterpret_f16_u16(f));
-}
+// the coarse tier of the 2-plane store (NVFP4_MSB2 / MXFP4_MSB2): entry c = E2M1X2[e2m1_msb2(c)] = E2M1X2[(c & 0xC) | 2],
+// sign and magnitude MSB kept, the low two bits at their midpoint (+-1.0, +-4.0). The low two bits of c never matter, so
+// the same table serves a record unpacked from Plane 0 alone (low bits 0) and a full one
+static const int8_t E2M1X2_MSB2[16] = {2, 2, 2, 2, 8, 8, 8, 8, -2, -2, -2, -2, -8, -8, -8, -8};
 
-// sixteen E4M3 bytes -> four float32x4 (x 2^-8)
-static inline void e4m3x16(const uint8_t* p, float32x4_t out[4]) {
-  uint8x16_t v = vld1q_u8(p);
-  const uint16x8_t m7 = vdupq_n_u16(0x7F), m8 = vdupq_n_u16(0x80);
-  uint16x8_t lo = vmovl_u8(vget_low_u8(v)), hi = vmovl_high_u8(v);
-  lo = vorrq_u16(vshlq_n_u16(vandq_u16(lo, m7), 7), vshlq_n_u16(vandq_u16(lo, m8), 8));
-  hi = vorrq_u16(vshlq_n_u16(vandq_u16(hi, m7), 7), vshlq_n_u16(vandq_u16(hi, m8), 8));
-  float16x8_t a = vreinterpretq_f16_u16(lo), b = vreinterpretq_f16_u16(hi);
+// E4M3 scale bytes -> float32 x 2^-8, exact: the E4M3 bits shifted into an fp16 (subnormals included). Two routes, the
+// same bits for every code they are used on:
+//  - S (any code): a sign-extending shift by 7 puts the sign in bits 15 and 14; bit 14 cleared (fp16 = s | eeee mmm << 7)
+//  - U (K0U, sign bit clear: every scale of every real NVFP4 record): one unsigned shift by 7 (bit 14 stays 0)
+// mv_nvfp4 takes U for a call only when no scale byte of its rows has the sign bit set (nv_scales_pos), so its outputs
+// are the S route's bit for bit on any input (checked: tests/kernels/nv_i16_check.cpp, every code but NaN).
+static inline float16x8_t e4m3h8s(int8x8_t v) {
+  return vreinterpretq_f16_s16(vandq_s16(vshll_n_s8(v, 7), vdupq_n_s16((int16_t)0xBFFF)));
+}
+template <bool U>
+static inline void e4m3x16(const uint8_t* p, float32x4_t out[4]) {  // sixteen bytes -> four float32x4
+  float16x8_t a, b;
+  if (U) {
+    const uint8x16_t v = vld1q_u8(p);
+    a = vreinterpretq_f16_u16(vshll_n_u8(vget_low_u8(v), 7));
+    b = vreinterpretq_f16_u16(vshll_high_n_u8(v, 7));
+  } else {
+    const int8x16_t v = vld1q_s8((const int8_t*)p);
+    a = e4m3h8s(vget_low_s8(v));
+    b = vreinterpretq_f16_s16(vandq_s16(vshll_high_n_s8(v, 7), vdupq_n_s16((int16_t)0xBFFF)));
+  }
   out[0] = vcvt_f32_f16(vget_low_f16(a));
   out[1] = vcvt_high_f32_f16(a);
   out[2] = vcvt_f32_f16(vget_low_f16(b));
   out[3] = vcvt_high_f32_f16(b);
+}
+template <bool U>
+static inline void e4m3x8(const uint8_t* p, float32x4_t out[2]) {  // eight bytes -> two float32x4
+  const float16x8_t a = U ? vreinterpretq_f16_u16(vshll_n_u8(vld1_u8(p), 7)) : e4m3h8s(vld1_s8((const int8_t*)p));
+  out[0] = vcvt_f32_f16(vget_low_f16(a));
+  out[1] = vcvt_high_f32_f16(a);
+}
+template <bool U>
+static inline float32x4_t e4m3x4(const uint8_t* p) {  // four bytes -> one float32x4
+  uint32_t w;
+  std::memcpy(&w, p, 4);
+  const uint32x2_t d = vdup_n_u32(w);
+  const float16x8_t a = U ? vreinterpretq_f16_u16(vshll_n_u8(vreinterpret_u8_u32(d), 7)) : e4m3h8s(vreinterpret_s8_u32(d));
+  return vcvt_f32_f16(vget_low_f16(a));
+}
+// no byte of s[0 .. n) has its sign bit set (n: a multiple of 4; the scales of a row range are contiguous). About 1.25
+// instructions per 16 scale bytes, against 2 (I16, I8 pairs) to 10 (F16, I8 single rows: the old mask route) saved
+// by the U decode; it also brings the call's scale lines in ahead of the rows.
+static inline bool nv_scales_pos(const uint8_t* s, size_t n) {
+  uint8x16_t acc = vdupq_n_u8(0);
+  size_t i = 0;
+  for (; i + 64 <= n; i += 64) {
+    const uint8x16x4_t v = vld1q_u8_x4(s + i);
+    acc = vorrq_u8(acc, vorrq_u8(vorrq_u8(v.val[0], v.val[1]), vorrq_u8(v.val[2], v.val[3])));
+  }
+  for (; i + 16 <= n; i += 16) acc = vorrq_u8(acc, vld1q_u8(s + i));
+  uint8_t t = vmaxvq_u8(acc);
+  for (; i < n; i++) t |= s[i];
+  return (t & 0x80) == 0;
 }
 
 // one 64 block of NVFP4 codes (32 bytes = groups of 16: 4 per block) -> the 4 group dots
@@ -558,10 +596,12 @@ static inline int32x4_t nv_block_int(const uint8_t* c, const int8_t* xh, const i
   return vpaddq_s32(a, b);  // [group 0, 1, 2, 3]
 }
 
-template <int P>  // 0 F16, 1 I8, 2 I16
-static void nv_rows(const uint8_t* codes, const uint8_t* sc, float post, int K, int r0, int r1, const XQ& x, float* y) {
+// One row at a time (F16; I8 / I16 keep it as the definition the paired kernels below reproduce bit for bit)
+template <int P, bool U>  // P: 0 F16, 1 I8, 2 I16; U: the unsigned scale decode (all scales of the rows positive)
+static void nv_rows(const uint8_t* codes, const uint8_t* sc, float post, int K, int r0, int r1, const XQ& x, float* y,
+                    const int8_t* tab) {
   const int NB = K / XB, rb = K / 2, rs = K / 16;
-  const int8x16_t lut = vld1q_s8(E2M1X2);
+  const int8x16_t lut = vld1q_s8(tab);
   for (int r = r0; r < r1; r++) {
     const uint8_t* c = codes + (size_t)r * rb;
     const uint8_t* s = sc + (size_t)r * rs;
@@ -574,43 +614,22 @@ static void nv_rows(const uint8_t* codes, const uint8_t* sc, float post, int K, 
     };
     for (; b + 4 <= NB; b += 4) {  // 16 scales converted at once
       float32x4_t sv[4];
-      e4m3x16(s + 4 * b, sv);
+      e4m3x16<U>(s + 4 * b, sv);
       acc0 = vaddq_f32(acc0, blk(b, sv[0]));
       acc1 = vaddq_f32(acc1, blk(b + 1, sv[1]));
       acc0 = vaddq_f32(acc0, blk(b + 2, sv[2]));
       acc1 = vaddq_f32(acc1, blk(b + 3, sv[3]));
     }
-    for (; b < NB; b++) acc0 = vaddq_f32(acc0, blk(b, e4m3x4(s + 4 * b)));
+    for (; b < NB; b++) acc0 = vaddq_f32(acc0, blk(b, e4m3x4<U>(s + 4 * b)));
     y[r - r0] = vaddvq_f32(vaddq_f32(acc0, acc1)) * post;
   }
 }
 
 // The I16 rows, cheaper per weight byte (the expert kernel of decode, 44 of Inkling's 48 applications): two rows at a
 // time share the activation planes and block scales; the low plane's SDOTs accumulate into the high plane's sums
-// shifted by 8 (integer: the same (hi << 8) + lo); the scales are converted by a sign-extending shift (exact, as the
-// fp16 route above). Every float operation, its operands and its order are nv_rows<2>'s (bit-identical: checked on
-// random records and inputs, every E4M3 scale code, K = 2304, 1152, 3072, 320, 192, odd row ranges).
-static inline void e4m3x16s(const uint8_t* p, float32x4_t out[4]) {
-  int8x16_t v = vld1q_s8((const int8_t*)p);
-  const int16x8_t m = vdupq_n_s16((int16_t)0xBFFF);
-  float16x8_t a = vreinterpretq_f16_s16(vandq_s16(vshll_n_s8(vget_low_s8(v), 7), m));
-  float16x8_t b = vreinterpretq_f16_s16(vandq_s16(vshll_high_n_s8(v, 7), m));
-  out[0] = vcvt_f32_f16(vget_low_f16(a));
-  out[1] = vcvt_high_f32_f16(a);
-  out[2] = vcvt_f32_f16(vget_low_f16(b));
-  out[3] = vcvt_high_f32_f16(b);
-}
-static inline void e4m3x8(const uint8_t* p, float32x4_t out[2]) {
-  float16x8_t a = vreinterpretq_f16_s16(vandq_s16(vshll_n_s8(vld1_s8((const int8_t*)p), 7), vdupq_n_s16((int16_t)0xBFFF)));
-  out[0] = vcvt_f32_f16(vget_low_f16(a));
-  out[1] = vcvt_high_f32_f16(a);
-}
-static inline float32x4_t e4m3x4s(const uint8_t* p) {
-  uint32_t w;
-  std::memcpy(&w, p, 4);
-  int16x4_t u = vget_low_s16(vshll_n_s8(vreinterpret_s8_u32(vdup_n_u32(w)), 7));
-  return vcvt_f32_f16(vreinterpret_f16_s16(vand_s16(u, vdup_n_s16((int16_t)0xBFFF))));
-}
+// shifted by 8 (integer: the same (hi << 8) + lo). Every float operation, its operands and its order are
+// nv_rows<2>'s (bit-identical: checked on random records and inputs, every E4M3 scale code, K = 2304, 1152, 3072, 320,
+// 192, odd row ranges).
 // the 4 group dots of one 64 block, I16: the high plane's sums shifted by 8, then the low plane's SDOTs accumulated
 // into them (integer: equal to (hi << 8) + lo)
 static inline int32x4_t blk_i16(const uint8_t* c, const int8x16_t xh[4], const int8x16_t xl[4], int8x16_t lut) {
@@ -624,10 +643,35 @@ static inline int32x4_t blk_i16(const uint8_t* c, const int8x16_t xh[4], const i
   b = vdotq_s32(vdotq_s32(b, l1, xl[2]), h1, xl[3]);
   return vpaddq_s32(a, b);
 }
-// two rows at a time: the activation planes and block scales loaded once for both
-static void nv_rows_i16(const uint8_t* codes, const uint8_t* sc, float post, int K, int r0, int r1, const XQ& x, float* y) {
+// the 4 group dots of one 64 block, I8 (fast mode's :nvi8=1): one plane, 4 SDOTs (nv_block_int<false>'s integers)
+static inline int32x4_t blk_i8(const uint8_t* c, const int8x16_t xh[4], int8x16_t lut) {
+  const uint8x16_t m = vdupq_n_u8(0x0F);
+  uint8x16_t v0 = vld1q_u8(c), v1 = vld1q_u8(c + 16);
+  int8x16_t l0 = vqtbl1q_s8(lut, vandq_u8(v0, m)), h0 = vqtbl1q_s8(lut, vshrq_n_u8(v0, 4));
+  int8x16_t l1 = vqtbl1q_s8(lut, vandq_u8(v1, m)), h1 = vqtbl1q_s8(lut, vshrq_n_u8(v1, 4));
+  int32x4_t a = vdotq_s32(vdotq_s32(vdupq_n_s32(0), l0, xh[0]), h0, xh[1]);
+  int32x4_t b = vdotq_s32(vdotq_s32(vdupq_n_s32(0), l1, xh[2]), h1, xh[3]);
+  return vpaddq_s32(a, b);
+}
+// two rows at a time (I16: I16 = true; I8: false): the activation plane(s) and block scales loaded once for both; the
+// float operations of nv_rows<2> / nv_rows<1> per row in their order (blocks 4i, 4i + 2 into the first sums, 4i + 1,
+// 4i + 3 into the second, the rest into the first), so each row's output is theirs bit for bit
+template <bool I16, bool U>
+static void nv_rows2(const uint8_t* codes, const uint8_t* sc, float post, int K, int r0, int r1, const XQ& x, float* y,
+                     const int8_t* tab) {
   const int NB = K / XB, rb = K / 2, rs = K / 16;
-  const int8x16_t lut = vld1q_s8(E2M1X2);
+  const int8x16_t lut = vld1q_s8(tab);
+  auto dots = [&](const uint8_t* c, const int8x16_t* H, const int8x16_t* L) {
+    return I16 ? blk_i16(c, H, L, lut) : blk_i8(c, H, lut);
+  };
+  auto planes = [&](int bb, int8x16_t H[4], int8x16_t L[4]) {
+    const int8_t* xh = x.hp + XB * bb;
+    H[0] = vld1q_s8(xh), H[1] = vld1q_s8(xh + 16), H[2] = vld1q_s8(xh + 32), H[3] = vld1q_s8(xh + 48);
+    if (I16) {
+      const int8_t* xl = x.lp + XB * bb;
+      L[0] = vld1q_s8(xl), L[1] = vld1q_s8(xl + 16), L[2] = vld1q_s8(xl + 32), L[3] = vld1q_s8(xl + 48);
+    }
+  };
   int r = r0;
   for (; r + 2 <= r1; r += 2) {
     const uint8_t* cA = codes + (size_t)r * rb;
@@ -637,56 +681,83 @@ static void nv_rows_i16(const uint8_t* codes, const uint8_t* sc, float post, int
     float32x4_t a0 = vdupq_n_f32(0), a1 = a0, b0 = a0, b1 = a0;
     int b = 0;
     auto blk2 = [&](int bb, float32x4_t sa, float32x4_t sb, float32x4_t& accA, float32x4_t& accB) {
-      const int8_t* xh = x.hp + XB * bb;
-      const int8_t* xl = x.lp + XB * bb;
-      int8x16_t H[4] = {vld1q_s8(xh), vld1q_s8(xh + 16), vld1q_s8(xh + 32), vld1q_s8(xh + 48)};
-      int8x16_t L[4] = {vld1q_s8(xl), vld1q_s8(xl + 16), vld1q_s8(xl + 32), vld1q_s8(xl + 48)};
+      int8x16_t H[4], L[4];
+      planes(bb, H, L);
       const float d = x.d[bb];
-      int32x4_t dA = blk_i16(cA + 32 * bb, H, L, lut), dB = blk_i16(cB + 32 * bb, H, L, lut);
+      int32x4_t dA = dots(cA + 32 * bb, H, L), dB = dots(cB + 32 * bb, H, L);
       accA = vaddq_f32(accA, vmulq_f32(vcvtq_f32_s32(dA), vmulq_n_f32(sa, d)));
       accB = vaddq_f32(accB, vmulq_f32(vcvtq_f32_s32(dB), vmulq_n_f32(sb, d)));
     };
-    for (const int nb4 = NB & ~3; b < nb4; b += 2) {  // as mv_nvfp4: blocks 4i, 4i + 2 into the first sums, 4i + 1,
-      float32x4_t sa[2], sb[2];                        // 4i + 3 into the second, the rest into the first; scales
-      e4m3x8(sA + 4 * b, sa);                          // converted 8 at a time (fewer live registers than 16)
-      e4m3x8(sB + 4 * b, sb);
+    for (const int nb4 = NB & ~3; b < nb4; b += 2) {  // scales converted 8 at a time (fewer live registers than 16)
+      float32x4_t sa[2], sb[2];
+      e4m3x8<U>(sA + 4 * b, sa);
+      e4m3x8<U>(sB + 4 * b, sb);
       blk2(b, sa[0], sb[0], a0, b0);
       blk2(b + 1, sa[1], sb[1], a1, b1);
     }
-    for (; b < NB; b++) blk2(b, e4m3x4s(sA + 4 * b), e4m3x4s(sB + 4 * b), a0, b0);
+    for (; b < NB; b++) blk2(b, e4m3x4<U>(sA + 4 * b), e4m3x4<U>(sB + 4 * b), a0, b0);
     y[r - r0] = vaddvq_f32(vaddq_f32(a0, a1)) * post;
     y[r + 1 - r0] = vaddvq_f32(vaddq_f32(b0, b1)) * post;
   }
-  for (; r < r1; r++) {
+  for (; r < r1; r++) {  // an odd last row
     const uint8_t* c = codes + (size_t)r * rb;
     const uint8_t* s = sc + (size_t)r * rs;
     float32x4_t acc0 = vdupq_n_f32(0), acc1 = acc0;
     int b = 0;
     auto blk = [&](int bb, float32x4_t scale) -> float32x4_t {
-      const int8_t* xh = x.hp + XB * bb;
-      const int8_t* xl = x.lp + XB * bb;
-      int8x16_t H[4] = {vld1q_s8(xh), vld1q_s8(xh + 16), vld1q_s8(xh + 32), vld1q_s8(xh + 48)};
-      int8x16_t L[4] = {vld1q_s8(xl), vld1q_s8(xl + 16), vld1q_s8(xl + 32), vld1q_s8(xl + 48)};
-      return vmulq_f32(vcvtq_f32_s32(blk_i16(c + 32 * bb, H, L, lut)), vmulq_n_f32(scale, x.d[bb]));
+      int8x16_t H[4], L[4];
+      planes(bb, H, L);
+      return vmulq_f32(vcvtq_f32_s32(dots(c + 32 * bb, H, L)), vmulq_n_f32(scale, x.d[bb]));
     };
     for (; b + 4 <= NB; b += 4) {
       float32x4_t sv[4];
-      e4m3x16s(s + 4 * b, sv);
+      e4m3x16<U>(s + 4 * b, sv);
       acc0 = vaddq_f32(acc0, blk(b, sv[0]));
       acc1 = vaddq_f32(acc1, blk(b + 1, sv[1]));
       acc0 = vaddq_f32(acc0, blk(b + 2, sv[2]));
       acc1 = vaddq_f32(acc1, blk(b + 3, sv[3]));
     }
-    for (; b < NB; b++) acc0 = vaddq_f32(acc0, blk(b, e4m3x4s(s + 4 * b)));
+    for (; b < NB; b++) acc0 = vaddq_f32(acc0, blk(b, e4m3x4<U>(s + 4 * b)));
     y[r - r0] = vaddvq_f32(vaddq_f32(acc0, acc1)) * post;
+  }
+}
+template <bool U>
+static void nv_rows_i16(const uint8_t* codes, const uint8_t* sc, float post, int K, int r0, int r1, const XQ& x, float* y,
+                        const int8_t* tab) {
+  nv_rows2<true, U>(codes, sc, post, K, r0, r1, x, y, tab);
+}
+template <bool U>
+static void nv_rows_i8(const uint8_t* codes, const uint8_t* sc, float post, int K, int r0, int r1, const XQ& x, float* y,
+                       const int8_t* tab) {
+  nv_rows2<false, U>(codes, sc, post, K, r0, r1, x, y, tab);
+}
+
+// mv_nvfp4 with the code table as a parameter (E2M1X2: the format; E2M1X2_MSB2: its 2-plane coarse tier). The table is
+// only ever read through one vld1q_s8, so the full kernel's outputs are the same bits with either entry point
+static void nv_dispatch(const uint8_t* codes, const uint8_t* sc, float gmul, int K, int r0, int r1, const XQ& x, float* y,
+                        const int8_t* tab) {
+  if (r1 <= r0) return;
+  const float post = gmul * 128.f;  // x 0.5 (the table holds 2x) x 256 (the e4m3 conversion returns 2^-8 x)
+  const size_t rs = (size_t)K / 16;
+  const bool pos = nv_scales_pos(sc + (size_t)r0 * rs, (size_t)(r1 - r0) * rs);  // K0U: the one-shift scale decode
+  if (x.prec == Prec::F16) {
+    if (pos) nv_rows<0, true>(codes, sc, post, K, r0, r1, x, y, tab);
+    else nv_rows<0, false>(codes, sc, post, K, r0, r1, x, y, tab);
+  } else if (x.prec == Prec::I8) {
+    if (pos) nv_rows_i8<true>(codes, sc, post, K, r0, r1, x, y, tab);
+    else nv_rows_i8<false>(codes, sc, post, K, r0, r1, x, y, tab);
+  } else {
+    if (pos) nv_rows_i16<true>(codes, sc, post, K, r0, r1, x, y, tab);
+    else nv_rows_i16<false>(codes, sc, post, K, r0, r1, x, y, tab);
   }
 }
 
 void mv_nvfp4(const uint8_t* codes, const uint8_t* sc, float gmul, int K, int r0, int r1, const XQ& x, float* y) {
-  const float post = gmul * 128.f;  // x 0.5 (the table holds 2x) x 256 (the e4m3 conversion returns 2^-8 x)
-  if (x.prec == Prec::F16) nv_rows<0>(codes, sc, post, K, r0, r1, x, y);
-  else if (x.prec == Prec::I8) nv_rows<1>(codes, sc, post, K, r0, r1, x, y);
-  else nv_rows_i16(codes, sc, post, K, r0, r1, x, y);
+  nv_dispatch(codes, sc, gmul, K, r0, r1, x, y, E2M1X2);
+}
+
+void mv_nvfp4_msb2(const uint8_t* codes, const uint8_t* sc, float gmul, int K, int r0, int r1, const XQ& x, float* y) {
+  nv_dispatch(codes, sc, gmul, K, r0, r1, x, y, E2M1X2_MSB2);
 }
 
 // ------------------------------------------------------------------------------------------------ MXFP4
@@ -708,8 +779,8 @@ void kref_mxfp4(const uint8_t* codes, const uint8_t* sc, int K, int r0, int r1, 
 }
 
 template <Prec P>
-static void mx4_rows(const uint8_t* codes, const uint8_t* sc, int K, int r0, int r1, const XQ& x, float* y) {
-  const int8x16_t lut = vld1q_s8(E2M1X2);
+static void mx4_rows(const uint8_t* codes, const uint8_t* sc, int K, int r0, int r1, const XQ& x, float* y, const int8_t* tab) {
+  const int8x16_t lut = vld1q_s8(tab);
   for (int r = r0; r < r1; r++) {
     float sum = 0.f;
     for (int b = 0; b < K / XB; b++) {
@@ -728,10 +799,18 @@ static void mx4_rows(const uint8_t* codes, const uint8_t* sc, int K, int r0, int
   }
 }
 
+static void mx4_dispatch(const uint8_t* codes, const uint8_t* sc, int K, int r0, int r1, const XQ& x, float* y, const int8_t* tab) {
+  if (x.prec == Prec::F16) mx4_rows<Prec::F16>(codes, sc, K, r0, r1, x, y, tab);
+  else if (x.prec == Prec::I8) mx4_rows<Prec::I8>(codes, sc, K, r0, r1, x, y, tab);
+  else mx4_rows<Prec::I16>(codes, sc, K, r0, r1, x, y, tab);
+}
+
 void mv_mxfp4(const uint8_t* codes, const uint8_t* sc, int K, int r0, int r1, const XQ& x, float* y) {
-  if (x.prec == Prec::F16) mx4_rows<Prec::F16>(codes, sc, K, r0, r1, x, y);
-  else if (x.prec == Prec::I8) mx4_rows<Prec::I8>(codes, sc, K, r0, r1, x, y);
-  else mx4_rows<Prec::I16>(codes, sc, K, r0, r1, x, y);
+  mx4_dispatch(codes, sc, K, r0, r1, x, y, E2M1X2);
+}
+
+void mv_mxfp4_msb2(const uint8_t* codes, const uint8_t* sc, int K, int r0, int r1, const XQ& x, float* y) {
+  mx4_dispatch(codes, sc, K, r0, r1, x, y, E2M1X2_MSB2);
 }
 
 // ------------------------------------------------------------------------------------------------ MXFP8
@@ -865,6 +944,57 @@ void aff4_row(const uint8_t* rec, int n, float* out) {
   for (int j = 0; j < n / 2; j++) {
     out[2 * j] = (float)(q[j] & 15) * s + b;
     out[2 * j + 1] = (float)(q[j] >> 4) * s + b;
+  }
+}
+
+// ------------------------------------------------------------------------------------------------ 2-plane code split
+void tp_split_codes(const uint8_t* codes, size_t n, uint8_t* p0, uint8_t* p1) {
+  const uint8x16_t m3 = vdupq_n_u8(0x03);
+  for (size_t g = 0; g < n / 32; g++) {
+    const uint8x16_t a = vld1q_u8(codes + 32 * g), b = vld1q_u8(codes + 32 * g + 16);
+    // high two bits of the four nibbles (a lo, a hi, b lo, b hi) into fields 0..3; then the low two bits
+    const uint8x16_t h = vorrq_u8(vorrq_u8(vandq_u8(vshrq_n_u8(a, 2), m3), vshlq_n_u8(vshrq_n_u8(a, 6), 2)),
+                                  vorrq_u8(vshlq_n_u8(vandq_u8(vshrq_n_u8(b, 2), m3), 4), vshlq_n_u8(vshrq_n_u8(b, 6), 6)));
+    const uint8x16_t l = vorrq_u8(vorrq_u8(vandq_u8(a, m3), vshlq_n_u8(vandq_u8(vshrq_n_u8(a, 4), m3), 2)),
+                                  vorrq_u8(vshlq_n_u8(vandq_u8(b, m3), 4), vshlq_n_u8(vshrq_n_u8(b, 4), 6)));
+    vst1q_u8(p0 + 16 * g, h);
+    vst1q_u8(p1 + 16 * g, l);
+  }
+}
+
+void tp_join_codes(const uint8_t* p0, const uint8_t* p1, size_t n, uint8_t* codes) {
+  const uint8x16_t m0 = vdupq_n_u8(0x03), m1 = vdupq_n_u8(0x0C), m2 = vdupq_n_u8(0x30), m3 = vdupq_n_u8(0xC0);
+  for (size_t g = 0; g < n / 32; g++) {
+    const uint8x16_t v0 = vld1q_u8(p0 + 16 * g), v1 = vld1q_u8(p1 + 16 * g);
+    const uint8x16_t q0 = vorrq_u8(vshlq_n_u8(vandq_u8(v0, m0), 2), vandq_u8(v1, m0));
+    const uint8x16_t q1 = vorrq_u8(vshlq_n_u8(vandq_u8(v0, m1), 4), vshlq_n_u8(vandq_u8(v1, m1), 2));
+    const uint8x16_t q2 = vorrq_u8(vshrq_n_u8(vandq_u8(v0, m2), 2), vshrq_n_u8(vandq_u8(v1, m2), 4));
+    const uint8x16_t q3 = vorrq_u8(vandq_u8(v0, m3), vshrq_n_u8(vandq_u8(v1, m3), 2));
+    vst1q_u8(codes + 32 * g, vorrq_u8(q0, q1));
+    vst1q_u8(codes + 32 * g + 16, vorrq_u8(q2, q3));
+  }
+}
+
+void tp_expand_p0(const uint8_t* p0, size_t n, uint8_t* codes) {
+  const uint8x16_t m0 = vdupq_n_u8(0x03), m1 = vdupq_n_u8(0x0C), m2 = vdupq_n_u8(0x30), m3 = vdupq_n_u8(0xC0);
+  for (size_t g = n / 32; g-- > 0;) {  // from the end: in place with codes >= p0 (each group loaded before its stores)
+    const uint8x16_t v0 = vld1q_u8(p0 + 16 * g);
+    const uint8x16_t q0 = vshlq_n_u8(vandq_u8(v0, m0), 2), q1 = vshlq_n_u8(vandq_u8(v0, m1), 4);
+    const uint8x16_t q2 = vshrq_n_u8(vandq_u8(v0, m2), 2), q3 = vandq_u8(v0, m3);
+    vst1q_u8(codes + 32 * g, vorrq_u8(q0, q1));
+    vst1q_u8(codes + 32 * g + 16, vorrq_u8(q2, q3));
+  }
+}
+
+void tp_merge_p1(const uint8_t* p1, size_t n, uint8_t* codes) {
+  const uint8x16_t m0 = vdupq_n_u8(0x03), m1 = vdupq_n_u8(0x0C), m2 = vdupq_n_u8(0x30), m3 = vdupq_n_u8(0xC0);
+  for (size_t g = 0; g < n / 32; g++) {
+    const uint8x16_t v1 = vld1q_u8(p1 + 16 * g);
+    const uint8x16_t a = vld1q_u8(codes + 32 * g), b = vld1q_u8(codes + 32 * g + 16);
+    const uint8x16_t l0 = vandq_u8(v1, m0), l1 = vshlq_n_u8(vandq_u8(v1, m1), 2);
+    const uint8x16_t l2 = vshrq_n_u8(vandq_u8(v1, m2), 4), l3 = vshrq_n_u8(vandq_u8(v1, m3), 2);
+    vst1q_u8(codes + 32 * g, vorrq_u8(a, vorrq_u8(l0, l1)));
+    vst1q_u8(codes + 32 * g + 16, vorrq_u8(b, vorrq_u8(l2, l3)));
   }
 }
 

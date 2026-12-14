@@ -13,6 +13,7 @@
 
 #include "../../core/gpu_gemm.h"
 #include "../../core/gpu_half.h"
+#include "gpu_decode.h"
 #include "dmeng/pagevec.h"
 #include "qwen4_exp.h"
 
@@ -579,6 +580,7 @@ bool Flash::prefill(State& s0, const int32_t* ids, int n, bool want_logits, cons
     if (r && fast_head && want_logits) greedy_ = argmax();
     return r;
   }
+  if (gd_gpu) gd_gpu->invalidate_state();
   // fast mode (approx:drop): the prompt runs the batched pass losslessly (prefill_spans turns the rule off), as the 35B's
   // prefill does: a span reads the union of its positions' experts once whatever the rule, so leaving picks out saves no
   // reads there, and the prompt's state is exact mode's
@@ -715,6 +717,7 @@ const float* Flash::logits_at(int i) const { return V && i >= 0 && i < V->n ? V-
 
 bool Flash::verify(State& s0, const int32_t* ids, int n, Want want) {
   S = (FState*)&s0;
+  if (gd_gpu) gd_gpu->sync_to_cpu(S);
   if (n < 1 || n > TMAX || (core->force && S->pos < core->force_n) || S->pos + n > S->ctx) return false;
   greedy_ = -1;
   const int H = c.H, C = c.conv_dim();
@@ -819,6 +822,7 @@ void Flash::commit(State& s0, int a) {
     mtp->vn = 0;
   }  // (the screened head's argmax of the last kept position; -1: the full head's logits)
   core->chunk_commit(a);
+  if (gd_gpu) gd_gpu->invalidate_state();
 }
 
 std::string Flash::verify_json() const {

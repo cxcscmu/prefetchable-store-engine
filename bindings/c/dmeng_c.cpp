@@ -1132,9 +1132,7 @@ const char* dm_stats_json(dm_engine* e) {
       << ",\"steps_with_a_replacement\":" << N.steps_replaced << ",\"max_replaced_weight\":" << N.w_replaced_max
       << ",\"read_now\":" << N.n_read_now << ",\"weight_read_now_sum\":" << N.w_read_now << ",\"late_waited\":" << N.n_late_waited
       << ",\"late_dropped\":" << N.n_late_dropped << ",\"read_w\":" << N.read_w << ",\"late_ms\":" << N.late_ms
-      << ",\"beta\":" << N.sticky_beta << ",\"depth\":" << N.sticky_depth << ",\"unbiasw\":" << N.sticky_unbiasw
-      << ",\"dynk\":" << N.dynk_thr << ",\"k1\":" << N.k1 << ",\"prog_fine\":" << N.prog_fine
-      << ",\"gate_thr\":" << N.gate_thr;
+      << "," << N.approx_json();  // the levers (beta .. gate_thr, bdrop, nvi8) and i8_experts
     std::vector<float> w = N.w_tok;  // released weight left out per token
     double sum = 0;
     for (float x : w) sum += x;

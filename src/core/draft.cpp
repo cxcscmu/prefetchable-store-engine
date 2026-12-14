@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cstring>
 #include <sstream>
+#include <unordered_set>
 
 #include "dmeng/core.h"
 #include "dmeng/model.h"
@@ -587,6 +588,71 @@ std::string LightHeadSource::stats_json() const {
     << skipped_backoff << ",\"skipped_earlier\":" << skipped_earlier << ",\"ms_per_draft\":{\"embedding_row\":"
     << ms_embed / std::max<long>(1, n_drafts_run) << ",\"mlp\":" << ms_mlp / std::max<long>(1, n_drafts_run) << ",\"output_layer\":"
     << ms_out / std::max<long>(1, n_drafts_run) << "}}";
+  return o.str();
+}
+
+// ------------------------------------------------------------------------------------------------ RAM-only self-speculation
+bool CompDraft::propose(const std::vector<int32_t>& hist, int max, Draft& d) {
+  runs++;
+  if (!lookup.propose(hist, max, d)) return false;
+  int keep = 0;
+  if (core && log && d.src >= 1) {
+    const Core& C = *core;
+    const long p = (long)hist.size() - 1;  // the fed token's position: picks are known for positions before it
+    const size_t row = (size_t)C.steps * C.K;
+    const CacheStats& S = C.cache.st;
+    const double miss_ms = S.n_miss >= 16 ? S.wait_ms_miss / (double)S.n_miss : miss_ms0;
+    const double t1 = est ? est(1) : -1;  // a plain step's ms (<= 0: not measured yet, the ram rule)
+    auto picks = [&](long sp) -> const int16_t* {
+      if (sp < 0 || sp >= p || (size_t)(sp + 1) * row > log->size()) return nullptr;
+      const int16_t* pk = log->data() + (size_t)sp * row;
+      return pk[0] < 0 ? nullptr : pk;  // (a position that never ran in this process)
+    };
+    std::unordered_set<uint64_t> want;  // (layer, expert) the pass already wants
+    auto misses = [&](const int16_t* pk) {  // picks new to the pass and not in memory (nor in flight)
+      int m = 0;
+      for (int s = 0; s < C.steps; s++) {
+        const int L = C.mi.step_layer[s];
+        for (int j = 0; j < C.K; j++) {
+          const int e = pk[(size_t)s * C.K + j];
+          if (e >= 0 && want.insert((uint64_t)L << 32 | (uint32_t)e).second && C.cache.slot_of(L, e) < 0) m++;
+        }
+      }
+      return m;
+    };
+    if (const int16_t* pk0 = picks(d.src - 1)) misses(pk0);  // the fed token's: a plain step reads them too
+    double pr = 1, pm = 0;
+    for (; keep < (int)d.toks.size(); keep++) {
+      const int16_t* pk = picks(d.src + keep);
+      if (!pk) {
+        cut_unknown++;
+        break;
+      }
+      const int m = misses(pk);
+      pr *= d.conf[keep];
+      if (m > 0 && (ram || t1 <= 0 || m * miss_ms > pr * t1)) {
+        (ram ? cut_ram : cut_evict)++;
+        break;
+      }
+      pm += m;
+    }
+    pred_misses += pm;
+  } else {
+    cut_unknown++;
+  }
+  d.toks.resize(keep);
+  d.conf.resize(keep);
+  if (!keep) return false;
+  offers++;
+  drafts += keep;
+  return true;
+}
+
+std::string CompDraft::stats_json() const {
+  std::ostringstream o;
+  o << "{\"rule\":\"" << (ram ? "ram" : "evict") << "\",\"runs\":" << runs << ",\"offers\":" << offers << ",\"drafts\":" << drafts
+    << ",\"cut_ram\":" << cut_ram << ",\"cut_evict\":" << cut_evict << ",\"cut_unknown\":" << cut_unknown
+    << ",\"predicted_misses\":" << pred_misses << ",\"predicted_misses_per_draft\":" << pred_misses / std::max<long>(1, drafts) << "}";
   return o.str();
 }
 

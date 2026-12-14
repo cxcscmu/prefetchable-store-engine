@@ -115,6 +115,14 @@ struct Approx {
   int prog_fine = 0;       // Paper 2 progressive: ranks < prog_fine use full AFF4; >= prog_fine use 2-bit MSB Plane 0
   double gate_thr = 0;     // Paper 2 confidence gate: if frac[0] >= gate_thr, skip uncached tail at j >= max(1, prog_fine)
   double dynk_thr = 0;     // Paper 2 dynamic k: keep fewest top picks reaching cumulative mass >= tau_L (:dynk=T)
+  // NVFP4 routed experts with I8 activations (:nvi8=1; fast mode only, never lossless): one SDOT plane instead of I16's
+  // two for the expert input and the down projection's input. Applies at steps whose routed format is NVFP4 with the
+  // engine's I16 activations (not ref); the shared expert, and light copies of other kinds, keep I16.
+  int nvi8 = 0;
+  // batch-aware tail drop (:bdrop=1; Core::moe_chunk, a pass of several positions: verify, a short prompt): a missing pick
+  // that two or more of the pass's positions chose is read and kept for all of them whatever its weight at each (one read
+  // serves the batch); the leave-out rule (w, mass) then applies only to misses a single position chose
+  int bdrop = 0;
   bool prio = true, cancel = true;  // reader settings that go with it: nearest step first, stale reads dropped
   // the mix rule (approx:mix, a folder with light copies, ModelInfo::lite): a released pick whose full record is in memory
   // (or in flight) is computed from it; a missing one is read in full when it is among the top k8 picks or its released
@@ -125,6 +133,7 @@ struct Approx {
   double w8 = 0.25, share = 0.5;
   int k8 = 1, k8n = 2;
   double n_full = 0, n_lite = 0, n_lite_read = 0;  // picks computed from a full record / a light copy; light copies read for a pick
+  double n_i8 = 0;  // expert applications computed with I8 activations (:nvi8=1)
   // statistics (the picks left out are counted under the "replaced" keys the JSON reports)
   double steps = 0, w_replaced = 0, n_replaced = 0, n_read_now = 0, w_read_now = 0, n_late_waited = 0, n_late_dropped = 0,
          steps_replaced = 0, w_replaced_max = 0;
@@ -135,6 +144,9 @@ struct Approx {
   // "drop", optionally followed by :w=W (and Flash-Next's :mass=M:late=-1), or "mix" with :w=W:w8=X:k8=K:k8n=K:share=F
   // (and :mass=M); false if the name, a key or a value is unknown
   bool preset(const std::string& spec);
+  // the preset's levers as JSON members for a front end's "approx" object (no braces): beta, depth, unbiasw, dynk, k1,
+  // prog_fine, gate_thr, bdrop, nvi8 (0 when fast mode is off) and i8_experts (n_i8 since the last reset)
+  std::string approx_json() const;
   // the engine's mode string: "lossless" (nothing left out) or "approx:" + a preset; false if it is neither (every front
   // end's --mode / mode, after resolve_run)
   bool mode(const std::string& engine_mode);
@@ -204,6 +216,7 @@ class Core {
   const int16_t* force = nullptr;     // forced routing [npos, steps, K] (timing with skipped reads)
   int force_n = 0;
   XBuf xin;                           // the MoE input of the step running now, quantised (the hooks' rows read it)
+  XBuf xin8;                          // the same input as I8, at steps where fast mode's :nvi8=1 applies (nvi8_on)
   bool cancel_stale = false;          // drop queued speculative reads whose step has run
   std::vector<const MoeView*> views;  // [steps] the model's MoE views (set by the model at bind), for hooks that need them
   // released picks by position, [position][steps][K] (null: not kept; -1: not run). moe_step and moe_chunk write the
@@ -396,12 +409,15 @@ class Core {
  private:
   using ExpJob = ExpertJob;
   std::vector<XBuf> act;              // [K + 1] expert activations, quantised (K = shared expert)
+  std::vector<XBuf> act8;             // [K + 1] the same as I8 (:nvi8=1; allocated at its first step)
   std::vector<float> eout, actf, lg, sc, bz;
   std::vector<int> ord;
   std::vector<std::vector<int>> holds, used_tok;
   void route(const MoeView& v, int step);
   void weights(const MoeView& v, const int* set, int n, float* w) const;
-  void run_experts(ExpJob* jobs, int n, const MoeView& v, const float* x);
+  // i8: the jobs read xin8 / act8 (fast mode's :nvi8=1) instead of xin / act
+  void run_experts(ExpJob* jobs, int n, const MoeView& v, const float* x, bool i8 = false);
+  bool nvi8_on(int step) const;  // fast mode's :nvi8=1 applies at this step (approx, NVFP4 routed format, I16, not ref)
   void combine(const MoeView& v, const float* w, const int* rows, int n, float shw, float* y) const;
   void finish_step(int step, const int* slots, int n);
   void lossless(int step, const float* x, float* y, const MoeView& v);

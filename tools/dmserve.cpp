@@ -143,7 +143,7 @@ struct Args {
 
 static const char* HELP_SHORT = R"(usage: dmserve --model DIR [options]   (the model worker; python/serve/dmserve.py is the HTTP server)
 
-  Supported families: qwen3_5_moe, inkling2_loop, qwen4_exp, qwen4_moe, deepseek_v41
+  Supported families: inkling2_loop, qwen4_exp, qwen4_moe, deepseek_v41
 
   --model DIR            the model folder, as downloaded from the Hub
   --mode exact|fast      exact: 100% lossless execution of the selected weights (no additional quantization loss);
@@ -674,13 +674,6 @@ int main(int argc, char** argv) {
     screened = lm.enable_screened_head(e);
     if (!screened && a.given.count("--fast-head")) fprintf(stderr, "dmserve: --fast-head: %s (full head)\n", e.c_str());
   }
-  PrefixCache pc(lm, a.s);
-  // draft and verify (greedy requests): the shared drafter over the session (prompt + everything generated), plus the
-  // request's tool-call fragments; with --early it keeps every position's released picks for early names
-  if (a.draft != "none" && a.draft != "lookup" && a.draft != "fixed" && a.draft != "head" && a.draft != "both") {
-    fprintf(stderr, "--draft none|lookup|fixed|head|both\n");
-    return 2;
-  }
   // a model's own draft head (head: alone, both: beside the lookup drafts), as dmeng --draft head|both; a family without
   // one refuses it (its set_option does not know draft_head)
   HeadSource hs;
@@ -690,11 +683,19 @@ int main(int argc, char** argv) {
       fprintf(stderr, "draft head: %s\n", e.c_str());
       return 1;
     }
+    lm.refresh_info();
     hs.M = M.get();
     hs.cost_rule = draft_head_rule(a.model) == "cost";
     hs.thr = (float)(a.draft_thr >= 0 ? a.draft_thr : hs.cost_rule ? 0.0 : 0.9);
     hs.backoff0 = a.head_backoff0;
     hs.backoff_max = a.head_backoff_max;
+  }
+  PrefixCache pc(lm, a.s);
+  // draft and verify (greedy requests): the shared drafter over the session (prompt + everything generated), plus the
+  // request's tool-call fragments; with --early it keeps every position's released picks for early names
+  if (a.draft != "none" && a.draft != "lookup" && a.draft != "fixed" && a.draft != "head" && a.draft != "both") {
+    fprintf(stderr, "--draft none|lookup|fixed|head|both\n");
+    return 2;
   }
   Drafter dr;
   dr.o.mode = a.draft == "head" || a.draft == "both" ? "lookup" : a.draft;

@@ -114,7 +114,7 @@
  "unknown": [],
  "drafting": {
   "cost_prior": null,
-  "note": "no draft head (the release's DSpark MTP layers are not converted); the lookup draft needs Model::verify, which this family does not have"
+  "note": "Model::verify/commit and ScreenHead are implemented and verified; no draft head is converted yet (lookup drafts work via Model::verify)"
  },
  "modes": {
   "exact": {
@@ -142,10 +142,27 @@
    "names": {"rule": "confidence", "tau": 0.55, "candidates": 12},
    "cache": "auto",
    "cache_rule": "locked; size chosen from free memory at start (ceiling = physical memory - 5.5 GB - the process's other memory, the Engram rows' mapped pages included); shrinks 1 GB per check under memory pressure and grows back",
-   "prefill_gpu": {"projections": 0, "experts": 0, "note": "off: this family has no batched prompt pass (the prompt runs one step per token)"},
+   "prefill_gpu": {"projections": 0.4, "experts": 0, "note": "Metal GPU split for AFF8 resident projections; MXFP4_G32 experts stay on NEON CPU"},
    "run_ahead": {"picks": 0, "note": "off: src/models/deepseek_v41 has no run-ahead step (Model::set_option run_ahead) yet"},
    "carried": "names and lag from bench/sim_dsv41_mac.py's planner sweep (simulated, not measured on a Mac)"
   }
+ },
+ "prefill": {
+  "chunk": 256,
+  "span": 8192,
+  "whole_from": 1000,
+  "join": 0.25,
+  "gpu_min": 64,
+  "short_names": "router",
+  "scratch_mb": 768,
+  "fast": 1,
+  "drop_upto": 64,
+  "apart": 1,
+  "lend": 1,
+  "waves": true,
+  "gpu_min_wave": 128,
+  "pack_min": 1,
+  "dn_rows": 64
  },
  "defaults": {
   "routers": ["full_k4_h512"],
