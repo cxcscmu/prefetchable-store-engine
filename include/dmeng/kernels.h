@@ -6,6 +6,7 @@
 //   AFF8   MLX affine 8-bit, group 64: one code byte per element, fp16 scale + bias. (q36 resident weights)
 //   NVFP4  E2M1 codes 2 per byte (low nibble = even element), one E4M3 scale per 16, per-matrix float32 global
 //          multiplier; w = e2m1 * e4m3 * gmul. (Inkling layers 0-19)
+//   MXFP4  E2M1 codes 2 per byte (low nibble = even), one UE8M0 scale per 32; code 255 scale is zero
 //   MXFP8  E4M3 codes, one UE8M0 scale per 32; w = e4m3 * 2^(e - 127). (Inkling layers 20-23)
 //   FP8B   E4M3 codes, one scale per 128 x 128 block, bf16 or fp32 as the release stores it (rows and inputs multiples of
 //          128); w = e4m3 * scale, in fp32. (Qwen's FP8 releases, as released: `weight` F8_E4M3 and `weight_scale_inv`
@@ -23,7 +24,7 @@
 namespace dm {
 
 enum class Prec : int { F16 = 0, I8 = 1, I16 = 2 };
-enum class Fmt : int { AFF4 = 0, AFF8 = 1, NVFP4 = 2, MXFP8 = 3, FP8B = 7 };  // (the numbering of Weight::Kind)
+enum class Fmt : int { AFF4 = 0, AFF8 = 1, NVFP4 = 2, MXFP8 = 3, FP8B = 7, MXFP4 = 9 };  // (the numbering of Weight::Kind)
 
 constexpr int XB = 64;  // activation block (quantisation and bias-sum granularity)
 
@@ -58,6 +59,7 @@ void mv_aff8(const uint8_t* codes, const _Float16* scales, const _Float16* biase
 void mv_aff8s_i16(const uint8_t* codes, int rows, const _Float16* scales, const _Float16* biases, int K, int r0, int r1, const XQ& x,
                   float* y);
 void mv_nvfp4(const uint8_t* codes, const uint8_t* scales_e4m3, float gmul, int K, int r0, int r1, const XQ& x, float* y);
+void mv_mxfp4(const uint8_t* codes, const uint8_t* scales_e8m0, int K, int r0, int r1, const XQ& x, float* y);
 void mv_mxfp8(const uint8_t* codes, const uint8_t* scales_e8m0, int K, int r0, int r1, const XQ& x, float* y);
 // FP8B: row r's scales are scales[(r / 128) * (K / 128) ...] (bf16 bits, or fp32 with scale_f32); per 128-input block the
 // fp16-plane dot of its four 32-groups ((g0 + g1) + (g2 + g3)), times the block's scale (fused), summed over the blocks, x 256

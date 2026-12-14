@@ -1,5 +1,5 @@
 #!/bin/zsh
-# One command for the engine's checks on tiny random models of all three families (minutes; no real model). Each family's
+# One command for the engine's checks on tiny random models of the available families (minutes; no real model). Each family's
 # tiny model is built by its generator in this repository (tests/<family>/make_tiny.py: a synthetic release in the real
 # release's layout, the repo's converter, a router set as the weight repo publishes it, the manifest), the engine-ready
 # files are derived (ms_derive) and listed with their sha256 in the manifest, and tests/family_check.py runs the SAME
@@ -31,17 +31,22 @@ TP=${TORCH_PY:-python3}
 MP=${MLX_PY:-python3}
 mkdir -p $O
 typeset -A PY VFAM VENV VONLY
-PY=(qwen3_5_moe $TP inkling2_loop $MP qwen4_exp $TP qwen4_moe $TP)
+PY=(qwen3_5_moe $TP inkling2_loop $MP qwen4_exp $TP qwen4_moe $TP deepseek_v41 $TP)
 # variants: the family, the generator's environment, the checks run
-VFAM=(qwen3_5_moe_aff8 qwen3_5_moe qwen3_5_moe_fp8 qwen3_5_moe qwen4_moe_aff8 qwen4_moe qwen4_moe_fp8 qwen4_moe qwen4_moe_ng4 qwen4_moe)
+VFAM=(qwen3_5_moe_aff8 qwen3_5_moe qwen3_5_moe_fp8 qwen3_5_moe qwen4_moe_aff8 qwen4_moe qwen4_moe_fp8 qwen4_moe qwen4_moe_ng4 qwen4_moe
+      deepseek_v41_q8 deepseek_v41)
 VENV=(qwen3_5_moe_aff8 EXPERT_BITS=8 qwen3_5_moe_fp8 FP8=1 qwen4_moe_aff8 EXPERT_BITS=8 qwen4_moe_fp8 EXPERT_FORMAT=fp8
-      qwen4_moe_ng4 "NGRAM4=1 C3_FIXTURE=1 TINY_VARIANTS_MAIN=1")
+      qwen4_moe_ng4 "NGRAM4=1 C3_FIXTURE=1 TINY_VARIANTS_MAIN=1" deepseek_v41_q8 RESIDENT_BITS=8)
 VONLY=(qwen3_5_moe_aff8 reference,invariance,prefill,checkpoint,server,drafting,caps,background,counters
        qwen3_5_moe_fp8 reference,invariance,prefill,checkpoint,server,drafting,caps,background,counters,config
        qwen4_moe_aff8 reference,invariance,prefill,checkpoint,server,drafting,caps,background,counters
        qwen4_moe_fp8 reference,invariance,prefill,checkpoint,server,drafting,caps,background,counters,config
        qwen4_moe_ng4 reference,invariance,prefill,checkpoint,server,drafting,caps,background,counters,files)
 ALL="qwen3_5_moe qwen3_5_moe_aff8 qwen3_5_moe_fp8 inkling2_loop qwen4_exp qwen4_moe qwen4_moe_aff8 qwen4_moe_fp8 qwen4_moe_ng4"
+# DeepSeek may be supplied by a separate integration checkout.
+if [ -f $R/tests/deepseek_v41/tiny_check.py ]; then
+  ALL="$ALL deepseek_v41 deepseek_v41_q8"  # (q8: the converter's 8-bit resident file, the reference with the same codes)
+fi
 fail=0
 # the engine's fallback for keys a folder's manifest leaves out is generated from the published manifests: it must be current
 python3 $R/python/convert/published_defaults.py --check || fail=1
@@ -53,11 +58,22 @@ $B/fp8b_check > $O/fp8b_check.txt 2>&1 || { echo "FAIL fp8b_check (see $O/fp8b_c
 tail -1 $O/fp8b_check.txt
 for f in ${=FAMILIES:-$ALL}; do
   fam=${VFAM[$f]:-$f}
+  if [ "$fam" = deepseek_v41 ] && [ ! -f $R/tests/$fam/tiny_check.py ]; then
+    echo "SKIP deepseek_v41 (tiny_check.py not present)"
+    continue
+  fi
   py=${PY[$fam]}
   log=$O/$f.log
   : > $log
   if ! env ${=VENV[$f]:-} $py $R/tests/$fam/make_tiny.py $O/$f >> $log 2>&1; then
     echo "FAIL generator $f (see $log)"; fail=1; continue
+  fi
+  if [ "$fam" = deepseek_v41 ]; then  # the converter writes its engine-ready resident file and the manifest itself
+    echo "== $f"
+    env TINY=$O/$f TINY_OUT=$O/$f.check DMENG_BIN=$B/dmeng DMSERVE_BIN=$B/dmserve \
+      $py $R/tests/$fam/tiny_check.py >> $log 2>&1 || { echo "FAIL tiny_check $f (see $log)"; fail=1; }
+    tail -1 $log
+    continue
   fi
   # the engine-ready files: derived once by the engine's own code, then listed with their sha256 in the manifest (the
   # engine checks every one it uses against it)

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""dmserve: an OpenAI-compatible server (/v1/chat/completions with streaming and tool calls, /v1/models) in front of the
+"""dmserve: an OpenAI-compatible and Anthropic Messages-compatible text/tool server (/v1/chat/completions with streaming and tool calls, /v1/models) in front of the
 engine's model worker (build/dmserve: one model process, one request at a time, prefix cache inside).
 
   python3 python/serve/dmserve.py --model-dir MODEL                  # the profile's defaults (docs/MANIFEST-PRESETS.md)
@@ -30,11 +30,107 @@ def adv(h):
     return h if ADV else argparse.SUPPRESS
 
 
+def chat_format_dir(family):
+    """Prefer a family adapter, including deepseek_v41, then the folder-driven template."""
+    candidate = os.path.join(HERE, family)
+    return candidate if family and os.path.isfile(os.path.join(candidate, "chat_format.py")) else os.path.join(HERE, "generic")
+
+
+def anthropic_request(req):
+    """Translate the text/tool subset of Messages to the shared chat pipeline."""
+    def text_blocks(value):
+        if isinstance(value, str):
+            return value
+        if any(b.get("type") != "text" for b in value):
+            raise ValueError("only text content is supported here")
+        return "\n".join(b.get("text", "") for b in value)
+
+    out = {k: v for k, v in req.items() if k in
+           ("model", "max_tokens", "stream", "temperature", "top_p", "top_k", "metadata")}
+    messages = []
+    if req.get("system"):
+        messages.append({"role": "system", "content": text_blocks(req["system"])})
+    for msg in req.get("messages", []):
+        content = msg.get("content", "")
+        if isinstance(content, str):
+            messages.append({"role": msg["role"], "content": content})
+            continue
+        current = {"role": msg["role"], "content": ""}
+        for block in content:
+            kind = block.get("type")
+            if kind == "text":
+                current["content"] += block.get("text", "")
+            elif kind == "thinking":
+                current["reasoning_content"] = current.get("reasoning_content", "") + block.get("thinking", "")
+            elif kind == "tool_use":
+                current.setdefault("tool_calls", []).append({"id": block["id"], "type": "function",
+                    "function": {"name": block["name"], "arguments": json.dumps(block.get("input", {}))}})
+            elif kind == "tool_result":
+                if current["content"] or current.get("tool_calls"):
+                    messages.append(current)
+                    current = {"role": msg["role"], "content": ""}
+                messages.append({"role": "tool", "tool_call_id": block["tool_use_id"],
+                                 "content": text_blocks(block.get("content", ""))})
+            else:
+                raise ValueError(f"unsupported Messages content block: {kind}")
+        if current["content"] or current.get("tool_calls") or current.get("reasoning_content"):
+            messages.append(current)
+    out["messages"] = messages
+    if req.get("tools"):
+        out["tools"] = [{"type": "function", "function": {"name": t["name"],
+                        "description": t.get("description", ""), "parameters": t["input_schema"]}}
+                        for t in req["tools"]]
+    choice = req.get("tool_choice") or {}
+    if choice.get("type", "auto") != "auto":
+        raise ValueError("only automatic tool choice is supported")
+    if "stop_sequences" in req:
+        out["stop"] = req["stop_sequences"]
+    if "thinking" in req:
+        out["reasoning_effort"] = "none" if req["thinking"].get("type") == "disabled" else "medium"
+    return out
+
+
+def anthropic_message(rid, model, reasoning, content, calls, finish, usage):
+    blocks = []
+    if reasoning:
+        blocks.append({"type": "thinking", "thinking": reasoning})
+    if content:
+        blocks.append({"type": "text", "text": content})
+    for call in calls:
+        fn = call["function"]
+        blocks.append({"type": "tool_use", "id": call["id"], "name": fn["name"],
+                       "input": json.loads(fn["arguments"]) if isinstance(fn["arguments"], str) else fn["arguments"]})
+    return {"id": rid, "type": "message", "role": "assistant", "model": model, "content": blocks,
+            "stop_reason": {"tool_calls": "tool_use", "length": "max_tokens"}.get(finish, "end_turn"),
+            "stop_sequence": None, "usage": {"input_tokens": usage["prompt_tokens"],
+                                             "output_tokens": usage["completion_tokens"]}}
+
+
+def anthropic_events(message):
+    """Messages SSE envelope; blocks are emitted once the shared parser finishes the turn."""
+    def event(kind, **fields):
+        return (f"event: {kind}\ndata: " + json.dumps({"type": kind, **fields}) + "\n\n").encode()
+    start = {**message, "content": [], "stop_reason": None,
+             "usage": {**message["usage"], "output_tokens": 0}}
+    yield event("message_start", message=start)
+    for i, block in enumerate(message["content"]):
+        kind = block["type"]
+        field = {"text": "text", "thinking": "thinking", "tool_use": "input"}[kind]
+        yield event("content_block_start", index=i, content_block={**block, field: {} if kind == "tool_use" else ""})
+        delta = {"type": "input_json_delta", "partial_json": json.dumps(block[field])} if kind == "tool_use" else {
+            "type": kind + "_delta", field: block[field]}
+        yield event("content_block_delta", index=i, delta=delta)
+        yield event("content_block_stop", index=i)
+    yield event("message_delta", delta={"stop_reason": message["stop_reason"], "stop_sequence": None},
+                usage={"output_tokens": message["usage"]["output_tokens"]})
+    yield event("message_stop")
+
+
 ap = argparse.ArgumentParser(description=__doc__ if ADV else __doc__.split("\n\n")[0], formatter_class=argparse.RawDescriptionHelpFormatter,
                              epilog=None if ADV else "--help-advanced lists every other option.")
 ap.add_argument("--model-dir", "--model", required=True, help="the model folder, as downloaded from the Hub")
 ap.add_argument("--port", type=int, default=8090)
-ap.add_argument("--mode", default=None, choices=["exact", "fast"], help="exact: generated tokens never depend on the cache, the routers or timing (the Mac's default); fast: a picked expert that is not in memory and has a small routing weight is left out (default: the profile's)")
+ap.add_argument("--mode", default=None, choices=["exact", "fast"], help="exact: 100%% lossless execution of the selected weights; fast: Paper-2 research stack, sticky + dynk + 2-plane where configured, Babel-verified strictly < W3_g64 loss on the evaluation workload (default: the profile's; profile overrides apply)")
 ap.add_argument("--profile", default="auto", help="mac | phone | phone-small (default: from the device); none: the worker's built-in values")
 ap.add_argument("--drafts", type=int, default=0, help="1: draft and verify (the lookup and tool-call drafts), greedy and sampled requests, the same tokens as plain decoding (default: the profile's drafts, off in every published profile)")
 ap.add_argument("--format", default=None, help=adv("folder holding the model's chat_format.py (default: python/serve/<family> if it exists, else python/serve/generic, which reads the model folder's own template and response format)"))
@@ -75,7 +171,7 @@ if not fam:  # a folder without a manifest: the release's model_type
     except Exception:
         fam = ""
 if a.format is None:
-    a.format = os.path.join(HERE, fam) if fam and os.path.exists(os.path.join(HERE, fam, "chat_format.py")) else os.path.join(HERE, "generic")
+    a.format = chat_format_dir(fam)
 if a.model_id is None:  # the release's own name (the manifest's source repo), lower case
     rep = (MAN.get("source") or {}).get("repo") or ""
     a.model_id = rep.split("/")[-1].lower() if "/" in rep else (fam or "model")
@@ -485,12 +581,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self._json(404, {"error": "not found"})
 
     def do_POST(self):
-        if not self.path.rstrip("/").endswith("/chat/completions"):
+        anthropic = self.path.rstrip("/") == "/v1/messages"
+        if not anthropic and not self.path.rstrip("/").endswith("/chat/completions"):
             return self._json(404, {"error": "not found"})
         t0 = time.time()
-        req = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))) or b"{}")
+        try:
+            req = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))) or b"{}")
+            if anthropic:
+                req = anthropic_request(req)
+        except (ValueError, KeyError, TypeError) as e:
+            return self._json(400, {"type": "error", "error": {"type": "invalid_request_error", "message": str(e)}})
         tools = req.get("tools") or None
-        if a.canned_title and not tools and str(req.get("model", "")).endswith("title"):
+        if not anthropic and a.canned_title and not tools and str(req.get("model", "")).endswith("title"):
             return self._canned(req, title_of(req.get("messages", [])))
         if a.warm and tools:
             save_last_request(req)
@@ -561,7 +663,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         try:
             while True:
                 attempts += 1
-                res = self.run(job, ids, marks, max_new, temp, top_p, top_k, seed, stops, thinking and forced is None, stream and not side, write, rid_s, created, model, tools)
+                res = self.run(job, ids, marks, max_new, temp, top_p, top_k, seed, stops, thinking and forced is None, stream and not side and not anthropic, write, rid_s, created, model, tools)
                 if res is None:  # preempted: back in the queue, run again later
                     job.preempt.clear()
                     job.go.clear()
@@ -582,7 +684,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             finish = "tool_calls"
         usage = {"prompt_tokens": len(ids), "completion_tokens": len(new_ids), "total_tokens": len(ids) + len(new_ids),
                  "prompt_tokens_details": {"cached_tokens": binfo.get("reused", 0)}}
-        if stream:
+        if anthropic:
+            message = anthropic_message(rid_s, model, reasoning, content, calls, finish, usage)
+            if stream:
+                for event in anthropic_events(message):
+                    write(event)
+            else:
+                write(json.dumps(message).encode())
+        elif stream:
             if side:  # held until complete (a preempted side request restarts invisibly)
                 write(sse(rid_s, created, model, {"role": "assistant", "content": ""}))
                 if reasoning:

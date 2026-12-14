@@ -9,8 +9,16 @@
 #   BUILD  the package's folder (default apps/ios/build/qwen4_chat_check); JOBS  swift build -j
 set -euo pipefail
 
+D=${1:-${QWEN4_MODEL_DIR:-}}
+if [[ -z "$D" ]]; then
+  echo "usage: $0 FOLDER (or set QWEN4_MODEL_DIR to the Qwen4 release’s small files)" >&2
+  exit 2
+fi
+D=$(cd "$D" && pwd)
 cd "$(dirname "$0")"
-D=$(cd "$1" && pwd)
+for f in tokenizer-compat/tokenizer.json tokenizer-compat/chat_template.jinja tokenizer_config.json generation_config.json; do
+  [[ -f "$D/$f" ]] || { echo "missing Qwen4 fixture input: $D/$f" >&2; exit 2; }
+done
 B=${BUILD:-$PWD/../build/qwen4_chat_check}
 S=$B/pkg/Sources/qwen4_chat_check
 mkdir -p "$S" "$B/top"

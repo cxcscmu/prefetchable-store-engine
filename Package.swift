@@ -32,7 +32,10 @@ let package = Package(
       name: "CDmeng",
       dependencies: ["DmengFormat"],
       path: ".",
-      exclude: ["src/core/kernels_sme.cpp"],
+      // Directory sources include gpu_half.mm, qwen4_exp/gpu_decode.mm and future families
+      // (including deepseek_v41) on iOS too. Exclude only the SME benchmark and the
+      // textual defaults include, which Xcode otherwise treats as an unhandled source.
+      exclude: ["src/core/kernels_sme.cpp", "src/core/published_defaults.inc"],
       sources: ["src/core", "src/models", "src/serving", "bindings/c/dmeng_c.cpp"],
       publicHeadersPath: "bindings/c/public",
       cxxSettings: core + [.headerSearchPath("src/format"), .define("DM_METAL", to: "1")],

@@ -117,7 +117,7 @@ typedef struct dm_open_opts {
   int router_cand;         /* candidates of the confidence rule; 0 = 16 */
   int split;               /* pieces per record read; 0 = 1 */
   const char* mode;        /* NULL = the profile's; "exact" (= "lossless") or "fast" (the model's declared leave-out rule,
-                              approx:drop[:w=W]; approximate: tokens can differ from the exact ones); or that rule as an
+                              approx:drop with optional w, beta, depth, unbiasw and dynk parameters (approximate: tokens can differ); or that rule as an
                               engine string, "approx:drop:w=0.12" */
   int resident_bits;       /* 0 = the profile's for the mode of this open (8-bit; phone-small 35B: 4-bit when the file is
                               there; Qwen4-35B-A3B's mac in fast mode: the mixed resident_q4m when the file is there);
@@ -137,6 +137,7 @@ typedef struct dm_open_opts {
   const char* xtok;        /* cross-token routers (engine file): NULL = the profile's (Inkling: source 47, with priority
                               reads), "none" = off */
   const char* model_options; /* "name=value;name=value": the model's own options (Model::set_option), applied after load;
+                              run:FLAG=VALUE entries also accept engine run flags, e.g. run:mode=approx:drop:w=0.15:beta=0.05:depth=1:unbiasw=1:dynk=0.75.
                               NULL = none (iOS: prefill_release=1, the batched prefill's scratch freed after each prompt) */
   /* Batched prefill split with the GPU (Metal; exact: the GPU's rows are the CPU kernels' bits, so tokens do not
    * change). The GPU computes this share of each matrix's rows while the CPU computes the rest, for prefill sub-chunks
@@ -342,11 +343,14 @@ int dm_spare_memory_pause(dm_engine* e);
  * cache). Any thread. */
 int64_t dm_store_resident_bytes(dm_engine* e);
 
-/* JSON of what ran since the last call (decode ms per stage, hit rate, MB read, prefix-cache counters, memory: process
+/* JSON of what ran since the last call. The shared "approx" object reports on, beta, depth, unbiasw, dynk,
+ * k1, prog_fine and gate_thr alongside drop/read counters for every model family. dynk is a fraction of
+ * selected routing mass, independent of the family's route scale; beta is in that family's selection-score units.
+ * Other fields include decode ms per stage, hit rate, MB read, prefix-cache counters, memory: process
  * footprint, the policy's held GB and, in DM_MEM_FILE, the store pages resident in the file cache by mincore; with
  * drafting, "draft": dmeng's counters (offered, declined, drafted, accepted, verifies, tokens per step, the controller's
  * cost model), dm_step_n's calls and tokens per call, its memory (the first verify pass's footprint rise, the head's
- * weights and state, the slab's reserve), and policy.draft / draft_max). The
+ * weights and state, the slab's reserve), and policy.draft / draft_max. The
  * string is owned by the engine and valid until the next call on it. */
 const char* dm_stats_json(dm_engine* e);
 

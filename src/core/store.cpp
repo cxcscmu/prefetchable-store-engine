@@ -26,6 +26,30 @@ extern "C" void dmc_spin(const uint64_t* a, const uint64_t* b);
 namespace dm {
 
 // ---------------------------------------------------------------------------------------------- record formats
+bool parse_expert_format(const std::string& name, int H, int I, ExpertFormat& out, std::string& err) {
+  if (name != "mxfp4_g32" && name != "mxfp4") {
+    err = "unsupported native expert format: " + name;
+    return false;
+  }
+  if (H <= 0 || I <= 0 || H % XB || I % XB) {
+    err = "MXFP4 expert dimensions must be positive multiples of 64";
+    return false;
+  }
+  ExpertFormat f;
+  f.fmt = Fmt::MXFP4;
+  f.H = H;
+  f.I = I;
+  f.fused = true;
+  const size_t n = (size_t)H * I;
+  f.gu_s = n;
+  f.dn_c = f.gu_s + 2 * n / 32;
+  f.dn_s = f.dn_c + n / 2;
+  f.rec = f.touched = f.dn_s + n / 32;
+  out = f;
+  err.clear();
+  return true;
+}
+
 static float nv_gmul(const uint8_t* rec, long trailer, int which) {
   float t[4];
   std::memcpy(t, rec + trailer, 16);

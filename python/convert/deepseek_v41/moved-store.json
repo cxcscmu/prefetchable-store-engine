@@ -1,0 +1,165 @@
+{
+ "format": "moved-store",
+ "format_version": "1.0",
+ "family": "deepseek_v41",
+ "name": "DeepSeek-V4.1-Flash-prefetchable-store",
+ "source": {
+  "repo": "deepseek-ai/DeepSeek-V4.1-Flash",
+  "revision": null,
+  "license": null,
+  "license_file": "LICENSE"
+ },
+ "converter": {
+  "code": "python/convert/deepseek_v41/convert.py (the MXFP4 store, the Engram FP8 rows, the resident file and embeddings.safetensors)",
+  "commit": null,
+  "sha256": null,
+  "date": null,
+  "expert_bits": 4
+ },
+ "complete": false,
+ "parts": [
+  {"path": "LICENSE", "bytes": null, "sha256": null, "role": "license", "precision": "text"},
+  {"path": "README.md", "bytes": null, "sha256": null, "role": "card", "precision": "text"},
+  {"path": "config.json", "bytes": null, "sha256": null, "role": "config", "precision": "text"},
+  {"path": "tokenizer.json", "bytes": null, "sha256": null, "role": "tokenizer", "precision": "text"},
+  {"path": "tokenizer_config.json", "bytes": null, "sha256": null, "role": "tokenizer", "precision": "text"},
+  {"path": "embeddings.safetensors", "bytes": null, "sha256": null, "role": "embeddings", "precision": "bf16"},
+  {"path": "dmeng_resident.bin", "bytes": null, "sha256": null, "role": "resident", "precision": "8-bit"},
+  {"path": "store/layer_{L:02d}.bin", "bytes": null, "sha256": null, "role": "experts", "precision": "mxfp4_g32", "count": 40},
+  {"path": "engram/layer_{L:02d}.rows", "bytes": null, "sha256": null, "role": "engram", "precision": "fp8_e4m3_rows"},
+  {"path": "engram/layer_{L:02d}.scales", "bytes": null, "sha256": null, "role": "engram", "precision": "ue8m0_per_32", "optional": true}
+ ],
+ "model": {
+  "hidden": 5120,
+  "vocab": null,
+  "physical_layers": 40,
+  "steps": 40,
+  "step_layer": null,
+  "step_pass": null,
+  "layer_types": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+  "layer_type_letters": {"A": "CSA2 sparse attention: sliding window + compressed/shared KV selected by the indexer (per layer compress ratio in the resident cfg compress_ratios)"},
+  "hyper_connections": 4,
+  "hyper_connection_rule": "single-pass mHC: 4 streams, Sinkhorn 20 iterations; a sublayer reads its input with the previous sublayer's pre mix",
+  "embedding": {"file": "embeddings.safetensors", "tensor": "embed.weight", "dtype": "bf16"}
+ },
+ "experts": {
+  "layer_file": "store/layer_{L:02d}.bin",
+  "experts_per_layer": 384,
+  "top_k": 6,
+  "router": "sqrtsoftplus_bias_topk_scaled",
+  "route_scale": 1.5,
+  "router_definition": "scores = sqrt(softplus(x @ W.T)) on the fp32 MoE input; picks = top-k of scores + bias (bias for the selection only); weights = the picked unbiased scores / (their sum + 1e-20) x route_scale",
+  "shared_expert": true,
+  "shared_expert_gate": "none (unconditional, weight 1)",
+  "activation": "clamped_swiglu",
+  "activation_caps": {"gate": 10.0, "up": 10.0},
+  "activation_definition": "silu(min(gate, 10)) * clamp(up, -10, 10)",
+  "page": 16384,
+  "layer_format": "mxfp4_g32",
+  "formats": {
+   "mxfp4_g32": {
+    "kind": "mxfp4",
+    "bits": 4,
+    "group": 32,
+    "scale_dtype": "ue8m0",
+    "record_bytes": 18808832,
+    "record_bytes_used": 18800640,
+    "matrices": [
+     {"name": "gate_up", "shape": [4608, 5120], "codes": 0, "scales": 11796480, "interleave": "rows 2j = gate (w1) row j, 2j + 1 = up (w3) row j"},
+     {"name": "down", "shape": [5120, 2304], "codes": 12533760, "scales": 18432000}
+    ],
+    "code_packing": "E2M1, two per byte, element 2j in the low nibble of byte j (the release's float4_e2m1fn_x2 bytes, unchanged)",
+    "dequant": "w = e2m1(code) * 2^(scale - 127) per group of 32 along the input; scale 255 reads as zero"
+   }
+  },
+  "quantizer": "native (the release's MXFP4 bytes and UE8M0 scales, copied)"
+ },
+ "resident": {
+  "file": "dmeng_resident.bin",
+  "precision": "8-bit",
+  "q8_rule": {
+   "matrices": "every 2-D projection with >= 64 outputs and inputs % 64 == 0, except the released router (ffn.gate), the mHC mixes (hc_*_fn) and the Engram/indexer vectors",
+   "quantiser": "affine minmax (src/core weights.h quant_aff8)",
+   "bits": 8,
+   "group": 64,
+   "input": "the release's FP8 (128 x 128 block scales) or bf16 weights dequantised to fp32, cast to f16",
+   "keep_exact": ["ffn.gate", "hc_attn_fn", "hc_ffn_fn", "head"],
+   "embedding": "not copied: one bf16 row per token is read from embeddings.safetensors"
+  }
+ },
+ "routers": [],
+ "extras": {
+  "engram": {
+   "required": true,
+   "layers": [1, 14],
+   "files": "engram/layer_{L:02d}.rows",
+   "scales": "engram/layer_{L:02d}.scales",
+   "precision": "fp8_e4m3_rows",
+   "layout": "per row: E4M3 codes [engram_head_dim]; with a scales file one UE8M0 exponent per 32 codes, else the cfg engram weight_scale",
+   "row_of": "multiplicative-XOR hash of the compressed ids of the token and its predecessors, per n-gram order and head: row = hash % prime + offset (constants in the resident file: layers.L.engram.multipliers / primes / offsets, engram.token_map)",
+   "read": "by token id at the start of each step (the rows depend on the ids only), memory-mapped",
+   "bytes": 202800000000
+  }
+ },
+ "derived": [
+  {"id": "resident_q8", "from": ["dmeng_resident.bin"], "engine_format": "dmres1", "path": "dmeng_resident.bin", "sha256": null, "note": "shipped: the converter writes the engine's resident file itself (no engine-side derivation rule for this family)"}
+ ],
+ "legacy": [],
+ "pending": [
+  {"id": "full_k4_h512", "path": "routers/full_k4_h512.safetensors", "default": true, "form": "mlp", "lag": 4, "hidden": 512, "index": "layer", "targets": 40,
+   "features": {"inputs": ["emb", "h_prev", "h_lag"], "layout": "x = [rmsnorm(emb) * emb_norm.weight, h_prev, h_lag]; h_lag absent for layers L < lag", "emb": "the embed row of the token (bf16 widened to f32)", "h": "the MoE block input (ffn_norm(hc_pre(x, attn_pre))); h_prev at layer L for the previous token (zero at position 0), h_lag at layer L - lag for this token", "rms_eps": 1.1920929e-07, "activation": "gelu_erf", "output": "z = lin.weight @ x + lin.bias + mlp.2.weight @ gelu(mlp.0.weight @ x + mlp.0.bias) + mlp.2.bias; the top m of z name the experts of layer L"},
+   "dtypes": "matrices f16, vectors (emb_norm, biases) f32",
+   "status": "trained (train/router_deepseek_v41.py, run dsv41_r_main); export with train/export_routers.py container deepseek_v41, then list it under routers"}
+ ],
+ "unknown": [],
+ "drafting": {
+  "cost_prior": null,
+  "note": "no draft head (the release's DSpark MTP layers are not converted); the lookup draft needs Model::verify, which this family does not have"
+ },
+ "modes": {
+  "exact": {
+   "definition": "Generated tokens never depend on the cache, the routers or timing: the model's own router picks 6 experts per layer and the engine waits for every one.",
+   "engine": "lossless"
+  },
+  "fast": {
+   "definition": "Paper-2 fast stack: sticky cache-aware selection (beta), dynamic expert count by cumulative routing mass (dynk) and dropping a missing low-weight pick (w). Not lossless.",
+   "engine": "approx:drop:w=0.12:beta=0.35:depth=1:unbiasw=1:dynk=0.72",
+   "wait_if": {"routing_weight_over": 0.12, "read_in_flight": true},
+   "otherwise": "left out",
+   "substitute": false,
+   "renormalise": false,
+   "carried": "the Qwen presets' sticky / dynk values with the 180B's w; NOT Babel-verified on this model (no measured loss against W3_g64 here)"
+  }
+ },
+ "profiles": {
+  "mac": {
+   "when": "macOS",
+   "mode": "exact",
+   "drafts": {"lookup": false, "head": false},
+   "resident": "resident_q8",
+   "precision": "8-bit",
+   "precision_detail": "8-bit affine, groups of 64",
+   "names": {"rule": "confidence", "tau": 0.55, "candidates": 12},
+   "cache": "auto",
+   "cache_rule": "locked; size chosen from free memory at start (ceiling = physical memory - 5.5 GB - the process's other memory, the Engram rows' mapped pages included); shrinks 1 GB per check under memory pressure and grows back",
+   "prefill_gpu": {"projections": 0, "experts": 0, "note": "off: this family has no batched prompt pass (the prompt runs one step per token)"},
+   "run_ahead": {"picks": 0, "note": "off: src/models/deepseek_v41 has no run-ahead step (Model::set_option run_ahead) yet"},
+   "carried": "names and lag from bench/sim_dsv41_mac.py's planner sweep (simulated, not measured on a Mac)"
+  }
+ },
+ "defaults": {
+  "routers": ["full_k4_h512"],
+  "names": {"rule": "confidence", "tau": 0.55, "candidates": 12},
+  "cross_token": null,
+  "eviction": "auto",
+  "priority_reads": true,
+  "experts": "mxfp4_g32: the release's native MXFP4 experts (store/)"
+ },
+ "layout": {
+  "derived_dir": "derived/",
+  "engine_cache_dir": ".dmeng/",
+  "rule": "the resident file is shipped at the folder's top (derived entry resident_q8 with its path); the engine checks it against the listed sha256",
+  "profile_rule": "the engine picks the profile from the device; --profile NAME overrides it, --mode exact|fast overrides the profile's mode"
+ },
+ "generated": {"by": "hand (template); python/convert/deepseek_v41/convert.py fills parts, sizes, sha256 and the model's shape", "date": null}
+}

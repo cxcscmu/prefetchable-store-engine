@@ -743,6 +743,54 @@ bool Manifest::engine_cfg(Cfg& out, std::string& err) const {
     }
     return err.empty();
   }
+  if (family == "deepseek_v41") {  // DeepSeek-V4.1-Flash: the architecture's cfg lines are in the shipped resident file
+    // (python/convert/deepseek_v41/convert.py writes them from config.json); the manifest supplies the files, the expert
+    // record, and the shape values that must agree with that file (src/models/deepseek_v41/deepseek_v41.cpp reads both)
+    std::string fid;
+    for (auto& id : layer_format) {
+      if (!fid.empty() && id != fid) {
+        err = family + " expects one record format for every layer (layer_format names " + fid + " and " + id + ")";
+        return false;
+      }
+      fid = id;
+    }
+    const RecordFormat* f = format(fid);
+    if (!f || f->kind != "mxfp4" || f->bits != 4 || f->group != 32) {
+      err = family + " expects one native MXFP4 record format (E2M1 codes, UE8M0 scales per 32)" +
+            (f ? " (" + f->id + ": " + f->kind + " " + I(f->bits) + "-bit, group " + I(f->group) + ")" : std::string());
+      return false;
+    }
+    if (router_rule != "sqrtsoftplus_bias_topk_scaled" || activation != "clamped_swiglu") {
+      err = family + ": experts.router must be sqrtsoftplus_bias_topk_scaled and experts.activation clamped_swiglu";
+      return false;
+    }
+    if (config.kind == Json::OBJ) {  // config.json beside the manifest: the shape must agree
+      const Json& tc = config.get("text_config") ? config["text_config"] : config;
+      auto pick = [&](const char* a, const char* b) -> const Json& { return tc.get(a) ? tc[a] : need(tc, b); };
+      if (pick("dim", "hidden_size").i() != hidden || pick("vocab_size", "vocab_size").i() != vocab ||
+          pick("n_routed_experts", "n_routed_experts").i() != experts || pick("n_activated_experts", "num_experts_per_tok").i() != top_k ||
+          pick("n_layers", "num_hidden_layers").i() != physical_layers) {
+        if (err.empty()) err = "manifest model / experts disagree with config.json";
+        return false;
+      }
+    }
+    out = {{"model", family},
+           {"hidden", I(hidden)},
+           {"layers", I(physical_layers)},
+           {"experts", I(experts)},
+           {"topk", I(top_k)},
+           {"vocab", I(vocab)},
+           {"record_bytes", I(f->record_bytes)},
+           {"emb_file", emb_file},
+           {"emb_off", I(eoff)},
+           {"layer_file", layer_file_printf()}};
+    if (!layer_paths.empty()) {
+      std::string lp;
+      for (auto& p : layer_paths) lp += (lp.empty() ? "" : ";") + p;
+      out.push_back({"layer_paths", lp});
+    }
+    return err.empty();
+  }
   err = "engine_cfg: no engine reads family " + family + " yet";
   return false;
 }
@@ -782,10 +830,15 @@ const std::vector<std::pair<std::string, char>>& cfg_keys(const std::string& fam
       {"lite_off_gate_proj", 'I'}, {"lite_soff_gate_proj", 'I'}, {"lite_boff_gate_proj", 'I'}, {"lite_off_up_proj", 'I'},
       {"lite_soff_up_proj", 'I'}, {"lite_boff_up_proj", 'I'}, {"lite_off_down_proj", 'I'}, {"lite_soff_down_proj", 'I'},
       {"lite_boff_down_proj", 'I'}, {"ng_kind", 'S'}, {"ng_scale", 'S'}};
+  // deepseek_v41: the lines engine_cfg gives (the rest are the shipped resident file's own)
+  static const std::vector<std::pair<std::string, char>> dsv41 = {
+      {"hidden", 'i'}, {"layers", 'i'}, {"experts", 'i'}, {"topk", 'i'}, {"vocab", 'i'}, {"record_bytes", 'i'},
+      {"emb_file", 's'}, {"emb_off", 'i'}, {"layer_file", 's'}};
   static const std::vector<std::pair<std::string, char>> none;
   if (family == "qwen3_5_moe") return q36;
   if (family == "inkling2_loop") return ink;
   if (family == "qwen4_exp" || family == "qwen4_moe") return flash;
+  if (family == "deepseek_v41") return dsv41;
   return none;
 }
 

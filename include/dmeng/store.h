@@ -71,7 +71,7 @@ constexpr double SPARE_GB_DEFAULT = 6.0;
 
 // One record layout (FORMAT.md section 2.3): the offsets of its fields and the kernels that read them.
 struct ExpertFormat {
-  Fmt fmt = Fmt::AFF4;      // AFF4 | AFF8 | NVFP4 | MXFP8 | FP8B
+  Fmt fmt = Fmt::AFF4;      // AFF4 | AFF8 | NVFP4 | MXFP8 | FP8B | MXFP4
   bool scale_f32 = false;   // FP8B: fp32 block scales (else bf16, as Qwen3.6-35B-A3B-FP8 stores them)
   size_t rec = 0;           // record bytes
   int H = 0, I = 0;         // hidden size, expert intermediate size
@@ -83,6 +83,17 @@ struct ExpertFormat {
   size_t touched = 0;       // bytes a compute pass reads (statistics)
   // the expert's matrices over a record in memory
   void mats(const uint8_t* rec, Weight& gu, Weight& up, Weight& dn) const;
+};
+
+// Parse a native packed record layout. Dimensions must satisfy the kernels' 64-input blocks.
+// MXFP4 records contain [interleaved gate/up codes, gate/up scales, down codes, down scales].
+bool parse_expert_format(const std::string& name, int H, int I, ExpertFormat& out, std::string& err);
+
+// Non-owning view of one expert record, using its declared offsets without repacking.
+struct StoreView {
+  const uint8_t* data = nullptr;
+  const ExpertFormat* format = nullptr;
+  void mats(Weight& gu, Weight& up, Weight& dn) const { format->mats(data, gu, up, dn); }
 };
 
 struct Readers {

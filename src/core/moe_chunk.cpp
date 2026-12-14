@@ -58,7 +58,7 @@ struct ChCtx {
   int H, IA, R;                 // R = K + 1 rows per position
   int dn_rows = 32;             // rows per down-projection job (Core::chunk_dn_rows)
   const float* const* x;        // [n] the fp32 MoE inputs (the reference path reads them)
-  bool ref, softcap_act;
+  bool ref, softcap_act, clamped_act;
   float gcap, ucap;
   std::vector<int> start;       // gate-up chunks per entry (prefix)
   std::vector<int> c0;          // per entry: the first gate-up chunk the CPU computes (the GPU's before it); empty = 0
@@ -71,7 +71,13 @@ struct ChCtx {
 // the activation of one user's gate / up rows [j0, j0 + XB) (gg_: gate, or gate / up interleaved when fused; uu_: up)
 static void gu_act(const ChCtx& X, Core::Chunk& C, int row, int j0, const float* gg_, const float* uu_, bool fused) {
   float* a = C.actf.data() + (size_t)row * X.IA;
-  if (fused && X.softcap_act) {  // the four activation loops of the single step (moe.cpp phase_gu), kept apart
+  if (X.clamped_act) {
+    for (int j = 0; j < XB; j++) {
+      const float gg = std::min(fused ? gg_[2 * j] : gg_[j], X.gcap);
+      const float uu = std::clamp(fused ? gg_[2 * j + 1] : uu_[j], -X.ucap, X.ucap);
+      a[j0 + j] = silu(gg) * uu;
+    }
+  } else if (fused && X.softcap_act) {  // the four activation loops of the single step (moe.cpp phase_gu), kept apart
     for (int j = 0; j < XB; j++) {
       const float gg = gg_[2 * j], uu = gg_[2 * j + 1];
       a[j0 + j] = softcap(gg, X.gcap) * sigm(gg) * softcap(uu, X.ucap);
@@ -243,7 +249,7 @@ void Core::moe_chunk(int step, int n, const float* const* x, float* const* y, co
     static thread_local std::vector<JobN> jr;
     jr.clear();
     jr.push_back({v.router, n, xq.data(), x, out.data()});
-    if (v.shared) jr.push_back({v.sh_scalar_gate, n, xq.data(), x, outs.data()});
+    if (v.shared && v.sh_scalar_gate) jr.push_back({v.sh_scalar_gate, n, xq.data(), x, outs.data()});
     if (nh) nh->chunk_rows(*this, step, n, xq.data(), x, jr);  // the routers' rows for a later step, same fork-join
     run_rows_n(*pool, jr.data(), (int)jr.size(), 16, o.ref, &t.bytes_res);
   }
@@ -279,7 +285,7 @@ void Core::moe_chunk(int step, int n, const float* const* x, float* const* y, co
       for (int e = 0; e < NE; e++) mx = std::max(mx, lg_[e]);
       double zsum = 0;
       for (int e = 0; e < NE; e++) zsum += std::exp((double)(lg_[e] - mx));
-      C.shw[i] = v.shared ? sigm(lg_[NE]) : 0.f;
+      C.shw[i] = v.shared ? (v.sh_scalar_gate ? sigm(lg_[NE]) : 1.f) : 0.f;
       for (int j = 0; j < K; j++) pk[j] = ord_[j];
       double s = 0;  // = Core::weights
       for (int j = 0; j < K; j++) {
@@ -292,14 +298,16 @@ void Core::moe_chunk(int step, int n, const float* const* x, float* const* y, co
       for (int e = 0; e < NE; e++) {
         float yv = 1.f / (1.f + std::exp(std::fabs(lg_[e])));
         sc_[e] = lg_[e] < 0 ? yv : 1.f - yv;
-        bz_[e] = sc_[e] + v.router_bias[e];
+        if (v.rule == MoeView::SQRTSOFTPLUS_BIAS_TOPK_SCALED)
+          sc_[e] = std::sqrt(lg_[e] > 20.f ? lg_[e] : std::log1pf(std::exp(lg_[e])));
+        bz_[e] = sc_[e] + (v.router_bias ? v.router_bias[e] : 0.f);
         if (do_sticky) {
           const int s = cache.slot_of(L, e);
           if (s >= 0 && cache.ready(L, s)) bz_[e] += bL;
         }
       }
       std::partial_sort(ord_.begin(), ord_.begin() + K, ord_.end(), [&](int a, int b) { return bz_[a] > bz_[b] || (bz_[a] == bz_[b] && a < b); });
-      C.shw[i] = 0.f;
+      C.shw[i] = v.shared ? (v.sh_scalar_gate ? sigm(lg_[NE]) : 1.f) : 0.f;
       for (int j = 0; j < K; j++) pk[j] = ord_[j];
       float ssum = 0;
       for (int j = 0; j < K; j++) ssum += sc_[pk[j]];
@@ -511,6 +519,7 @@ void Core::moe_chunk(int step, int n, const float* const* x, float* const* y, co
     X.x = x;
     X.ref = o.ref;
     X.softcap_act = v.act == MoeView::SOFTCAP_SWIGLU;
+    X.clamped_act = v.act == MoeView::CLAMPED_SWIGLU;
     X.gcap = v.gate_cap;
     X.ucap = v.up_cap;
     // the GPU's share (moe_gpu): the first gate-up chunks and down rows of each packed NVFP4 entry, the CPU the rest at
@@ -630,6 +639,7 @@ void Core::moe_chunk(int step, int n, const float* const* x, float* const* y, co
         Y.x = x;
         Y.ref = o.ref;
         Y.softcap_act = X.softcap_act;
+        Y.clamped_act = X.clamped_act;
         Y.gcap = X.gcap;
         Y.ucap = X.ucap;
         Y.start.assign(run.size() + 1, 0);

@@ -318,7 +318,7 @@ enum SelfCheck {
         log("SELFCHECK screen \(out["first_screen"]!) model \(kind.rawValue) profile \(DmengLaunch.profile) mode \(DmengLaunch.shownMode ?? "?")")
 
         // -selfcheck-lever NAME -selfcheck-lever-opts "OPTS" [-selfcheck-lever-mode fast|exact] [-selfcheck-lever-tokens N]:
-        // one launch, the engine opened twice in the mode (default, then with OPTS as its model options / run: flags); per
+        // one launch, the engine opened three times in the mode (default, OPTS, default); per
         // arm a cold short prompt (the coding prompt's first 48 ids: a short batch) and the Pittsburgh prompt decoded
         // greedily for N tokens (200), with the decode's counters
         if let lever = arg("-selfcheck-lever"), let d = model.engine as? DmengChatEngine {
@@ -332,7 +332,7 @@ enum SelfCheck {
             // caches are warmer for a later arm)
             for (arm, opts) in [("default", nil), ("lever", arg("-selfcheck-lever-opts")), ("default2", nil)] as [(String, String?)] {
                 modeOverride = mode
-                optsOverride = opts ?? arg("-selfcheck-opts")
+                optsOverride = [arg("-selfcheck-opts"), opts].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ";")
                 await d.unload()
                 model.engineState = .idle
                 let tl = Date()
@@ -418,7 +418,7 @@ enum SelfCheck {
                 + (fastOpts.map { $0.enumerated().map { ("fast", "fast_\($0.offset + 1)", Optional($0.element)) } } ?? [("fast", "fast", nil)])
             for (mode, key, opts) in arms {
                 modeOverride = mode
-                optsOverride = opts ?? arg("-selfcheck-opts")
+                optsOverride = [arg("-selfcheck-opts"), opts].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ";")
                 if let opts { res["\(key)_opts"] = opts }
                 await d.unload()
                 model.engineState = .idle

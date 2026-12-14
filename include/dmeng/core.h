@@ -58,14 +58,14 @@ struct ModelInfo {
 
 // Read-only description of one MoE application, so the core can run the block itself.
 struct MoeView {
-  enum Rule { SOFTMAX_TOPK_RENORM, SIGMOID_BIAS_TOPK_SCALED } rule = SOFTMAX_TOPK_RENORM;
+  enum Rule { SOFTMAX_TOPK_RENORM, SIGMOID_BIAS_TOPK_SCALED, SQRTSOFTPLUS_BIAS_TOPK_SCALED } rule = SOFTMAX_TOPK_RENORM;
   bool renorm = true;                  // softmax rule: renormalise the top-K weights
-  float route_scale = 1.f;             // sigmoid rule: weights x this after renormalising
+  float route_scale = 1.f;             // non-softmax rules: weights x this after renormalising
   const Weight* router = nullptr;      // bf16 or f32 [experts, hidden], computed on the fp32 input
-  const float* router_bias = nullptr;  // sigmoid rule: added to the scores for the selection only
-  enum Act { SWIGLU, SOFTCAP_SWIGLU } act = SWIGLU;  // softcap: softcap(g, gate_cap) sigmoid(g) softcap(u, up_cap)
+  const float* router_bias = nullptr;  // non-softmax rules: optional selection-only bias
+  enum Act { SWIGLU, SOFTCAP_SWIGLU, CLAMPED_SWIGLU } act = SWIGLU;  // softcap: softcap(g, gate_cap) sigmoid(g) softcap(u, up_cap)
   float gate_cap = 0.f, up_cap = 0.f;
-  bool shared = false;                 // a shared expert (8-bit resident) with a sigmoid scalar gate
+  bool shared = false;                 // shared expert; null scalar gate means unconditional weight 1
   const Weight *sh_gate = nullptr, *sh_up = nullptr, *sh_down = nullptr, *sh_scalar_gate = nullptr;
 };
 

@@ -304,3 +304,37 @@ normal reply, one with tool rounds, one with the app in the background about 10 
 
 MIT, as the rest of the repository (`LICENSE`). The models are Apache-2.0: Qwen3.6-35B-A3B by the Qwen team, Inkling 2
 Mini by Thinking Machines.
+
+### Exact / Fast and routing diagnostics
+
+Qwen3.6 35B, Inkling 2 Mini and Qwen4 35B use the same Exact/Fast picker. Each model
+keeps its own saved choice; Fast resolves through the selected manifest/profile rather
+than an app-side routing string. Exact is lossless against the installed resident
+weights (a phone-small 4-bit resident is not equivalent to the 8-bit resident).
+Settings > About continues to show the configured developer, version/build and engine/model credits.
+
+Inkling Fast now resolves to
+`approx:drop:w=0.15:beta=0.05:depth=1:unbiasw=1:dynk=0.75`.
+Its beta is small because selection scores are sigmoid values in [0,1]. Sticky bias
+changes selection only, and dynk uses the selected weight sum before the route scale
+of 8. The manifest's older calibration rows measure drop-only Fast; they do not
+establish quality or speed for this preset.
+
+With `SELFCHECK` enabled, use `-selfcheck-lever sticky -selfcheck-lever-mode fast
+-selfcheck-lever-opts "run:mode=approx:drop:w=0.15:beta=0.05:depth=1:unbiasw=1:dynk=0.75"`.
+This runs default, lever, default again. `-selfcheck-opts` applies to all arms; lever
+options are appended and take precedence, including over saved diagnostic preferences.
+The C API's shared `approx` stats include `beta`, `depth`, `unbiasw`, `dynk`, `k1`,
+`prog_fine` and `gate_thr` for comparison across models.
+
+The chat check accepts either a folder argument or `QWEN4_MODEL_DIR`; relative folder
+arguments resolve from the caller's directory. It needs the release's small tokenizer
+files, including `tokenizer-compat/`, but no model weights.
+
+The Swift package includes all sources under core, models and serving, including
+`gpu_half.mm`, `qwen4_exp/gpu_decode.mm` and future model directories. Verify the device build with:
+
+```sh
+(cd apps/ios && xcodebuild -project MovedStore.xcodeproj -target MovedStore -configuration Release -sdk iphoneos CODE_SIGNING_ALLOWED=NO SYMROOT=/tmp/ios-build-check build)
+rm -rf /tmp/ios-build-check
+```

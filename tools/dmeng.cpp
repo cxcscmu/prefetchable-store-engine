@@ -37,12 +37,16 @@ using namespace dm;
 
 static const char* HELP_SHORT = R"(usage: dmeng --model DIR (--prompt TEXT | --prompt-file IDS | --prompt-ids IDS) [options]
 
+  Supported families: qwen3_5_moe, inkling2_loop, qwen4_exp, qwen4_moe, deepseek_v41
+
   --model DIR            the model folder, as downloaded from the Hub
   --prompt TEXT          text in, text out (runs python/run.py of this repo: needs the tokenizers package);
                          --chat renders the model's chat template around it
   --prompt-file F        token ids from a file (commas or spaces); --prompt-ids 1,2,3 on the command line
-  --mode exact|fast      exact: generated tokens never depend on the cache, the routers or timing (the Mac's default);
-                         fast: a picked expert that is not in memory and has a small routing weight is left out
+  --mode exact|fast      exact: 100% lossless execution of the selected weights (no additional quantization loss);
+                         fast: Paper-2 research stack: sticky + dynk + 2-plane where configured;
+                         Babel-verified presets: strictly < W3_g64 loss on the evaluation workload
+                         (default: the profile's; profile overrides apply)
   --profile mac|phone|phone-small   default: chosen from the device (macOS: mac)
   --n N                  tokens to generate (default 120)
   --temp T --top-p P --top-k K --seed S   sampling (default: greedy)

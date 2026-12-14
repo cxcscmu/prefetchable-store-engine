@@ -576,6 +576,10 @@ bool Inkling::load(const LoadOpts& op, std::string& err) {
   views.resize(c.NL);
   for (int L = 0; L < c.NL; L++) {
     MoeView& v = views[L];
+    // Keep the released routing arithmetic unchanged in lossless mode. Core::route applies
+    // sticky bias to selection scores only (sigmoid + correction bias), never the weights.
+    // Core::approx measures dynk against the selected weight sum, not route_scale (8).
+    // Approximation counters/options are shared through the C API's top-level "approx" object.
     v.rule = MoeView::SIGMOID_BIAS_TOPK_SCALED;
     v.route_scale = c.rscale;
     v.router = &lw[L].router;

@@ -4,7 +4,7 @@ profile, and nothing else.
 
   python3 python/fetch.py MODEL [DIR] [--profile mac] [--experts ID] [--ngram ID] [--list]
 
-MODEL    35b, inkling, 180b or qwen4, or a weight repo id (owner/name)
+MODEL    35b, inkling, 180b, qwen4 or deepseek, or a weight repo id (owner/name)
 DIR      where the files go (default: model)
 --list   print the files and their total size, download nothing
 --experts ID, --ngram ID
@@ -23,6 +23,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "con
 import variants  # noqa: E402  (python/convert/variants.py: the standard library only)
 
 REPOS = {
+    "deepseek": "jalenluorion/DeepSeek-V4.1-Flash-prefetchable-store",
     "35b": "jalenluorion/Qwen3.6-35B-A3B-prefetchable-store",
     "inkling": "jalenluorion/Inkling-2-Mini-prefetchable-store",
     "180b": "jalenluorion/Qwen3.8-Flash-Next-prefetchable-store",
@@ -32,7 +33,7 @@ REPOS = {
 
 def main():
     ap = argparse.ArgumentParser(prog="python/fetch.py", description=__doc__.split("\n")[0])
-    ap.add_argument("model", help="35b | inkling | 180b | qwen4, or a weight repo id (owner/name)")
+    ap.add_argument("model", help="35b | inkling | 180b | qwen4 | deepseek, or a weight repo id (owner/name)")
     ap.add_argument("dir", nargs="?", default="model", help="where the files go (default: model)")
     ap.add_argument("--profile", default="mac", help="the manifest profile whose files to fetch (default: mac)")
     ap.add_argument("--list", action="store_true", help="print the files and their total size, download nothing")
@@ -58,14 +59,27 @@ def main():
     if a.experts or a.ngram:  # the profile reads the variants: their files in its list, the selection in the local manifest
         variants.select(manifest, a.profile, experts=a.experts, ngram=a.ngram)
     parts = profiles[a.profile].get("parts") or []
-    total = sum(p["bytes"] for p in parts)
-    print(f"{repo}, profile {a.profile}: {len(parts)} files, {total / 1e9:.2f} GB")
+    known = [p["bytes"] for p in parts if p.get("bytes") is not None]
+    total = sum(known)
+    unknown = len(parts) - len(known)
+    print(f"Repository: {repo}\nFamily: {manifest.get('family', 'unspecified')}\nProfile: {a.profile}")
+    print(f"Files: {len(parts)}; {'known size' if unknown else 'total size'}: {total / 1e9:.2f} GB ({total / 2**30:.2f} GiB)"
+          + (f"; {unknown} file sizes not published" if unknown else ""))
     if a.list:
+        print("Available profiles: " + ", ".join(profiles))
+        profile = profiles[a.profile]
+        print(f"Default mode: {profile.get('mode', 'engine default')}; resident: {profile.get('resident', 'engine default')}")
+        for mode in ("exact", "fast"):
+            spec = dict((manifest.get("modes") or {}).get(mode) or {})
+            spec.update((profile.get("modes") or {}).get(mode) or {})
+            print(f"  {mode}: {spec.get('engine', 'engine default')}")
         for p in parts:
-            print(f"  {p['bytes'] / 1e9:9.3f} GB  {p['path']}")
+            size = f"{p['bytes'] / 1e9:9.3f} GB" if p.get("bytes") is not None else "  unknown GB"
+            print(f"  {size}  {p['path']}")
+        print("No model weights downloaded (the manifest may be cached from the Hub).")
         return
     snapshot_download(repo, local_dir=a.dir, allow_patterns=[p["path"] for p in parts] + ["moved-store.json"])
-    short = [p["path"] for p in parts if not os.path.exists(os.path.join(a.dir, p["path"])) or os.path.getsize(os.path.join(a.dir, p["path"])) != p["bytes"]]
+    short = [p["path"] for p in parts if not os.path.exists(os.path.join(a.dir, p["path"])) or (p.get("bytes") is not None and os.path.getsize(os.path.join(a.dir, p["path"])) != p["bytes"])]
     if short:
         sys.exit("incomplete: " + ", ".join(short[:8]) + (" ..." if len(short) > 8 else "") + "\nrun the same command again")
     if a.experts or a.ngram:

@@ -172,8 +172,8 @@ struct SettingsView: View {
         } footer: {
             Text((switching ? "Switching to \(modelShown.displayName)…\n" : "")
                  + (engineMode.wrappedValue == "fast"
-                    ? "Fast: replies come sooner. Answers can differ a little from the full model's.\nApplies the next time you open the app."
-                    : "Exact: answers identical to the full model's. Replies are slower.\nApplies the next time you open the app."))
+                    ? "Fast: uses the model’s speed preset. Answers can differ from Exact.\nApplies the next time you open the app."
+                    : "Exact: runs every selected expert with the installed weights. Replies may be slower.\nApplies the next time you open the app."))
         }
     }
 

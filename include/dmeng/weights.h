@@ -41,17 +41,17 @@ Mem mem_of(const std::string& s);  // "plain" | "mlock" | "purgeable" | "file"
 // One matrix [rows = outputs, cols = inputs] over stored bytes. The quantised kinds share the kernels' Fmt numbering.
 struct Weight {
   // AFF8S: AFF8 with its code bytes split into nibble planes in place (aff8s_split; the screened head, screen_head.h)
-  enum Kind : int { NONE = -1, AFF4 = 0, AFF8 = 1, NVFP4 = 2, MXFP8 = 3, BF16 = 4, F32 = 5, AFF8S = 6, FP8B = 7, AFF4_MSB2 = 8 };  // FP8B: kernels.h
+  enum Kind : int { NONE = -1, AFF4 = 0, AFF8 = 1, NVFP4 = 2, MXFP8 = 3, BF16 = 4, F32 = 5, AFF8S = 6, FP8B = 7, AFF4_MSB2 = 8, MXFP4 = 9 };  // FP8B: kernels.h
   Kind kind = NONE;
   int rows = 0, cols = 0;
   const uint8_t* c = nullptr;  // codes (quantised kinds)
-  const void* s = nullptr;     // scales: fp16 (affine), E4M3 (NVFP4), E8M0 (MXFP8), bf16 per 128 x 128 block (FP8B)
+  const void* s = nullptr;     // scales: fp16 (affine), E4M3 (NVFP4), UE8M0 (MXFP4/MXFP8), bf16 per 128 x 128 block (FP8B)
   const void* b = nullptr;     // fp16 biases (affine)
   const void* w = nullptr;     // bf16 or f32 values
   float gmul = 1.f;            // NVFP4 per-matrix global multiplier
   int srows = 0;               // AFF8S: the rows the split was laid out for (a view may cut rows; the layout keeps these)
   bool s32 = false;            // FP8B: fp32 block scales (else bf16)
-  bool quantised() const { return (kind >= AFF4 && kind <= MXFP8) || kind == AFF8S || kind == FP8B || kind == AFF4_MSB2; }  // needs a prepared XQ input
+  bool quantised() const { return (kind >= AFF4 && kind <= MXFP8) || kind == AFF8S || kind == FP8B || kind == AFF4_MSB2 || kind == MXFP4; }  // needs a prepared XQ input
   size_t bytes() const;                                             // bytes a full pass reads
 };
 
@@ -80,6 +80,7 @@ inline const uint8_t* aff8s_lo(const Weight& w, int r) {
 void kref_aff8(const Weight& w, int r0, int r1, const float* x, float* y);
 void kref_aff4(const Weight& w, int r0, int r1, const float* x, float* y);
 void kref_nvfp4(const uint8_t* codes, const uint8_t* sc, float gmul, int K, int r0, int r1, const float* x, float* y);
+void kref_mxfp4(const uint8_t* codes, const uint8_t* sc, int K, int r0, int r1, const float* x, float* y);
 void kref_mxfp8(const uint8_t* codes, const uint8_t* sc, int K, int r0, int r1, const float* x, float* y);
 void kref_fp8b(const uint8_t* codes, const void* sc, bool scale_f32, int K, int r0, int r1, const float* x, float* y);
 

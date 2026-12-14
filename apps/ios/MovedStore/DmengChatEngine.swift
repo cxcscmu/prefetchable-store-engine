@@ -509,12 +509,15 @@ final class DmengChatEngine: ChatEngine, @unchecked Sendable {
         // the readers' disk I/O one tier below the app's own on the phone, so the UI's page faults do not wait behind
         // queued expert reads
         o.readerIOLow = DmengLaunch.isPhone
-        #if SELFCHECK
-        if let x = SelfCheck.optsOverride { o.modelOptions = x }  // a lever's model options / run flags (this process only)
-        #endif
         if DmengLaunch.isPhone, let on = DmengLaunch.spareMemoryChoice {  // the switch, as an explicit override
             o.modelOptions = [o.modelOptions, "run:spare-mem=\(on ? 1 : 0)"].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ";")
         }
+        #if SELFCHECK
+        // Diagnostic flags come last so a saved UI preference cannot mask a lever.
+        if let x = SelfCheck.optsOverride {
+            o.modelOptions = [o.modelOptions, x].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ";")
+        }
+        #endif
         // run-ahead (while a step waits on a read, the next layer's router runs on the experts in memory and its reads are
         // issued; the real pass recomputes exactly): the profile's, both models (phone and phone-small: 8 picks, depth 1,
         // speculative work <= 0.2 x compute, none while every reader is busy, in Exact only)

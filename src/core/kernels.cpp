@@ -689,6 +689,51 @@ void mv_nvfp4(const uint8_t* codes, const uint8_t* sc, float gmul, int K, int r0
   else nv_rows_i16(codes, sc, post, K, r0, r1, x, y);
 }
 
+// ------------------------------------------------------------------------------------------------ MXFP4
+// UE8M0 includes 2^-127 (code 0); the reserved code 255 contributes zero.
+static inline float mx4_scale(uint8_t e) {
+  return e < 255 ? std::ldexp(1.f, (int)e - 127) : 0.f;
+}
+
+void kref_mxfp4(const uint8_t* codes, const uint8_t* sc, int K, int r0, int r1, const float* x, float* y) {
+  for (int r = r0; r < r1; r++) {
+    float sum = 0.f;
+    for (int j = 0; j < K; j++) {
+      const uint8_t c = codes[(size_t)r * (K / 2) + j / 2];
+      const float w = (0.5f * E2M1X2[(c >> (4 * (j & 1))) & 15]) * mx4_scale(sc[(size_t)r * (K / 32) + j / 32]);
+      sum += w * x[j];
+    }
+    y[r - r0] = sum;
+  }
+}
+
+template <Prec P>
+static void mx4_rows(const uint8_t* codes, const uint8_t* sc, int K, int r0, int r1, const XQ& x, float* y) {
+  const int8x16_t lut = vld1q_s8(E2M1X2);
+  for (int r = r0; r < r1; r++) {
+    float sum = 0.f;
+    for (int b = 0; b < K / XB; b++) {
+      const uint8_t* c = codes + (size_t)r * (K / 2) + 32 * b;
+      float32x4_t dots;
+      if constexpr (P == Prec::F16) dots = nv_block_f16(c, x.fp + XB * b, lut);
+      else dots = vcvtq_f32_s32(nv_block_int<P == Prec::I16>(c, x.hp + XB * b, x.lp + XB * b, lut));
+      // Each pair of 16-element dots shares one 32-element weight scale.
+      float32x2_t groups = vpadd_f32(vget_low_f32(dots), vget_high_f32(dots));
+      groups = vmul_n_f32(groups, P == Prec::F16 ? 0.5f : 0.5f * x.d[b]);
+      const uint8_t* scales = sc + (size_t)r * (K / 32) + 2 * b;
+      sum += vget_lane_f32(groups, 0) * mx4_scale(scales[0]);
+      sum += vget_lane_f32(groups, 1) * mx4_scale(scales[1]);
+    }
+    y[r - r0] = sum;
+  }
+}
+
+void mv_mxfp4(const uint8_t* codes, const uint8_t* sc, int K, int r0, int r1, const XQ& x, float* y) {
+  if (x.prec == Prec::F16) mx4_rows<Prec::F16>(codes, sc, K, r0, r1, x, y);
+  else if (x.prec == Prec::I8) mx4_rows<Prec::I8>(codes, sc, K, r0, r1, x, y);
+  else mx4_rows<Prec::I16>(codes, sc, K, r0, r1, x, y);
+}
+
 // ------------------------------------------------------------------------------------------------ MXFP8
 // eight E4M3 codes (int8) -> fp16 x 2^-8: sign-extend, shift the 7 magnitude bits into place, clear bit 14
 static inline float16x8_t e4m3x8_f16(int8x8_t v) {

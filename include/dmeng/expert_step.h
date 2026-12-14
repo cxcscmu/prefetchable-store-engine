@@ -33,7 +33,7 @@ enum : unsigned {
 struct ExpertStep {
   Pool* pool = nullptr;
   int IA = 0, H = 0;  // activation row stride (the largest intermediate size), hidden size
-  bool ref = false, softcap_act = false;
+  bool ref = false, softcap_act = false, clamped_act = false;
   float gcap = 0.f, ucap = 0.f;
   const XQ* xq = nullptr;  // the step's input, quantised; xf: the same in fp32
   const float* xf = nullptr;

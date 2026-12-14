@@ -55,6 +55,7 @@ size_t Weight::bytes() const {
     case AFF4:
     case AFF4_MSB2: return (size_t)rows * cols / 2 + (size_t)rows * (cols / 64) * 4;
     case NVFP4: return (size_t)rows * cols / 2 + (size_t)rows * (cols / 16);
+    case MXFP4: return (size_t)rows * cols / 2 + (size_t)rows * (cols / 32);
     case MXFP8: return (size_t)rows * cols + (size_t)rows * (cols / 32);
     case FP8B: return (size_t)rows * cols + (size_t)(rows / 128) * (cols / 128) * (s32 ? 4 : 2);
     case BF16: return (size_t)rows * cols * 2;
@@ -88,6 +89,10 @@ void mv(const Weight& w, int r0, int r1, const XQ* xq, const float* xf, float* y
     case Weight::NVFP4:
       if (ref && xf) kref_nvfp4(w.c, (const uint8_t*)w.s, w.gmul, w.cols, r0, r1, xf, y);
       else mv_nvfp4(w.c, (const uint8_t*)w.s, w.gmul, w.cols, r0, r1, *xq, y);
+      break;
+    case Weight::MXFP4:
+      if (ref && xf) kref_mxfp4(w.c, (const uint8_t*)w.s, w.cols, r0, r1, xf, y);
+      else mv_mxfp4(w.c, (const uint8_t*)w.s, w.cols, r0, r1, *xq, y);
       break;
     case Weight::MXFP8:
       if (ref && xf) kref_mxfp8(w.c, (const uint8_t*)w.s, w.cols, r0, r1, xf, y);

@@ -1520,8 +1520,8 @@
    "engine": "lossless"
   },
   "fast": {
-   "definition": "The model's own router still picks. A picked expert that is not in memory is read and waited for if its routing weight is over 0.15, and waited for if its read is already in flight; otherwise it is left out (no substitute, no renormalisation). No cap on the weight left out per step. Router names are on.",
-   "engine": "approx:drop:w=0.15",
+   "definition": "Paper-2 Babel-verified fast preset: sticky reuse, dynamic expert selection (dynk), and two-plane execution where configured; measured loss strictly below W3_g64 on the verification workload. Profile overrides still apply; this is not lossless.",
+   "engine": "approx:drop:w=0.15:beta=0.35:depth=1:unbiasw=1:dynk=0.72",
    "wait_if": {
     "routing_weight_over": 0.15,
     "read_in_flight": true

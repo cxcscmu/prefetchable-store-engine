@@ -371,14 +371,16 @@ void Core::route(const MoeView& v, int step) {
     for (int e = 0; e < NE; e++) zsum += std::exp((double)(lg[e] - mx));
     mx_ = mx;
     zsum_ = zsum;
-    shw_ = v.shared ? sigm(lg[NE]) : 0.f;
+    shw_ = v.shared ? (v.sh_scalar_gate ? sigm(lg[NE]) : 1.f) : 0.f;
   } else {
     // sigmoid scores (the stable form), top-K of score + bias (ties: lower index), renormalised x route scale
     const int L = mi.step_layer[step];
     for (int e = 0; e < NE; e++) {
       float yv = 1.f / (1.f + std::exp(std::fabs(lg[e])));
       sc[e] = lg[e] < 0 ? yv : 1.f - yv;
-      bz[e] = sc[e] + v.router_bias[e];
+      if (v.rule == MoeView::SQRTSOFTPLUS_BIAS_TOPK_SCALED)
+        sc[e] = std::sqrt(lg[e] > 20.f ? lg[e] : std::log1pf(std::exp(lg[e])));
+      bz[e] = sc[e] + (v.router_bias ? v.router_bias[e] : 0.f);
       if (do_sticky) {
         const int s = cache.slot_of(L, e);
         if (s >= 0 && cache.ready(L, s)) bz[e] += bL;
@@ -386,7 +388,7 @@ void Core::route(const MoeView& v, int step) {
     }
     std::partial_sort(ord.begin(), ord.begin() + K, ord.end(),
                       [&](int a, int b) { return bz[a] > bz[b] || (bz[a] == bz[b] && a < b); });
-    shw_ = 0.f;
+    shw_ = v.shared ? (v.sh_scalar_gate ? sigm(lg[NE]) : 1.f) : 0.f;
   }
   for (int j = 0; j < K; j++) pk[j] = forced ? force[((size_t)pos * steps + step) * K + j] : ord[j];
   weights(v, pk, K, w);
@@ -434,7 +436,7 @@ struct ExpCtx {
     int inter, so;
   } j[MAXK + 1];
   int n, IA, H;
-  bool ref, softcap_act;
+  bool ref, softcap_act, clamped_act;
   float gcap, ucap;
   unsigned arms;
   const XQ* xq;
@@ -474,7 +476,13 @@ inline int gu_chunk_pub(ExpCtx& X, int ch, float* g, float* u, float* av) {
     mv(*J.gu, j0, j0 + XB, X.xq, X.xf, g, X.ref);
     mv(*J.up, j0, j0 + XB, X.xq, X.xf, u, X.ref);
   }
-  if (fused && X.softcap_act) {
+  if (X.clamped_act) {
+    for (int j = 0; j < XB; j++) {
+      const float gg = std::min(fused ? g[2 * j] : g[j], X.gcap);
+      const float uu = std::clamp(fused ? g[2 * j + 1] : u[j], -X.ucap, X.ucap);
+      av[j] = silu(gg) * uu;
+    }
+  } else if (fused && X.softcap_act) {
     for (int j = 0; j < XB; j++) {
       const float gg = g[2 * j], uu = g[2 * j + 1];
       av[j] = softcap(gg, X.gcap) * sigm(gg) * softcap(uu, X.ucap);
@@ -512,7 +520,13 @@ inline int gu_chunk(ExpCtx& X, int ch, float* g, float* u) {  // returns the chu
     mv(*J.up, j0, j0 + XB, X.xq, X.xf, u, X.ref);
   }
   if (!(X.arms & STEP_NOACT)) {
-    if (fused && X.softcap_act) {  // the activation loops are kept apart so each one vectorises as the originals did
+    if (X.clamped_act) {
+      for (int j = 0; j < XB; j++) {
+        const float gg = std::min(fused ? g[2 * j] : g[j], X.gcap);
+        const float uu = std::clamp(fused ? g[2 * j + 1] : u[j], -X.ucap, X.ucap);
+        a[j0 + j] = silu(gg) * uu;
+      }
+    } else if (fused && X.softcap_act) {  // the activation loops are kept apart so each one vectorises as the originals did
       for (int j = 0; j < XB; j++) {
         const float gg = g[2 * j], uu = g[2 * j + 1];
         a[j0 + j] = softcap(gg, X.gcap) * sigm(gg) * softcap(uu, X.ucap);
@@ -625,6 +639,7 @@ void expert_step(const ExpertStep& s, const ExpertJob* jobs, int n) {
   X.H = s.H;
   X.ref = s.ref;
   X.softcap_act = s.softcap_act;
+  X.clamped_act = s.clamped_act;
   X.gcap = s.gcap;
   X.ucap = s.ucap;
   X.arms = s.arms;
@@ -677,6 +692,7 @@ void Core::run_experts(ExpJob* jobs, int n, const MoeView& v, const float* x) {
   s.H = H;
   s.ref = o.ref;
   s.softcap_act = v.act == MoeView::SOFTCAP_SWIGLU;
+  s.clamped_act = v.act == MoeView::CLAMPED_SWIGLU;
   s.gcap = v.gate_cap;
   s.ucap = v.up_cap;
   s.xq = &xin.q;
@@ -877,7 +893,7 @@ void Core::moe_step(int step, const float* x, float* y, const MoeView& v) {
   static thread_local std::vector<Job> jobs;
   jobs.clear();
   jobs.push_back({v.router, &xin.q, x, lg.data()});
-  if (v.shared) jobs.push_back({v.sh_scalar_gate, &xin.q, x, lg.data() + NE});
+  if (v.shared && v.sh_scalar_gate) jobs.push_back({v.sh_scalar_gate, &xin.q, x, lg.data() + NE});
   if (hook) hook->router_rows(*this, step, x, jobs);
   {  // the MoE input's quantisation (the experts' input) inside the router's fork-join
     XBuf* qs[1] = {&xin};
@@ -1288,11 +1304,14 @@ void Core::approx(int step, const float* x, float* y, const MoeView& v) {
       ds = q < 0.25 ? 0.5 : (q < 0.50 ? 1.0 : (q < 0.75 ? 1.5 : 1.0));
     }
     const double tau_L = std::min(0.995, ns.dynk_thr / std::max(0.5, ds));
+    double w_tot = 0;
+    for (int j = 0; j < K; j++) w_tot += pwl[j];
+    if (w_tot <= 0) w_tot = wscale;
     double csum = 0;
     int kd = 0;
     for (int j = 0; j < k_eff; j++) {
-      if (csum >= tau_L && kd > 0) break;
-      csum += pwl[j] / wscale;
+      if (csum >= tau_L * w_tot && kd > 0) break;
+      csum += pwl[j];
       kd++;
     }
     k_eff = std::max(1, kd);

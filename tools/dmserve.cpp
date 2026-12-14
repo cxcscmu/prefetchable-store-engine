@@ -143,9 +143,13 @@ struct Args {
 
 static const char* HELP_SHORT = R"(usage: dmserve --model DIR [options]   (the model worker; python/serve/dmserve.py is the HTTP server)
 
+  Supported families: qwen3_5_moe, inkling2_loop, qwen4_exp, qwen4_moe, deepseek_v41
+
   --model DIR            the model folder, as downloaded from the Hub
-  --mode exact|fast      exact: generated tokens never depend on the cache, the routers or timing (the Mac's default);
-                         fast: a picked expert that is not in memory and has a small routing weight is left out
+  --mode exact|fast      exact: 100% lossless execution of the selected weights (no additional quantization loss);
+                         fast: Paper-2 research stack: sticky + dynk + 2-plane where configured;
+                         Babel-verified presets: strictly < W3_g64 loss on the evaluation workload
+                         (default: the profile's; profile overrides apply)
   --profile mac|phone|phone-small   default: chosen from the device (macOS: mac)
   --cache-gb G|auto      expert cache size in GB (default auto: from free memory, follows memory pressure)
   --drafts 0|1           draft and verify, greedy and sampled requests, exact and fast mode (default: the profile's, off)

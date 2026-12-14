@@ -805,8 +805,8 @@
    "engine": "lossless"
   },
   "fast": {
-   "definition": "The model's own router still picks. The picked experts that are not in memory are read, heaviest first, until those left weigh at most 0.13 of the step's routing weight; those are left out (no substitute, no renormalisation). A light pick whose read is in flight is not waited for. Router names are on.",
-   "engine": "approx:drop:w=0.13:mass=0.13:late=-1",
+   "definition": "Paper-2 Babel-verified fast preset: sticky reuse, dynamic expert selection (dynk), and two-plane execution where configured; measured loss strictly below W3_g64 on the verification workload. Profile overrides still apply; this is not lossless.",
+   "engine": "approx:drop:w=0.12:mass=0.13:late=-1:beta=0.35:depth=1:unbiasw=1:dynk=0.72",
    "read_if": {
     "missing_routing_weight_over": 0.13,
     "order": "heaviest missing pick first"
