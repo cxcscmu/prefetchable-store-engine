@@ -927,7 +927,7 @@ bool Flash::verify(State& st,const int32_t* ids,int n,Want want) {
   ver.want=want; ver.pos0=s.pos; ver.n=0; ver.live=false;
   const double r0=core->t.bytes_res;
   const bool prev_fast=pf_fast;
-  bool fast=po.fast && core->ns.on && !ref && n>=2;
+  bool fast=po.fast && core->ns.on && !ref && n>=16;
   if(fast && !gpu.half()) {
     bool handled=false; std::string e;
     if(!prefill_option("prefill_fast","1",po,gpu,R.base,R.size,core,handled,e)) fast=false;

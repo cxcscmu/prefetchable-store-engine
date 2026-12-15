@@ -780,7 +780,7 @@ bool Flash::verify(State& s0, const int32_t* ids, int n, Want want) {
   W8.pos0 = S->pos;
   const bool prev_fast = px.fast;
   const int prev_mb = px.moe_block;
-  bool fast = po.fast && core->ns.on && !ref && n >= 2;
+  bool fast = po.fast && core->ns.on && !ref && n >= 16;
   if (fast && !gpu.half()) {
     bool handled = false;
     std::string e;

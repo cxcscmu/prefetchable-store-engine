@@ -1,0 +1,25 @@
+{
+  "model": "Qwen/Qwen4-35B-A3B",
+  "exact_nll": 2.0849505253071143,
+  "n_tok": 1146,
+  "runs": [
+    {
+      "name": "p2_dynk0.80_beta0.15_unbiasw1",
+      "kl": 0.08729,
+      "dnll": -0.00223,
+      "top1": 0.89791
+    },
+    {
+      "name": "p2_dynk0.80_beta0.15_unbiasw1_rescomp",
+      "kl": NaN,
+      "dnll": NaN,
+      "top1": 0.0
+    },
+    {
+      "name": "p2_dynk0.72_beta0.35_unbiasw1_rescomp",
+      "kl": NaN,
+      "dnll": NaN,
+      "top1": 0.0
+    }
+  ]
+}

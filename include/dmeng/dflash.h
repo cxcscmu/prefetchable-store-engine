@@ -1,0 +1,68 @@
+// Parallel 5-layer DFlash block-diffusion drafter (DMDF1 binary format).
+// Shares the target model's embed_row() and head_argmax() (zero duplicate vocab weights).
+#pragma once
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <vector>
+
+#include "dmeng/draft.h"
+#include "dmeng/weights.h"
+
+namespace dm {
+
+class DFlashSource : public DraftSource {
+ public:
+  static constexpr int NB = 6;
+  DFlashSource() { timed = true; }
+
+  bool load(const std::string& path, int H_model, Pool* pool, std::string& err);
+
+  std::function<const float*()> hidden;            // post-norm final hidden state of last committed pos
+  std::function<bool(int32_t, float*)> embed;      // embedding row [H]
+  std::function<int(const float*, float*)> head;   // target head_argmax(h, &conf)
+  std::function<double(int)> est;                  // Drafter::est(n)
+
+  // Optional 5-layer tapped hidden states [n_tap * H] appended per committed token.
+  void push_ctx(const float* tapped_hs);
+  void reset_ctx() { ctx_pos_ = 0; }
+
+  const char* name() const override { return "dflash"; }
+  int buckets() const override { return NB; }
+  bool ask(const std::vector<int32_t>& hist, double best_gain) override;
+  bool propose(const std::vector<int32_t>& hist, int max, Draft& d) override;
+  void outcome(const DraftCtl& ctl, int l, double gain, bool chosen, int accepted, double step_ms) override;
+  void restart() override { ctx_pos_ = 0; }
+  bool whole_plain() const override { return true; }
+
+  // Run one forward pass (used by propose and unit check).
+  int run(int32_t anchor_tok, int block_w, int32_t* out, float* conf);
+
+  int n_layers = 0, n_tap = 0, H = 0, NH = 0, inter = 0, block_len = 0, n_moe = 0, n_exp = 0;
+  uint32_t flags = 0;
+  std::vector<int32_t> tap_ids;
+  size_t weight_bytes() const;
+  std::string stats_json() const;
+
+  long runs = 0, offers = 0, accepted_tot = 0, drafted_tot = 0;
+  double ms_total = 0.0;
+
+ private:
+  struct Layer {
+    std::vector<float> n1, n2;
+    OwnedAff8 q, k, v, o, g, u, d;
+  };
+  OwnedAff8 tap_proj_, union_proj_;
+  std::vector<float> mask_emb_, pos_emb_, norm_;
+  std::vector<Layer> layers_;
+  Pool* pool_ = nullptr;
+  XBuf xh_, xtap_, xinter_;
+  std::vector<XBuf> xw_;
+  std::vector<std::vector<float>> ctx_k_, ctx_v_;  // [n_layers][MAX_CTX * H] cached context K/V
+  static constexpr int MAX_CTX = 64;
+  int ctx_pos_ = 0;
+  double cal_[NB] = {0.40, 0.55, 0.65, 0.78, 0.88, 0.96};
+  static int bin(double p);
+};
+
+}  // namespace dm

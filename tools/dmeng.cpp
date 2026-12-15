@@ -26,6 +26,7 @@
 #include <sstream>
 
 #include "dmeng/address.h"
+#include "dmeng/dflash.h"
 #include "dmeng/draft.h"
 #include "dmeng/model.h"
 #include "dmeng/presets.h"
@@ -256,7 +257,7 @@ struct Args {
   std::string draft_cost;
   double draft_margin = 0.05;
   double prefill_gpu_frac = 0, prefill_gpu_experts = 0;
-  std::string xtok, xtok_bg, skeleton, draft_light, draft_light_dump;
+  std::string xtok, xtok_bg, skeleton, draft_light, draft_light_dump, dflash_path;
   int draft_light_q8 = 1, draft_light_backoff = 1;
   double draft_light_thr = 0;
   int verify_check = 0;
@@ -519,6 +520,7 @@ int main(int argc, char** argv) {
     else if (k == "--skeleton") a.skeleton = v();
     else if (k == "--comp-ram") a.comp_ram = std::stoi(v());
     else if (k == "--draft-light") a.draft_light = v();
+    else if (k == "--dflash") a.dflash_path = v();
     else if (k == "--draft-light-q8") a.draft_light_q8 = std::stoi(v());
     else if (k == "--draft-light-thr") a.draft_light_thr = std::stod(v());
     else if (k == "--draft-light-dump") a.draft_light_dump = v();
@@ -1298,6 +1300,22 @@ int main(int argc, char** argv) {
     const bool head_src = a.draft == "head" || a.draft == "both";
     LightHeadSource lh;
     int light_li = -1;  // the last committed position's index in the last pass (-1: a single step)
+    DFlashSource df;
+    const char* df_env = getenv("DMENG_DFLASH_PATH");
+    const std::string df_file = !a.dflash_path.empty() ? a.dflash_path : (df_env && *df_env ? std::string(df_env) : "");
+    if (!df_file.empty()) {
+      std::string e2;
+      if (!df.load(df_file, mi.hidden, C.pool.get(), e2)) return die("dflash", e2);
+      df.hidden = [&]() { return M->final_hidden(-1); };
+      df.embed = [&](int32_t t, float* o) { return M->embed_row(t, o); };
+      df.head = [&](const float* z, float* c) { return M->head_argmax(z, c); };
+      df.est = [&](int n) { return dr.est_whole(n); };
+      dr.extra.push_back(&df);
+      if (dr.o.mode == "none") dr.o.mode = "lookup";
+      if (dr.o.max < df.block_len - 1) dr.o.max = std::min(7, df.block_len - 1);
+      fprintf(stderr, "dmeng: loaded DFlash %s (%dx%d, block=%d, %.1f MB)\n",
+              df_file.c_str(), df.n_layers, df.H, df.block_len, df.weight_bytes() / 1e6);
+    }
     if (!a.draft_light.empty()) {
       std::string e2;
       if (!lh.load(a.draft_light, mi.hidden, C.pool.get(), a.draft_light_q8 != 0, e2)) return die("draft light", e2);
@@ -1368,6 +1386,9 @@ int main(int argc, char** argv) {
         record();
       }
     }
+    if (df_file.empty() == false) {
+      if (const float* hf = M->final_hidden(-1); hf && df.n_tap == 1) df.push_ctx(hf);
+    }
     const double prefill_s = ms_since(tp) / 1000;
     if (!a.dump_logits.empty()) {  // --dump-logits F (generation): the logits after the prompt, float32 (the first token's)
       if (FILE* f = fopen(a.dump_logits.c_str(), "wb")) {
@@ -1412,9 +1433,11 @@ int main(int argc, char** argv) {
       ModelTarget(Model& m, State& s, Want w_) : M(m), S(s), w(w_) {}
       int pos() const override { return S.pos; }
       int* li = nullptr;
+      DFlashSource* dfp = nullptr;
       void step(int id) override {
         M.step(S, id, w);
         if (li) *li = -1;
+        if (dfp && dfp->n_tap == 1) dfp->push_ctx(M.final_hidden(-1));
       }
       const float* logits() const override { return M.logits().data(); }
       bool verify(const int* ids, int n) override { return M.verify(S, (const int32_t*)ids, n, w); }
@@ -1422,9 +1445,12 @@ int main(int argc, char** argv) {
       void commit(int a2) override {
         M.commit(S, a2);
         if (li) *li = a2 - 1;
+        if (dfp && dfp->n_tap == 1)
+          for (int i = 0; i < a2; i++) dfp->push_ctx(M.final_hidden(i));
       }
     } tgt(*M, *S, want);
     tgt.li = &light_li;
+    if (!df_file.empty()) tgt.dfp = &df;
     std::string vcheck_json;
     if (a.verify_check > 0) {
       // reference: N single steps from the state after the prompt; then the same tokens through verify passes

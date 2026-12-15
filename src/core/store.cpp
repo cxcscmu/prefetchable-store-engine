@@ -785,7 +785,7 @@ bool Cache::init(int NL_, int NE_, int K_, const std::vector<int>& step_layer_, 
   ev_pf.assign((size_t)NL * NE, 0);
   pred.assign((size_t)NL * NE, -1.f);
   const char* tp_env = getenv("DMENG_2PLANE_DIR");
-  const bool tp_ok = tp_env && *tp_env && npools > 0;
+  const bool tp_ok = tp_env && *tp_env && npools > 0 && mode != Mem::FILE;
   tp_layer.assign(NL, 0);
   two_plane = false;
   int tp_id = -1;  // the plane map every 2-plane layer shares (the first one found)
@@ -796,7 +796,9 @@ bool Cache::init(int NL_, int NE_, int K_, const std::vector<int>& step_layer_, 
   for (int L = 0; L < NL; L++) {
     snprintf(buf, sizeof buf, layer_file.c_str(), L);
     std::string rel = L < (int)layer_paths.size() ? layer_paths[L] : std::string(buf);
-    std::string p = dir + "/" + rel;
+    const std::string orig_p = dir + "/" + rel;
+    std::string p = orig_p;
+    std::string tp_slab_p;
     if (tp_ok) {
       std::string tp_p = std::string(tp_env) + "/" + rel;
       if (access(tp_p.c_str(), R_OK) != 0) {
@@ -813,7 +815,8 @@ bool Cache::init(int NL_, int NE_, int K_, const std::vector<int>& step_layer_, 
         const int id = have && m.rec == prec && m.p1 > 0 ? tp_intern(m) : -1;
         if (id >= 0 && (tp_id < 0 || id == tp_id)) {
           tp_id = id;
-          p = tp_p;
+          if (prob_slots_ > 0) tp_slab_p = tp_p;  // under probation: fmap/fds[L] stay on orig_p, fds_nc[L] reads 2-plane
+          else p = tp_p;
           tp_layer[L] = 1;
           two_plane = true;
         } else if (!tp_refused++) {
@@ -835,9 +838,10 @@ bool Cache::init(int NL_, int NE_, int K_, const std::vector<int>& step_layer_, 
     fcntl(fd, F_RDAHEAD, 0);
     fds.push_back(fd);
     if (under) {  // the spare tier: a second descriptor, F_NOCACHE, for slab reads (DMA into the slab, the file cache untouched)
-      const int fd2 = open(p.c_str(), O_RDONLY);
+      const std::string& nc_p = tp_slab_p.empty() ? orig_p : tp_slab_p;
+      const int fd2 = open(nc_p.c_str(), O_RDONLY);
       if (fd2 < 0) {
-        err = "cannot open " + p;
+        err = "cannot open " + nc_p;
         return false;
       }
       fcntl(fd2, F_NOCACHE, 1);
@@ -1168,6 +1172,7 @@ void Cache::promote_settle() {
       continue;
     }
     tab[(size_t)pr.k] = pr.v;
+    if (two_plane && tp_layer[L]) tp_tier[layer_pool[L]][pr.v] = 2;
     hz_enter(L, pr.v, e);
     rd.drop_pages(pr.k, src, S.rec);  // one place: the slab
     st.n_promoted++;

@@ -339,18 +339,44 @@ void Core::moe_chunk(int step, int n, const float* const* x, float* const* y, co
     C.keep.assign((size_t)n * K, 0);
     if (step == 0 || (int)C.wtok.size() != n) C.wtok.assign(n, 0.0);
     keep = C.keep.data();
-    const int k_eff = (ns.k1 > 0 && ns.k1 < K) ? ns.k1 : K;
+    const int k_base = (ns.k1 > 0 && ns.k1 < K) ? ns.k1 : K;
     const float wscale = v.rule == MoeView::SOFTMAX_TOPK_RENORM ? 1.f : v.route_scale;
+    std::vector<int> keff(n, k_base);
+    if (ns.dynk_thr > 0) {
+      double ds = 1.0;
+      if (ns.sticky_depth) {
+        const double q = (double)L / std::max(1, mi.layers);
+        ds = q < 0.25 ? 0.5 : (q < 0.50 ? 1.0 : (q < 0.75 ? 1.5 : 1.0));
+      }
+      const double tau_L = std::min(0.995, ns.dynk_thr / std::max(0.5, ds));
+      for (int i = 0; i < n; i++) {
+        const float* w = C.pw.data() + (size_t)i * K;
+        double w_tot = 0;
+        for (int j = 0; j < K; j++) w_tot += w[j];
+        if (w_tot <= 0) w_tot = wscale;
+        double csum = 0;
+        int kd = 0;
+        for (int j = 0; j < k_base; j++) {
+          if (csum >= tau_L * w_tot && kd > 0) break;
+          csum += w[j];
+          kd++;
+        }
+        keff[i] = std::max(1, kd);
+      }
+    }
     std::vector<uint8_t> rd(NE, 0), shared(NE, 0);  // shared: positions choosing the expert (:bdrop=1; capped at 2)
     if (ns.bdrop && n > 1)
-      for (size_t r = 0; r < (size_t)n * K; r++)
-        if ((int)(r % K) < k_eff && shared[C.pk[r]] < 2) shared[C.pk[r]]++;
+      for (int i = 0; i < n; i++)
+        for (int j = 0; j < keff[i]; j++) {
+          const int e = C.pk[(size_t)i * K + j];
+          if (shared[e] < 2) shared[e]++;
+        }
     for (int i = 0; i < n; i++) {
       const int32_t* pk = C.pk.data() + (size_t)i * K;
       const float* w = C.pw.data() + (size_t)i * K;
       bool must[MAXK] = {false}, miss[MAXK] = {false};
       double mass = 0;
-      for (int j = 0; j < k_eff; j++) {
+      for (int j = 0; j < keff[i]; j++) {
         if (cache.slot_for_use(L, pk[j]) >= 0) continue;
         miss[j] = true;
         const double f = w[j] / wscale;
@@ -359,13 +385,13 @@ void Core::moe_chunk(int step, int n, const float* const* x, float* const* y, co
       }
       while (mass > ns.read_mass) {
         int b = -1;
-        for (int j = 0; j < k_eff; j++)
+        for (int j = 0; j < keff[i]; j++)
           if (miss[j] && !must[j] && (b < 0 || w[j] > w[b])) b = j;
         if (b < 0) break;
         must[b] = true;
         mass -= w[b] / wscale;
       }
-      for (int j = 0; j < k_eff; j++) {
+      for (int j = 0; j < keff[i]; j++) {
         if (!miss[j] || must[j]) keep[(size_t)i * K + j] = 1;
         if (must[j]) rd[pk[j]] = 1;
       }
@@ -373,7 +399,7 @@ void Core::moe_chunk(int step, int n, const float* const* x, float* const* y, co
     for (int i = 0; i < n; i++)
       for (int j = 0; j < K; j++) {
         const size_t r = (size_t)i * K + j;
-        if (j < k_eff && !keep[r] && rd[C.pk[r]]) keep[r] = 1;
+        if (j < keff[i] && !keep[r] && rd[C.pk[r]]) keep[r] = 1;
         if (!keep[r]) {
           const double f = C.pw[r] / wscale;
           S.n_miss++;

@@ -2529,7 +2529,7 @@ bool Inkling::verify(State& s0, const int32_t* ids, int n, Want want) {
   const double r0 = T->bytes_res;
   ver_hb_full_ = 0;
   const bool prev_fast = pf_fast;
-  bool fast = po.fast && core->ns.on && !ref && n >= 2;
+  bool fast = po.fast && core->ns.on && !ref && n >= 16;
   if (fast && !gpu.half()) {
     bool handled = false;
     std::string e;
