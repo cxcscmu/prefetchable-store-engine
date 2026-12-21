@@ -191,7 +191,8 @@ void Core::moe_chunk(int step, int n, const float* const* x, float* const* y, co
   }
   if (!ch_) ch_ = std::make_shared<Chunk>();
   Chunk& C = *ch_;
-  const int L = mi.step_layer[step], pass = mi.step_pass[step], R = K + 1;
+  const int L = mi.step_layer[step], R = K + 1;
+  (void)mi.step_pass[step];
   const ExpertFormat& F = mi.formats[mi.layer_fmt[L]];
   const int IA = std::max(I_, sh_inter_);
   if (C.n < n) {  // per-position buffers, grown as wider chunks come
@@ -199,6 +200,7 @@ void Core::moe_chunk(int step, int n, const float* const* x, float* const* y, co
     for (int i = C.n; i < n; i++) C.xin[i].init(H, o.prec);
     C.n = n;
   }
+  for (int i = 0; i < n; i++) C.xin[i].q.prec = o.prec;
   // the CPU path's per-row buffers (not the GPU's half path, which keeps its own): grown when that path runs
   auto cpu_rows = [&]() {
     if (C.act.size() < (size_t)n * R) {
@@ -206,6 +208,7 @@ void Core::moe_chunk(int step, int n, const float* const* x, float* const* y, co
       C.act.resize((size_t)n * R);
       for (size_t i = a0; i < (size_t)n * R; i++) C.act[i].init(IA, o.prec);
     }
+    for (size_t i = 0; i < (size_t)n * R; i++) C.act[i].q.prec = o.prec;
     C.actf.resize((size_t)n * R * IA);
     C.eout.resize((size_t)n * R * H);
   };
@@ -234,7 +237,6 @@ void Core::moe_chunk(int step, int n, const float* const* x, float* const* y, co
   } else if (step == 0) {
     chunk_xn = 0;
   }
-  auto t0 = clk::now();
   stage_mark(ST_MOE_ROUTER);
   // ---- the released router of every position (the single step's rows and rule)
   {
@@ -253,279 +255,12 @@ void Core::moe_chunk(int step, int n, const float* const* x, float* const* y, co
     if (nh) nh->chunk_rows(*this, step, n, xq.data(), x, jr);  // the routers' rows for a later step, same fork-join
     run_rows_n(*pool, jr.data(), (int)jr.size(), 16, o.ref, &t.bytes_res);
   }
-  const bool do_sticky = ns.on && ns.sticky_beta > 0 && !(force && pos < force_n);
-  const bool unbias_w = do_sticky && ns.sticky_unbiasw != 0;
-  float bL = 0.f;
-  if (do_sticky) {
-    const float scale = !ns.sticky_depth ? 1.0f :
-        (L < mi.layers / 4 ? 0.70f : L < mi.layers / 2 ? 0.85f : L < (3 * mi.layers) / 4 ? 1.35f : 1.00f);
-    bL = (float)(ns.sticky_beta * scale);
-  }
-  parallel_for(*pool, n, [&](int i) {  // each position's own routing
-    float* lg_ = C.lg.data() + (size_t)i * (NE + 1);
-    float* sc_ = C.sc.data() + (size_t)i * NE;
-    float* bz_ = C.bz.data() + (size_t)i * NE;
-    int32_t* pk = C.pk.data() + (size_t)i * K;
-    float* w = C.pw.data() + (size_t)i * K;
-    static thread_local std::vector<int> ord_;
-    static thread_local std::vector<float> lg_raw_;
-    ord_.resize(NE);
-    for (int e = 0; e < NE; e++) ord_[e] = e;
-    if (v.rule == MoeView::SOFTMAX_TOPK_RENORM) {  // = Core::route
-      if (do_sticky) {
-        if (unbias_w) lg_raw_.assign(lg_, lg_ + NE);
-        for (int e = 0; e < NE; e++) {
-          const int s = cache.slot_of(L, e);
-          if (s >= 0 && cache.ready(L, s)) lg_[e] += bL;
-        }
-      }
-      std::partial_sort(ord_.begin(), ord_.begin() + K, ord_.end(), [&](int a, int b) { return lg_[a] > lg_[b] || (lg_[a] == lg_[b] && a < b); });
-      if (do_sticky && unbias_w) std::copy(lg_raw_.begin(), lg_raw_.end(), lg_);
-      float mx = -INFINITY;
-      for (int e = 0; e < NE; e++) mx = std::max(mx, lg_[e]);
-      double zsum = 0;
-      for (int e = 0; e < NE; e++) zsum += std::exp((double)(lg_[e] - mx));
-      C.shw[i] = v.shared ? (v.sh_scalar_gate ? sigm(lg_[NE]) : 1.f) : 0.f;
-      for (int j = 0; j < K; j++) pk[j] = ord_[j];
-      double s = 0;  // = Core::weights
-      for (int j = 0; j < K; j++) {
-        w[j] = (float)(std::exp((double)(lg_[pk[j]] - mx)) / zsum);
-        s += w[j];
-      }
-      if (v.renorm)
-        for (int j = 0; j < K; j++) w[j] = (float)(w[j] / s);
-    } else {
-      for (int e = 0; e < NE; e++) {
-        float yv = 1.f / (1.f + std::exp(std::fabs(lg_[e])));
-        sc_[e] = lg_[e] < 0 ? yv : 1.f - yv;
-        if (v.rule == MoeView::SQRTSOFTPLUS_BIAS_TOPK_SCALED)
-          sc_[e] = std::sqrt(lg_[e] > 20.f ? lg_[e] : std::log1pf(std::exp(lg_[e])));
-        bz_[e] = sc_[e] + (v.router_bias ? v.router_bias[e] : 0.f);
-        if (do_sticky) {
-          const int s = cache.slot_of(L, e);
-          if (s >= 0 && cache.ready(L, s)) bz_[e] += bL;
-        }
-      }
-      std::partial_sort(ord_.begin(), ord_.begin() + K, ord_.end(), [&](int a, int b) { return bz_[a] > bz_[b] || (bz_[a] == bz_[b] && a < b); });
-      C.shw[i] = v.shared ? (v.sh_scalar_gate ? sigm(lg_[NE]) : 1.f) : 0.f;
-      for (int j = 0; j < K; j++) pk[j] = ord_[j];
-      float ssum = 0;
-      for (int j = 0; j < K; j++) ssum += sc_[pk[j]];
-      for (int j = 0; j < K; j++) w[j] = sc_[pk[j]] / (ssum + 1e-20f) * v.route_scale;
-    }
-  });
-  if (pick_log)
-    for (int i = 0; i < n; i++) log_picks(pos + off + i, step, C.pk.data() + (size_t)i * K);
-  auto t1 = clk::now();
-  t.router += ms_between(t0, t1);
-  stage_mark(ST_MOE_CACHE);
-  // ---- the union: slots (hits pinned, misses read now)
-  C.ent.clear();
-  C.ent_of.assign(NE, -1);
-  C.xall_ok = false;
-  auto& S = cache.st;
-  const int reg = looped(step) ? 0 : 1;
-  auto& ut = used_tok[L];
-  // fast mode: the single step's leave-out rule (Core::approx) for every position, decided at the step's
-  // start. A pick held in memory (landed or in flight) is used; a missing pick is read now when its released weight is
-  // > read_w (then the largest missing until the position's missing weight is <= read_mass); a missing pick of lower
-  // weight is left out, unless another position of the pass reads that expert now (then it is in memory when computed,
-  // at no wait). Kept picks keep their released weights; nothing is substituted. With nothing left out the step is the
-  // lossless chunk's, bit for bit. :bdrop=1 (batch-aware): a missing pick two or more positions chose is read now whatever
-  // its weight at each (one read serves them all); the weight rules above apply to the misses of a single position.
-  const bool drop = ns.on;
   uint8_t* keep = nullptr;
-  if (drop) {
-    C.keep.assign((size_t)n * K, 0);
-    if (step == 0 || (int)C.wtok.size() != n) C.wtok.assign(n, 0.0);
-    keep = C.keep.data();
-    const int k_base = (ns.k1 > 0 && ns.k1 < K) ? ns.k1 : K;
-    const float wscale = v.rule == MoeView::SOFTMAX_TOPK_RENORM ? 1.f : v.route_scale;
-    std::vector<int> keff(n, k_base);
-    if (ns.dynk_thr > 0) {
-      double ds = 1.0;
-      if (ns.sticky_depth) {
-        const double q = (double)L / std::max(1, mi.layers);
-        ds = q < 0.25 ? 0.5 : (q < 0.50 ? 1.0 : (q < 0.75 ? 1.5 : 1.0));
-      }
-      const double tau_L = std::min(0.995, ns.dynk_thr / std::max(0.5, ds));
-      for (int i = 0; i < n; i++) {
-        const float* w = C.pw.data() + (size_t)i * K;
-        double w_tot = 0;
-        for (int j = 0; j < K; j++) w_tot += w[j];
-        if (w_tot <= 0) w_tot = wscale;
-        double csum = 0;
-        int kd = 0;
-        for (int j = 0; j < k_base; j++) {
-          if (csum >= tau_L * w_tot && kd > 0) break;
-          csum += w[j];
-          kd++;
-        }
-        keff[i] = std::max(1, kd);
-      }
-    }
-    std::vector<uint8_t> rd(NE, 0), shared(NE, 0);  // shared: positions choosing the expert (:bdrop=1; capped at 2)
-    if (ns.bdrop && n > 1)
-      for (int i = 0; i < n; i++)
-        for (int j = 0; j < keff[i]; j++) {
-          const int e = C.pk[(size_t)i * K + j];
-          if (shared[e] < 2) shared[e]++;
-        }
-    for (int i = 0; i < n; i++) {
-      const int32_t* pk = C.pk.data() + (size_t)i * K;
-      const float* w = C.pw.data() + (size_t)i * K;
-      bool must[MAXK] = {false}, miss[MAXK] = {false};
-      double mass = 0;
-      for (int j = 0; j < keff[i]; j++) {
-        if (cache.slot_for_use(L, pk[j]) >= 0) continue;
-        miss[j] = true;
-        const double f = w[j] / wscale;
-        if (f > ns.read_w || shared[pk[j]] >= 2) must[j] = true;
-        else mass += f;
-      }
-      while (mass > ns.read_mass) {
-        int b = -1;
-        for (int j = 0; j < keff[i]; j++)
-          if (miss[j] && !must[j] && (b < 0 || w[j] > w[b])) b = j;
-        if (b < 0) break;
-        must[b] = true;
-        mass -= w[b] / wscale;
-      }
-      for (int j = 0; j < keff[i]; j++) {
-        if (!miss[j] || must[j]) keep[(size_t)i * K + j] = 1;
-        if (must[j]) rd[pk[j]] = 1;
-      }
-    }
-    for (int i = 0; i < n; i++)
-      for (int j = 0; j < K; j++) {
-        const size_t r = (size_t)i * K + j;
-        if (j < keff[i] && !keep[r] && rd[C.pk[r]]) keep[r] = 1;
-        if (!keep[r]) {
-          const double f = C.pw[r] / wscale;
-          S.n_miss++;
-          ns.n_replaced++;
-          ns.w_replaced += f;
-          ns.w_replaced_max = std::max(ns.w_replaced_max, f);
-          ns.w_hist[f < 0.02 ? 0 : f < 0.05 ? 1 : f < 0.1 ? 2 : f < 0.2 ? 3 : f < 0.4 ? 4 : 5]++;
-          C.wtok[i] += f;
-        }
-      }
-    for (int i = 0; i < n; i++) {
-      bool any = false;
-      for (int j = 0; j < K; j++) any |= !keep[(size_t)i * K + j];
-      ns.steps_replaced += any;
-    }
-    ns.steps += n;
-  }
-  auto grab = [&]() {  // = Core::take_slot's choice
-    int x2;
-    if (cache.pred_evict) {
-      x2 = cache.pick_victim(L, 0, nullptr);
-      if (x2 >= 0) cache.evict(L, x2);
-    } else {
-      x2 = cache.victim(L, 0);
-    }
-    if (x2 < 0) x2 = cache.steal(L);
-    return x2;
-  };
-  auto grab_wait = [&]() {  // = Core::take_slot's: names' reads in flight land first
-    int x2 = grab();
-    while (x2 < 0 && cache.wait_name_read(L)) x2 = grab();
-    return x2;
-  };
-  // Batches (phone sizes): a union larger than the free slots is not an abort. The misses that find no slot after the
-  // fallback below are deferred (slot -2) and run after the first batch in later batches, each batch's pins released
-  // before the next takes slots (section "batches" below). Every (position, pick) row of C.eout is computed from the same
-  // record bytes in any batch, and the combination reads the rows in pick order after the last batch, so the outputs
-  // are bit-identical. With a union that fits (every Mac-size run) nothing is deferred and nothing below changes.
   int deferred = 0;
-  for (int i = 0; i < n; i++) {
-    const int32_t* pk = C.pk.data() + (size_t)i * K;
-    for (int j = 0; j < K; j++) {
-      const int e = pk[j];
-      S.n_pick_r[reg]++;
-      if (keep && !keep[(size_t)i * K + j]) continue;  // left out (fast mode)
-      if (pass > 0 && !span_mode && std::find(ut.begin(), ut.end(), e) != ut.end()) S.n_reuse_hit++;  // (a token's statistic)
-      int q = C.ent_of[e];
-      if (q < 0) {
-        q = C.ent_of[e] = (int)C.ent.size();
-        C.ent.emplace_back();
-        Chunk::Ent& E = C.ent.back();
-        E.e = e;
-        int s = cache.slot_for_use(L, e);
-        if (s >= 0 && cache.mem == Mem::PURGEABLE) {
-          cache.touch_nonvolatile(L, s);
-          s = cache.slot_of(L, e);
-        }
-        if (s >= 0) {
-          if (cache.ready(L, s)) {
-            S.n_hit++;
-            S.n_hit_r[reg]++;
-          } else {
-            S.n_late++;
-          }
-          cache.slot(L, s).pins++;
-        } else {  // = Core::take_slot, with one fallback: a wide union may need the slots the loop holds pin
-          s = deferred ? -1 : grab();
-          if (s < 0 && !deferred) {  // release the holds, early names and the span's union pins (pins only: the
-                                     // outputs cannot change) and try again
-            for (int L2 = 0; L2 < (int)holds.size(); L2++) {
-              for (int hs : holds[L2]) cache.unpin(L2, hs);
-              holds[L2].clear();
-            }
-            for (int s2 = 0; s2 < (int)span_names.size(); s2++) {
-              for (auto& se : span_names[s2]) cache.unpin_pf(mi.step_layer[s2], se.first, se.second);
-              span_names[s2].clear();
-            }
-            for (int s2 = 0; s2 < (int)span_hold.size(); s2++) {  // (phone sizes) earlier sub-chunks' unions of a span
-              for (int hs : span_hold[s2]) cache.unpin(mi.step_layer[s2], hs);
-              span_hold[s2].clear();
-            }
-            n_hold_release++;
-            s = grab();
-          }
-          if (s < 0) {  // still none: this entry and every later miss of the union run in a later batch
-            E.slot = -2;
-            deferred++;
-            C.ent[q].min_rank = std::min(C.ent[q].min_rank, j);
-      C.ent[q].users.push_back(i * R + j);
-            continue;
-          }
-          if (cache.mem == Mem::PURGEABLE) cache.touch_nonvolatile(L, s);
-          cache.want_coarse = (ns.on && ns.prog_fine > 0 && j >= ns.prog_fine);
-          cache.issue(L, s, e, true, now_s);
-          cache.want_coarse = false;
-          cache.slot(L, s).pins = 1;
-          S.n_miss++;
-          miss_step[step]++;
-        }
-        E.slot = s;
-      } else {
-        S.n_hit++;  // a repeat inside the chunk: in memory by the time it is computed
-        S.n_hit_r[reg]++;
-      }
-      C.ent[q].min_rank = std::min(C.ent[q].min_rank, j);
-      C.ent[q].users.push_back(i * R + j);
-    }
-  }
-  if (looped(step) && !span_mode) {
-    if (pass == 0) ut.clear();
-    for (int i = 0; i < n; i++)
-      for (int j = 0; j < K; j++) ut.push_back(C.pk[(size_t)i * K + j]);
-  }
-  auto t2a = clk::now();
-  t.cache += ms_between(t1, t2a);
-  if (nh) nh->chunk_after_router(*this, step, n);  // names for later steps: queued behind this step's own misses
-  if (span_next >= 0 && off == 0) {  // a span's next step named while this one runs (its first sub-chunk)
-    stage_mark(ST_PREFETCH);
-    if (span_next_router) span_name_router(span_next, n, x);
-    else span_name(span_next);
-  }
-  span_next = -1;
+  moe_chunk_route_pin(step, n, v, x, off, now_s, nh, keep, deferred);
   auto t2 = clk::now();
-  t.pf += ms_between(t2a, t2);
   stage_mark(ST_MOE_EXPERTS);
-  // ---- experts: the shared expert and every routed one in memory, then the rest as they land
+  auto& S = cache.st;
   const double wait0 = S.wait_ms;
   const bool packable = !o.ref && o.prec == Prec::I16;
   auto compute = [&](std::vector<int>& run, bool gpu_ok) {  // gate/up then down of the entries in run, into their C.eout rows
@@ -774,7 +509,7 @@ void Core::moe_chunk(int step, int n, const float* const* x, float* const* y, co
   // ---- the fast prompt path (moe_half): once every record of the union has landed, the experts and the combination on the
   // GPU in half precision; a pass it cannot take runs the exact path below
   bool half_done = false;
-  if (moe_half && !deferred && !o.ref && v.act == MoeView::SWIGLU) {
+  if (moe_half && !deferred && !o.ref) {
     // in waves as the records land (a pipelined union: chunks of 24 computed while the next are read): wait
     // until 24 more (or the rest) have landed, give them to the GPU without waiting for it, repeat; the shared expert with
     // the first wave
@@ -783,7 +518,7 @@ void Core::moe_chunk(int step, int n, const float* const* x, float* const* y, co
     static thread_local std::vector<float> wk;
     ex.resize(C.ent.size());
     half_done = moe_half->moe_begin(*pool, x, n, H, K, F.I, v.shared ? v.sh_gate : nullptr, v.shared ? v.sh_up : nullptr,
-                                    v.shared ? v.sh_down : nullptr, sh_inter_);
+                                    v.shared ? v.sh_down : nullptr, sh_inter_, (int)v.act, v.gate_cap, v.up_cap);
     constexpr int WAVE = 24;
     std::vector<const GpuHalf::Exp*> wave;
     size_t next = 0;  // entries before it are given to the GPU
@@ -807,13 +542,13 @@ void Core::moe_chunk(int step, int n, const float* const* x, float* const* y, co
         F.mats(cache.rec(L, E.slot), E.gu, E.up, E.dn);
         if (ns.on && ns.prog_fine > 0 && E.min_rank >= ns.prog_fine && Weight::msb2_of(E.gu.kind) != E.gu.kind) {
           E.gu.kind = Weight::msb2_of(E.gu.kind);  // the coarse tier (as Core::moe_step: AFF4 / NVFP4 / MXFP4 -> *_MSB2)
-          E.up.kind = Weight::msb2_of(E.up.kind);
+          if (E.up.kind != Weight::NONE) E.up.kind = Weight::msb2_of(E.up.kind);
           E.dn.kind = Weight::msb2_of(E.dn.kind);
         }
         E.inter = F.I;
         E.done = true;
         GpuHalf::Exp& X = ex[q];
-        X.gate = &E.gu, X.up = &E.up, X.down = &E.dn;
+        X.gate = &E.gu, X.up = (E.up.kind == Weight::NONE ? nullptr : &E.up), X.down = &E.dn;
         X.pos.clear();
         X.row.clear();
         for (int row : E.users) X.pos.push_back(row / R), X.row.push_back(row / R * K + row % R);
@@ -837,7 +572,7 @@ void Core::moe_chunk(int step, int n, const float* const* x, float* const* y, co
           for (auto& e : *src) ex[w++] = std::move(e);
         for (size_t q = next; q < C.ent.size(); q++) {
           C.ent_of[C.ent[q].e] = (int)q;
-          ex[q].gate = &C.ent[q].gu, ex[q].up = &C.ent[q].up, ex[q].down = &C.ent[q].dn;
+          ex[q].gate = &C.ent[q].gu, ex[q].up = (C.ent[q].up.kind == Weight::NONE ? nullptr : &C.ent[q].up), ex[q].down = &C.ent[q].dn;
         }
         wave.clear();
         for (size_t q = next; q < next + take.size(); q++) wave.push_back(&ex[q]);
@@ -948,6 +683,17 @@ void Core::moe_chunk(int step, int n, const float* const* x, float* const* y, co
     for (auto& E : C.ent)
       if (E.slot >= 0) use_unpin(E);
     n_union_batches++;
+    auto grab = [&]() {
+      int x2 = cache.pred_evict ? cache.pick_victim(L, 0, nullptr) : cache.victim(L, 0);
+      if (cache.pred_evict && x2 >= 0) cache.evict(L, x2);
+      if (x2 < 0) x2 = cache.steal(L);
+      return x2;
+    };
+    auto grab_wait = [&]() {
+      int x2 = grab();
+      while (x2 < 0 && cache.wait_name_read(L)) x2 = grab();
+      return x2;
+    };
     while (deferred) {
       std::vector<int> run;
       for (int q = 0; q < (int)C.ent.size(); q++) {
@@ -1002,48 +748,7 @@ void Core::moe_chunk(int step, int n, const float* const* x, float* const* y, co
   if (ns.on && comp.loaded) parallel_for(*pool, n, [&](int i) { comp.add(L, x[i], y[i]); });
   if (pk_out) std::copy(C.pk.begin(), C.pk.begin() + (size_t)n * K, pk_out);
   if (w_out) std::copy(C.pw.begin(), C.pw.begin() + (size_t)n * K, w_out);
-  std::copy(C.pk.begin() + (size_t)(n - 1) * K, C.pk.begin() + (size_t)n * K, picks.data() + (size_t)step * K);
-  std::copy(C.pw.begin() + (size_t)(n - 1) * K, C.pw.begin() + (size_t)n * K, pw.data() + (size_t)step * K);
-  std::copy(C.pk.begin() + (size_t)(n - 1) * K, C.pk.begin() + (size_t)n * K, used.data() + (size_t)step * K);
-  std::copy(C.pw.begin() + (size_t)(n - 1) * K, C.pw.begin() + (size_t)n * K, uw.data() + (size_t)step * K);
-  auto t3 = clk::now();
-  const double wt = S.wait_ms - wait0;
-  t.wait += wt;
-  wait_step[step] += wt;
-  t.experts += ms_between(t2, t3) - wt;
-  stage_mark(ST_MOE_CACHE);
-  // ---- the cache's bookkeeping, position by position as single steps would have done it; one pin per entry
-  for (int i = 0; i < n; i++) {
-    const int32_t* pk = C.pk.data() + (size_t)i * K;
-    const long st = (tok_clock + off + i) * steps + step;
-    for (int j = 0; j < K; j++) {
-      if (keep && !keep[(size_t)i * K + j]) continue;  // left out (fast mode)
-      const int s = C.ent[C.ent_of[pk[j]]].slot;
-      if (s >= 0) cache.use(L, s, tok_clock + off + i, st);  // (-3: counted in its batch)
-    }
-  }
-  if (keep && step == steps - 1)  // the pass's last step: one per-token sample per position (Approx::w_tok)
-    for (int i = 0; i < n; i++) ns.w_tok.push_back((float)C.wtok[i]);
-  const bool hold = o.loop_hold && !span_mode && next_same[step] >= 0;
-  if (span_mode && (int)span_hold.size() < steps) span_hold.resize(steps);
-  for (auto& E : C.ent) {
-    if (E.slot < 0) continue;  // the shared expert
-    if (hold) holds[L].push_back(E.slot);
-    else if (span_mode) span_hold[step].push_back(E.slot);
-    else cache.unpin(L, E.slot);
-  }
-  if (next_same[step] < 0 && !holds[L].empty()) {
-    for (int s : holds[L]) cache.unpin(L, s);
-    holds[L].clear();
-  }
-  if (hook && chunk_prefill) hook->observe(*this, step, x[n - 1]);  // (the prompt's last position wins)
-  if (nh) {
-    auto tp = clk::now();
-    nh->chunk_after_moe(*this, step, n, C.pk.data());
-    nh->chunk_release(*this, step, n);
-    t.pf += ms_since(tp);
-  }
-  t.cache += ms_since(t3);
+  moe_chunk_finish_book(step, n, v, off, nh, keep, wait0, t2);
 }
 
 // The verify pass's run-ahead (Core::run_ahead_chunk): every entry computed so far (the shared expert and the routed
@@ -1194,6 +899,494 @@ void Core::span_unname(int step) {
 void Core::chunk_commit(int a) {
   if (!hook || a < 1 || a > chunk_xn || chunk_x.size() < (size_t)steps * chunk_xn * H) return;
   for (int s = 0; s < steps; s++) hook->observe(*this, s, chunk_x.data() + ((size_t)s * chunk_xn + a - 1) * H);
+}
+
+void Core::moe_chunk_route_pin(int step, int n, const MoeView& v, const float* const* x, int off, long now_s,
+                               Hook* nh, uint8_t*& keep_out, int& deferred_out) {
+  Chunk& C = *ch_;
+  const int L = mi.step_layer[step], pass = mi.step_pass[step], R = K + 1;
+  auto t0 = clk::now();
+  const bool do_sticky = ns.on && ns.sticky_beta > 0 && !(force && pos < force_n);
+  const bool unbias_w = do_sticky && ns.sticky_unbiasw != 0;
+  float bL = 0.f;
+  if (do_sticky) {
+    const float scale = !ns.sticky_depth ? 1.0f :
+        (L < mi.layers / 4 ? 0.70f : L < mi.layers / 2 ? 0.85f : L < (3 * mi.layers) / 4 ? 1.35f : 1.00f);
+    bL = (float)(ns.sticky_beta * scale);
+  }
+  parallel_for(*pool, n, [&](int i) {
+    float* lg_ = C.lg.data() + (size_t)i * (NE + 1);
+    float* sc_ = C.sc.data() + (size_t)i * NE;
+    float* bz_ = C.bz.data() + (size_t)i * NE;
+    int32_t* pk = C.pk.data() + (size_t)i * K;
+    float* w = C.pw.data() + (size_t)i * K;
+    static thread_local std::vector<int> ord_;
+    static thread_local std::vector<float> lg_raw_;
+    ord_.resize(NE);
+    for (int e = 0; e < NE; e++) ord_[e] = e;
+    if (v.rule == MoeView::SOFTMAX_TOPK_RENORM) {
+      if (do_sticky) {
+        if (unbias_w) lg_raw_.assign(lg_, lg_ + NE);
+        for (int e = 0; e < NE; e++) {
+          const int s = cache.slot_of(L, e);
+          if (s >= 0 && cache.ready(L, s)) lg_[e] += bL;
+        }
+      }
+      std::partial_sort(ord_.begin(), ord_.begin() + K, ord_.end(), [&](int a, int b) { return lg_[a] > lg_[b] || (lg_[a] == lg_[b] && a < b); });
+      if (do_sticky && unbias_w) std::copy(lg_raw_.begin(), lg_raw_.end(), lg_);
+      float mx = -INFINITY;
+      for (int e = 0; e < NE; e++) mx = std::max(mx, lg_[e]);
+      double zsum = 0;
+      for (int e = 0; e < NE; e++) zsum += std::exp((double)(lg_[e] - mx));
+      C.shw[i] = v.shared ? (v.sh_scalar_gate ? sigm(lg_[NE]) : 1.f) : 0.f;
+      for (int j = 0; j < K; j++) pk[j] = ord_[j];
+      double s = 0;
+      for (int j = 0; j < K; j++) {
+        w[j] = (float)(std::exp((double)(lg_[pk[j]] - mx)) / zsum);
+        s += w[j];
+      }
+      if (v.renorm)
+        for (int j = 0; j < K; j++) w[j] = (float)(w[j] / s);
+    } else {
+      for (int e = 0; e < NE; e++) {
+        float yv = 1.f / (1.f + std::exp(std::fabs(lg_[e])));
+        sc_[e] = lg_[e] < 0 ? yv : 1.f - yv;
+        if (v.rule == MoeView::SQRTSOFTPLUS_BIAS_TOPK_SCALED)
+          sc_[e] = std::sqrt(lg_[e] > 20.f ? lg_[e] : std::log1pf(std::exp(lg_[e])));
+        bz_[e] = sc_[e] + (v.router_bias ? v.router_bias[e] : 0.f);
+        if (do_sticky) {
+          const int s = cache.slot_of(L, e);
+          if (s >= 0 && cache.ready(L, s)) bz_[e] += bL;
+        }
+      }
+      std::partial_sort(ord_.begin(), ord_.begin() + K, ord_.end(), [&](int a, int b) { return bz_[a] > bz_[b] || (bz_[a] == bz_[b] && a < b); });
+      C.shw[i] = v.shared ? (v.sh_scalar_gate ? sigm(lg_[NE]) : 1.f) : 0.f;
+      for (int j = 0; j < K; j++) pk[j] = ord_[j];
+      float ssum = 0;
+      for (int j = 0; j < K; j++) ssum += sc_[pk[j]];
+      for (int j = 0; j < K; j++) w[j] = sc_[pk[j]] / (ssum + 1e-20f) * v.route_scale;
+    }
+  });
+  if (pick_log)
+    for (int i = 0; i < n; i++) log_picks(pos + off + i, step, C.pk.data() + (size_t)i * K);
+  auto t1 = clk::now();
+  t.router += ms_between(t0, t1);
+  stage_mark(ST_MOE_CACHE);
+  C.ent.clear();
+  C.ent_of.assign(NE, -1);
+  C.xall_ok = false;
+  auto& S = cache.st;
+  const int reg = looped(step) ? 0 : 1;
+  auto& ut = used_tok[L];
+  const bool drop = ns.on;
+  uint8_t* keep = nullptr;
+  if (drop) {
+    C.keep.assign((size_t)n * K, 0);
+    if (step == 0 || (int)C.wtok.size() != n) C.wtok.assign(n, 0.0);
+    keep = C.keep.data();
+    const int k_base = (ns.k1 > 0 && ns.k1 < K) ? ns.k1 : K;
+    const float wscale = v.rule == MoeView::SOFTMAX_TOPK_RENORM ? 1.f : v.route_scale;
+    std::vector<int> keff(n, k_base);
+    if (ns.dynk_thr > 0) {
+      double ds = 1.0;
+      if (ns.sticky_depth) {
+        const double q = (double)L / std::max(1, mi.layers);
+        ds = q < 0.25 ? 0.5 : (q < 0.50 ? 1.0 : (q < 0.75 ? 1.5 : 1.0));
+      }
+      const double tau_L = std::min(0.995, ns.dynk_thr / std::max(0.5, ds));
+      for (int i = 0; i < n; i++) {
+        const float* w = C.pw.data() + (size_t)i * K;
+        double w_tot = 0;
+        for (int j = 0; j < K; j++) w_tot += w[j];
+        if (w_tot <= 0) w_tot = wscale;
+        double csum = 0;
+        int kd = 0;
+        for (int j = 0; j < k_base; j++) {
+          if (csum >= tau_L * w_tot && kd > 0) break;
+          csum += w[j];
+          kd++;
+        }
+        keff[i] = std::max(1, kd);
+      }
+    }
+    std::vector<uint8_t> rd(NE, 0), shared(NE, 0);
+    if (ns.bdrop && n > 1)
+      for (int i = 0; i < n; i++)
+        for (int j = 0; j < keff[i]; j++) {
+          const int e = C.pk[(size_t)i * K + j];
+          if (shared[e] < 2) shared[e]++;
+        }
+    for (int i = 0; i < n; i++) {
+      const int32_t* pk = C.pk.data() + (size_t)i * K;
+      const float* w = C.pw.data() + (size_t)i * K;
+      const bool gate_easy = ns.gate_thr > 0 && (w[0] / wscale) >= ns.gate_thr;
+      const int gate_keep = std::max(1, ns.prog_fine);
+      bool must[MAXK] = {false}, miss[MAXK] = {false};
+      double mass = 0;
+      for (int j = 0; j < keff[i]; j++) {
+        if (cache.slot_for_use(L, pk[j]) >= 0) continue;
+        miss[j] = true;
+        if (gate_easy && j >= gate_keep) continue;
+        const double f = w[j] / wscale;
+        if (f > ns.read_w || shared[pk[j]] >= 2) must[j] = true;
+        else mass += f;
+      }
+      while (mass > ns.read_mass) {
+        int b = -1;
+        for (int j = 0; j < keff[i]; j++)
+          if (miss[j] && !must[j] && (b < 0 || w[j] > w[b])) b = j;
+        if (b < 0) break;
+        must[b] = true;
+        mass -= w[b] / wscale;
+      }
+      for (int j = 0; j < keff[i]; j++) {
+        if (!miss[j] || must[j]) keep[(size_t)i * K + j] = 1;
+        if (must[j]) rd[pk[j]] = 1;
+      }
+    }
+    for (int i = 0; i < n; i++)
+      for (int j = 0; j < K; j++) {
+        const size_t r = (size_t)i * K + j;
+        if (j < keff[i] && !keep[r] && rd[C.pk[r]]) keep[r] = 1;
+        if (!keep[r]) {
+          const double f = C.pw[r] / wscale;
+          S.n_miss++;
+          ns.n_replaced++;
+          ns.w_replaced += f;
+          ns.w_replaced_max = std::max(ns.w_replaced_max, f);
+          ns.w_hist[f < 0.02 ? 0 : f < 0.05 ? 1 : f < 0.1 ? 2 : f < 0.2 ? 3 : f < 0.4 ? 4 : 5]++;
+          C.wtok[i] += f;
+        }
+      }
+    for (int i = 0; i < n; i++) {
+      bool any = false;
+      for (int j = 0; j < K; j++) any |= !keep[(size_t)i * K + j];
+      ns.steps_replaced += any;
+    }
+    ns.steps += n;
+  }
+  auto grab = [&]() {
+    int x2 = cache.pred_evict ? cache.pick_victim(L, 0, nullptr) : cache.victim(L, 0);
+    if (cache.pred_evict && x2 >= 0) cache.evict(L, x2);
+    if (x2 < 0) x2 = cache.steal(L);
+    return x2;
+  };
+  int deferred = 0;
+  for (int i = 0; i < n; i++) {
+    const int32_t* pk = C.pk.data() + (size_t)i * K;
+    for (int j = 0; j < K; j++) {
+      const int e = pk[j];
+      S.n_pick_r[reg]++;
+      if (keep && !keep[(size_t)i * K + j]) continue;
+      if (pass > 0 && !span_mode && std::find(ut.begin(), ut.end(), e) != ut.end()) S.n_reuse_hit++;
+      int q = C.ent_of[e];
+      if (q < 0) {
+        q = C.ent_of[e] = (int)C.ent.size();
+        C.ent.emplace_back();
+        Chunk::Ent& E = C.ent.back();
+        E.e = e;
+        int s = cache.slot_for_use(L, e);
+        if (s >= 0 && cache.mem == Mem::PURGEABLE) {
+          cache.touch_nonvolatile(L, s);
+          s = cache.slot_of(L, e);
+        }
+        if (s >= 0) {
+          if (cache.ready(L, s)) { S.n_hit++; S.n_hit_r[reg]++; }
+          else S.n_late++;
+          cache.slot(L, s).pins++;
+        } else {
+          s = deferred ? -1 : grab();
+          if (s < 0 && !deferred) {
+            for (int L2 = 0; L2 < (int)holds.size(); L2++) { for (int hs : holds[L2]) cache.unpin(L2, hs); holds[L2].clear(); }
+            for (int s2 = 0; s2 < (int)span_names.size(); s2++) { for (auto& se : span_names[s2]) cache.unpin_pf(mi.step_layer[s2], se.first, se.second); span_names[s2].clear(); }
+            for (int s2 = 0; s2 < (int)span_hold.size(); s2++) { for (int hs : span_hold[s2]) cache.unpin(mi.step_layer[s2], hs); span_hold[s2].clear(); }
+            n_hold_release++;
+            s = grab();
+          }
+          if (s < 0) {
+            E.slot = -2;
+            deferred++;
+            C.ent[q].min_rank = std::min(C.ent[q].min_rank, j);
+            C.ent[q].users.push_back(i * R + j);
+            continue;
+          }
+          if (cache.mem == Mem::PURGEABLE) cache.touch_nonvolatile(L, s);
+          cache.want_coarse = (ns.on && ns.prog_fine > 0 && j >= ns.prog_fine);
+          cache.issue(L, s, e, true, now_s);
+          cache.want_coarse = false;
+          cache.slot(L, s).pins = 1;
+          S.n_miss++;
+          miss_step[step]++;
+        }
+        E.slot = s;
+      } else {
+        S.n_hit++;
+        S.n_hit_r[reg]++;
+      }
+      C.ent[q].min_rank = std::min(C.ent[q].min_rank, j);
+      C.ent[q].users.push_back(i * R + j);
+    }
+  }
+  if (looped(step) && !span_mode) {
+    if (pass == 0) ut.clear();
+    for (int i = 0; i < n; i++)
+      for (int j = 0; j < K; j++) ut.push_back(C.pk[(size_t)i * K + j]);
+  }
+  auto t2a = clk::now();
+  t.cache += ms_between(t1, t2a);
+  if (nh) nh->chunk_after_router(*this, step, n);
+  if (span_next >= 0 && off == 0) {
+    stage_mark(ST_PREFETCH);
+    if (span_next_router) span_name_router(span_next, n, x);
+    else span_name(span_next);
+  }
+  span_next = -1;
+  t.pf += ms_since(t2a);
+  keep_out = keep;
+  deferred_out = deferred;
+}
+
+void Core::moe_chunk_finish_book(int step, int n, const MoeView& v, int off, Hook* nh, const uint8_t* keep,
+                                 double wait0, clk::time_point t2) {
+  Chunk& C = *ch_;
+  const int L = mi.step_layer[step];
+  auto& S = cache.st;
+  std::copy(C.pk.begin() + (size_t)(n - 1) * K, C.pk.begin() + (size_t)n * K, picks.data() + (size_t)step * K);
+  std::copy(C.pw.begin() + (size_t)(n - 1) * K, C.pw.begin() + (size_t)n * K, pw.data() + (size_t)step * K);
+  std::copy(C.pk.begin() + (size_t)(n - 1) * K, C.pk.begin() + (size_t)n * K, used.data() + (size_t)step * K);
+  std::copy(C.pw.begin() + (size_t)(n - 1) * K, C.pw.begin() + (size_t)n * K, uw.data() + (size_t)step * K);
+  auto t3 = clk::now();
+  const double wt = S.wait_ms - wait0;
+  t.wait += wt;
+  wait_step[step] += wt;
+  t.experts += ms_between(t2, t3) - wt;
+  stage_mark(ST_MOE_CACHE);
+  for (int i = 0; i < n; i++) {
+    const int32_t* pk = C.pk.data() + (size_t)i * K;
+    const long st = (tok_clock + off + i) * steps + step;
+    for (int j = 0; j < K; j++) {
+      if (keep && !keep[(size_t)i * K + j]) continue;
+      const int s = C.ent[C.ent_of[pk[j]]].slot;
+      if (s >= 0) cache.use(L, s, tok_clock + off + i, st);
+    }
+  }
+  if (keep && step == steps - 1)
+    for (int i = 0; i < n; i++) ns.w_tok.push_back((float)C.wtok[i]);
+  const bool hold = o.loop_hold && !span_mode && next_same[step] >= 0;
+  if (span_mode && (int)span_hold.size() < steps) span_hold.resize(steps);
+  for (auto& E : C.ent) {
+    if (E.slot < 0) continue;
+    if (hold) holds[L].push_back(E.slot);
+    else if (span_mode) span_hold[step].push_back(E.slot);
+    else cache.unpin(L, E.slot);
+  }
+  if (next_same[step] < 0 && !holds[L].empty()) {
+    for (int s : holds[L]) cache.unpin(L, s);
+    holds[L].clear();
+  }
+  if (nh) {
+    auto tp = clk::now();
+    nh->chunk_after_moe(*this, step, n, C.pk.data());
+    nh->chunk_release(*this, step, n);
+    t.pf += ms_since(tp);
+  }
+  t.cache += ms_since(t3);
+}
+
+bool Core::moe_chunk_gpu_prepare(int step, int n, const float* router_lg, const float* const* x, const MoeView& v,
+                                 std::vector<MoeGpuExp>& ex_out, std::vector<float>& pw_out, std::vector<float>& shw_out,
+                                 float* bias_out, bool& has_bias, int off) {
+  if (cache.budget_req.load(std::memory_order_relaxed) >= 0) cache.apply_budget();
+  if (!ch_) ch_ = std::make_shared<Chunk>();
+  Chunk& C = *ch_;
+  const int L = mi.step_layer[step], R = K + 1;
+  (void)mi.step_pass[step];
+  if ((int)C.xin.size() < n) {
+    const size_t n0 = C.xin.size();
+    C.xin.resize(n);
+    for (size_t i = n0; i < (size_t)n; i++) C.xin[i].init(H, o.prec);
+    C.n = n;
+  }
+  C.lg.assign(router_lg, router_lg + (size_t)n * (NE + 1));
+  C.sc.resize((size_t)n * NE);
+  C.bz.resize((size_t)n * NE);
+  C.ord.resize(NE);
+  C.mx.resize(n);
+  C.shw.resize(n);
+  C.zsum.resize(n);
+  C.pk.resize((size_t)n * K);
+  C.pw.resize((size_t)n * K);
+  const long now_s = (tok_clock + off) * steps + step;
+  cache.now_step = now_s;
+  if (!cache.floor_keys.empty()) cache.expire_floors();
+  if (cache.tier_due()) cache.tier_step();
+  step_t0 = clk::now();
+  if (cancel_stale) cache.cancel_stale(now_s - 1);
+  Hook* nh = chunk_named ? hook : nullptr;
+  if (hook && n >= 2 && n <= 8) {
+    if (chunk_xn != n) { chunk_xn = n; chunk_x.resize((size_t)steps * n * H); }
+    for (int i = 0; i < n; i++) std::memcpy(chunk_x.data() + ((size_t)step * n + i) * H, x[i], sizeof(float) * H);
+  } else if (step == 0) {
+    chunk_xn = 0;
+  }
+  const bool tok_hook = (n == 1 && !chunk_named && hook);
+  if (tok_hook) {
+    auto tp = clk::now();
+    hook->before_moe(*this, step, x[0]);
+    static thread_local std::vector<Job> j1;
+    j1.clear();
+    hook->router_rows(*this, step, x[0], j1);
+    if (!j1.empty()) {
+      xin.prep(x[0], H);
+      run_rows(*pool, j1.data(), (int)j1.size(), 16, o.ref, &t.bytes_res);
+    }
+    t.pf += ms_since(tp);
+  }
+  if (nh) {
+    std::vector<const XQ*> xq(n);
+    parallel_for(*pool, n, [&](int i) { C.xin[i].prep(x[i], H); xq[i] = &C.xin[i].q; });
+    static thread_local std::vector<JobN> jr;
+    jr.clear();
+    nh->chunk_rows(*this, step, n, xq.data(), x, jr);
+    if (!jr.empty()) run_rows_n(*pool, jr.data(), (int)jr.size(), 16, o.ref, &t.bytes_res);
+  }
+  uint8_t* keep = nullptr;
+  int deferred = 0;
+  moe_chunk_route_pin(step, n, v, x, off, now_s, nh, keep, deferred);
+  if (tok_hook) {
+    auto tp = clk::now();
+    hook->after_router(*this, step);
+    t.pf += ms_since(tp);
+  }
+  if (deferred > 0) {
+    for (auto& E : C.ent) if (E.slot >= 0) cache.unpin(L, E.slot);
+    return false;
+  }
+  const ExpertFormat& F = mi.formats[mi.layer_fmt[L]];
+  ex_out.resize(C.ent.size());
+  for (size_t q = 0; q < C.ent.size(); q++) {
+    Chunk::Ent& E = C.ent[q];
+    cache.wait(L, E.slot);
+    if (cache.two_plane && (!ns.on || ns.prog_fine == 0 || E.min_rank < ns.prog_fine)) cache.ensure_full(L, E.slot);
+    F.mats(cache.rec(L, E.slot), E.gu, E.up, E.dn);
+    if (ns.on && ns.prog_fine > 0 && E.min_rank >= ns.prog_fine && Weight::msb2_of(E.gu.kind) != E.gu.kind) {
+      E.gu.kind = Weight::msb2_of(E.gu.kind);
+      if (E.up.kind != Weight::NONE) E.up.kind = Weight::msb2_of(E.up.kind);
+      E.dn.kind = Weight::msb2_of(E.dn.kind);
+    }
+    ex_out[q].gate = &E.gu;
+    ex_out[q].up = (E.up.kind == Weight::NONE ? nullptr : &E.up);
+    ex_out[q].down = &E.dn;
+    ex_out[q].pos.clear();
+    ex_out[q].row.clear();
+    for (int row : E.users) {
+      ex_out[q].pos.push_back(row / R);
+      ex_out[q].row.push_back((row / R) * K + (row % R));
+    }
+  }
+  t.bytes_exp += (double)C.ent.size() * F.touched;
+  pw_out.assign(C.pw.begin(), C.pw.begin() + (size_t)n * K);
+  if (keep)
+    for (size_t r = 0; r < (size_t)n * K; r++)
+      if (!keep[r]) pw_out[r] = 0.f;
+  shw_out.assign(C.shw.begin(), C.shw.begin() + n);
+  has_bias = false;
+  if (ns.on && comp.loaded && bias_out) {
+    parallel_for(*pool, n, [&](int i) {
+      std::fill_n(bias_out + (size_t)i * H, H, 0.f);
+      comp.add(L, x[i], bias_out + (size_t)i * H);
+    });
+    has_bias = true;
+  }
+  return true;
+}
+
+void Core::moe_chunk_gpu_finish(int step, int n, const MoeView& v, int off) {
+  Hook* nh = chunk_named ? hook : nullptr;
+  const uint8_t* keep = ns.on && !ch_->keep.empty() ? ch_->keep.data() : nullptr;
+  moe_chunk_finish_book(step, n, v, off, nh, keep, cache.st.wait_ms, clk::now());
+  if (n == 1 && !chunk_named && hook) {
+    auto tp = clk::now();
+    hook->after_moe(*this, step, ch_->pk.data(), ch_->pw.data());
+    hook->release(*this, step);
+    t.pf += ms_since(tp);
+  }
+}
+
+bool Core::moe_chunk_gpu_run(GpuHalf& gh, int step, int n, const float* const* x, float* const* y, const MoeView& v, int off) {
+  if (n < 1 || (force && pos < force_n) || !gh.dec_ready()) return false;
+  if (!v.router || !gh.dec_supports(*v.router)) return false;
+  if (v.shared && v.sh_scalar_gate && !gh.dec_supports(*v.sh_scalar_gate)) return false;
+  if (v.shared && (!v.sh_gate || !gh.dec_supports(*v.sh_gate) || (v.sh_up && v.sh_up->kind != Weight::NONE && !gh.dec_supports(*v.sh_up)) ||
+                   !v.sh_down || !gh.dec_supports(*v.sh_down)))
+    return false;
+  const size_t ia = (size_t)std::max(I_, sh_inter_);
+  const size_t moe_scratch = (size_t)n * (K + 1) * (ia + H) * 2 + (size_t)n * (K + 1) * 32 + (2 << 20);
+  const size_t ws = (size_t)n * ((size_t)H * 2 + (size_t)(NE + 1) * 4 + (size_t)H * 4) + moe_scratch + 4096;
+  if (!gh.dec_begin_pass(ws)) return false;
+  const size_t x_h = gh.dec_alloc((size_t)n * H * 2);
+  const size_t rlog_f = gh.dec_alloc((size_t)n * (NE + 1) * 4);
+  const size_t blk_f = gh.dec_alloc((size_t)n * H * 4);
+  const size_t moe_s0 = gh.dec_alloc(moe_scratch), moe_s1 = moe_s0 + moe_scratch;
+  _Float16* xhp = (_Float16*)gh.dec_ptr(x_h);
+  for (int i = 0; i < n; i++) {
+    _Float16* dst = xhp + (size_t)i * H;
+    const float* src = x[i];
+    for (int k = 0; k < H; k++) dst[k] = (_Float16)src[k];
+  }
+  if (!gh.dec_cb_open()) return false;
+  if (!gh.dec_mat(*v.router, NE, n, x_h, rlog_f, (uint32_t)(NE + 1))) {
+    gh.dec_cb_commit_wait();
+    return false;
+  }
+  if (v.shared && v.sh_scalar_gate && !gh.dec_mat(*v.sh_scalar_gate, 1, n, x_h, rlog_f + (size_t)NE * 4, (uint32_t)(NE + 1))) {
+    gh.dec_cb_commit_wait();
+    return false;
+  }
+  if (!gh.dec_cb_commit_wait()) return false;
+  float* rlog_p = (float*)gh.dec_ptr(rlog_f);
+  if (!v.shared || !v.sh_scalar_gate)
+    for (int i = 0; i < n; i++) rlog_p[(size_t)i * (NE + 1) + NE] = 0.f;
+
+  static thread_local std::vector<Core::MoeGpuExp> cg_ex;
+  static thread_local std::vector<GpuHalf::Exp> gh_ex;
+  static thread_local std::vector<float> pw_tmp, shw_tmp, bias_tmp;
+  if (ns.on && comp.loaded) bias_tmp.resize((size_t)n * H);
+  bool has_bias = false;
+  if (!moe_chunk_gpu_prepare(step, n, rlog_p, x, v, cg_ex, pw_tmp, shw_tmp, bias_tmp.empty() ? nullptr : bias_tmp.data(), has_bias, off))
+    return false;
+  gh_ex.resize(cg_ex.size());
+  std::vector<const GpuHalf::Exp*> ep(cg_ex.size());
+  for (size_t q = 0; q < cg_ex.size(); q++) {
+    gh_ex[q].gate = cg_ex[q].gate;
+    gh_ex[q].up = cg_ex[q].up;
+    gh_ex[q].down = cg_ex[q].down;
+    gh_ex[q].pos = cg_ex[q].pos;
+    gh_ex[q].row = cg_ex[q].row;
+    ep[q] = &gh_ex[q];
+  }
+  if (!gh.dec_cb_open()) {
+    moe_chunk_gpu_finish(step, n, v, off);
+    return false;
+  }
+  const bool enc_ok = gh.dec_moe(n, H, K, I_, sh_inter_, (int)v.act, v.gate_cap, v.up_cap, x_h, ep.data(), (int)ep.size(),
+                                  v.shared ? v.sh_gate : nullptr, v.shared ? v.sh_up : nullptr, v.shared ? v.sh_down : nullptr,
+                                  pw_tmp.data(), shw_tmp.data(), blk_f, moe_s0, moe_s1);
+  const bool wait_ok = gh.dec_cb_commit_wait();
+  moe_chunk_gpu_finish(step, n, v, off);
+  if (!enc_ok || !wait_ok) return false;
+  const float* bp = (const float*)gh.dec_ptr(blk_f);
+  for (int i = 0; i < n; i++) {
+    const float* src = bp + (size_t)i * H;
+    float* dst = y[i];
+    if (has_bias) {
+      const float* b = bias_tmp.data() + (size_t)i * H;
+      for (int k = 0; k < H; k++) dst[k] = src[k] + b[k];
+    } else {
+      std::memcpy(dst, src, (size_t)H * 4);
+    }
+  }
+  return true;
 }
 
 }  // namespace dm

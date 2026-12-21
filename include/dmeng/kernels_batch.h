@@ -57,8 +57,31 @@ void xqb_set_from(XQB& q, int i, const XQ& x);
 // result bit-identical to the one-vector kernel's (I16 inputs; MXFP8 reads the fp16 plane). ys[i] gets rows [r0, r1).
 void mv_aff8_multi(const uint8_t* codes, const _Float16* scales, const _Float16* biases, int K, int r0, int r1, const XQ* const* xs, int n,
                    float* const* ys);
+void mv_aff4_multi(const uint8_t* codes, const _Float16* scales, const _Float16* biases, int K, int r0, int r1, const XQ* const* xs, int n,
+                   float* const* ys);
+void mv_aff4_msb2_multi(const uint8_t* codes, const _Float16* scales, const _Float16* biases, int K, int r0, int r1, const XQ* const* xs,
+                        int n, float* const* ys);
+void mv_aff8_multi_i8(const uint8_t* codes, const _Float16* scales, const _Float16* biases, int K, int r0, int r1, const XQ* const* xs,
+                      int n, float* const* ys);
+void mv_aff4_multi_i8(const uint8_t* codes, const _Float16* scales, const _Float16* biases, int K, int r0, int r1, const XQ* const* xs,
+                      int n, float* const* ys);
+void mv_aff4_msb2_multi_i8(const uint8_t* codes, const _Float16* scales, const _Float16* biases, int K, int r0, int r1, const XQ* const* xs,
+                           int n, float* const* ys);
 void mv_nvfp4_multi(const uint8_t* codes, const uint8_t* scales_e4m3, float gmul, int K, int r0, int r1, const XQ* const* xs, int n,
                     float* const* ys);
+void mv_nvfp4_multi_i8(const uint8_t* codes, const uint8_t* scales_e4m3, float gmul, int K, int r0, int r1, const XQ* const* xs, int n,
+                       float* const* ys);
+void mv_nvfp4_msb2_multi(const uint8_t* codes, const uint8_t* scales_e4m3, float gmul, int K, int r0, int r1, const XQ* const* xs, int n,
+                         float* const* ys);
+void mv_nvfp4_msb2_multi_i8(const uint8_t* codes, const uint8_t* scales_e4m3, float gmul, int K, int r0, int r1, const XQ* const* xs,
+                            int n, float* const* ys);
+void mv_mxfp4_multi(const uint8_t* codes, const uint8_t* scales_e8m0, int K, int r0, int r1, const XQ* const* xs, int n, float* const* ys);
+void mv_mxfp4_multi_i8(const uint8_t* codes, const uint8_t* scales_e8m0, int K, int r0, int r1, const XQ* const* xs, int n,
+                       float* const* ys);
+void mv_mxfp4_msb2_multi(const uint8_t* codes, const uint8_t* scales_e8m0, int K, int r0, int r1, const XQ* const* xs, int n,
+                         float* const* ys);
+void mv_mxfp4_msb2_multi_i8(const uint8_t* codes, const uint8_t* scales_e8m0, int K, int r0, int r1, const XQ* const* xs, int n,
+                            float* const* ys);
 void mv_mxfp8_multi(const uint8_t* codes, const uint8_t* scales_e8m0, int K, int r0, int r1, const XQ* const* xs, int n, float* const* ys);
 void mv_fp8b_multi(const uint8_t* codes, const void* scales, bool scale_f32, int K, int r0, int r1, const XQ* const* xs, int n, float* const* ys);
 

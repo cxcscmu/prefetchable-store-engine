@@ -19,10 +19,10 @@ once), with a 4-bit record (MLX affine 4-bit, group 64). Downloads the release o
                        manifest's format is then affine 8-bit (aff8_g64).
                        The FP8 release (config.json quantization_config.quant_method "fp8": Qwen/Qwen4-35B-A3B-FP8, per
                        expert experts.E.{gate,up,down}_proj.weight F8_E4M3 [rows, cols] and .weight_scale_inv [rows/128,
-                       cols/128], fp32 in Qwen4-35B-A3B-FP8, bf16 in Qwen3.6-35B-A3B-FP8: the dtype is read from the
+                       cols/128], fp32 in Qwen4-35B-A3B-FP8, bf16 in Qwen4-35B-A3B-FP8: the dtype is read from the
                        files and must be one for the whole store): the record holds those bytes as released, per matrix
                        the E4M3 codes (rows*cols bytes, row-major) then the block scales (row-major, 4 bytes reserved per
-                       block whatever the dtype), each field 64-byte aligned: python/convert/qwen3_5_moe/convert.py's
+                       block whatever the dtype), each field 64-byte aligned: python/convert/qwen4_moe/convert.py's
                        fp8_b128 record (the manifest's kind fp8_block, bits 8, group 128, scale_dtype); w = e4m3 x scale.
                        Nothing is re-quantised; EXPERT_BITS is ignored.
   ngram/part_PP.bin    the PLE n-gram table (split_ngram_parts tensors ngram_embedding.shard_K.weight [R, D], one flat table
@@ -172,7 +172,7 @@ meta = {"repo": REPO, "model_type": full_cfg.get("model_type"), "hidden": H, "in
         "record_order": ["gate_proj", "up_proj", "down_proj"], "shapes": {k: list(v) for k, v in SHAPES.items()},
         "layer_file": "store/layer_{L:02d}.bin", "resident_params": None, "expert_params": NL * NE * 3 * MAT}
 
-if FP8:  # the FP8 release's bytes (python/convert/qwen3_5_moe/convert.py's fp8_b128 record)
+if FP8:  # the FP8 release's bytes (python/convert/qwen4_moe/convert.py's fp8_b128 record)
     meta.update({"format": "fp8_b128", "dtype": "float8_e4m3fn", "bits": 8, "group": FB, "block": [FB, FB], "scale_dtype": None, "record_bytes_used": REC_USED,
                  "bias_offsets": None, "dequant": "w = e4m3 x scale[row // 128, col // 128] (fp32)",
                  "source_layout": {k: f"model.language_model.layers.L.mlp.experts.E.{k}.weight (F8_E4M3) and .weight_scale_inv" for k in SHAPES}})
@@ -367,7 +367,7 @@ def write_experts(L, name, t):
 def write_fp8(L, e, kind, what, t):
     """One released FP8 tensor into expert e's record, byte for byte: the E4M3 codes (what = weight) or the block scales
     (weight_scale_inv; bf16 or fp32, as the files have them, one dtype for the store). Layer 0's CHECK_E tensors are kept
-    for check.py (python/convert/qwen3_5_moe/convert.py's write_fp8)."""
+    for check.py (python/convert/qwen4_moe/convert.py's write_fp8)."""
     r, c = SHAPES[kind]
     if what == "weight":
         assert tuple(t.shape) == (r, c) and t.dtype == torch.float8_e4m3fn, (L, e, kind, tuple(t.shape), t.dtype)

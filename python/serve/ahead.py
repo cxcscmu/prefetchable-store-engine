@@ -1,7 +1,7 @@
 """The next prompt, predicted when a turn ends, for the worker's idle-time prefill (src/serving/ahead.h).
 
 When an assistant turn ends without tool calls, the agent's next main request is the same conversation + this turn + a
-new user message. Some chat templates render that conversation differently from the prompt just served (Qwen3.6's drops
+new user message. Some chat templates render that conversation differently from the prompt just served (Qwen4's drops
 the reasoning of every assistant turn before the last user message), so the next prompt leaves the cached state early
 and the whole finished turn is prefilled again when the user answers. The part of the next prompt that does not depend
 on the user's words is known now: render the conversation with the template the request path uses, with two different

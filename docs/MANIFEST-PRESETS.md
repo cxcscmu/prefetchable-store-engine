@@ -45,7 +45,7 @@ Also declared per model:
 
 ## What differs by family, and why
 
-One engine runs all three models, Qwen3.6-35B-A3B (the 35B), Inkling 2 Mini and Qwen3.8-Flash-Next (expert store, cache, MoE steps, prompt path, server, drafting, counters). The rule:
+One engine runs all three models, Qwen4-35B-A3B (the 35B), Inkling 2 Mini and Qwen3.8-Flash-Next (expert store, cache, MoE steps, prompt path, server, drafting, counters). The rule:
 every model gets the same behavior by default; a difference stays only where the model's architecture or released
 files require it, or where a measurement shows the shared behavior is worse for that model (the numbers are in the
 manifest beside the value). The table lists what differs.
@@ -112,7 +112,7 @@ alone declares a capped form, `approx:drop:w=0.13:mass=0.13:late=-1` (its calibr
 heaviest missing picks are read until those left out weigh at most `mass`, and a light pick in flight is left out
 (`late=-1`; the default waits for it).
 An experimental second rule, `approx:mix[:w=W][:w8=X][:k8=K][:k8n=N][:share=F]`, needs light copies of the experts
-(`experts.lite` in FORMAT.md, made by `python/convert/qwen3_5_moe/lite.py`; the FP8 store's `aff4_g64` copies): a pick
+(`experts.lite` in FORMAT.md, made by `python/convert/qwen4_moe/lite.py`; the FP8 store's `aff4_g64` copies): a pick
 whose full record is in memory or in flight is computed from it; a missing pick among the top `K` (default 1) or of
 released weight over `X` (0.25) is read in full and waited for; another missing pick is computed from its light copy,
 held or read now when its weight is over `W` (0.1), and left out when it is lighter and no copy is held. The kept picks

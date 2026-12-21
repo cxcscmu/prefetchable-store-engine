@@ -1,0 +1,112 @@
+{
+  "model": "Inkling-2-Mini (inkling2_loop)",
+  "device": "Base M4 16GB (Clean Post-Reboot)",
+  "timestamp_utc": "2026-12-20T23:52:55Z",
+  "parity": {
+    "fast": {
+      "match": 16,
+      "total": 16,
+      "ok": true
+    },
+    "exact": {
+      "match": 16,
+      "total": 16,
+      "ok": true
+    }
+  },
+  "verify_check_32_exact": {
+    "positions": 32,
+    "passes": 7,
+    "rollbacks": 2,
+    "logits_differ": 0,
+    "fixed_bytes_differ": 0,
+    "kv_bytes_differ": 0,
+    "ok": true
+  },
+  "prefill_nvfp4": {
+    "len73_pfast0": {
+      "prompt_tokens": 73,
+      "prefill_tok_s": 22.46,
+      "prefill_s": 3.2495
+    },
+    "len73_pfast1": {
+      "prompt_tokens": 73,
+      "prefill_tok_s": 22.9,
+      "prefill_s": 3.1878
+    },
+    "len289_pfast0": {
+      "prompt_tokens": 289,
+      "prefill_tok_s": 51.15,
+      "prefill_s": 5.6497
+    },
+    "len289_pfast1": {
+      "prompt_tokens": 289,
+      "prefill_tok_s": 57.46,
+      "prefill_s": 5.0298
+    },
+    "len577_pfast0": {
+      "prompt_tokens": 577,
+      "prefill_tok_s": 69.3,
+      "prefill_s": 8.3259
+    },
+    "len577_pfast1": {
+      "prompt_tokens": 577,
+      "prefill_tok_s": 80.09,
+      "prefill_s": 7.2047
+    }
+  },
+  "verify_bench": {
+    "fast_gd0": {
+      "step": 40.94,
+      "v1": 41.67,
+      "2": 61.67,
+      "4": 90.98,
+      "8": 163.9
+    },
+    "fast_gd1": {
+      "step": 118.4,
+      "v1": 138.3,
+      "2": 146.3,
+      "4": 210.5,
+      "8": 267.8
+    },
+    "exact_gd0": {
+      "step": 45.67,
+      "v1": 45.98,
+      "2": 65.34,
+      "4": 109.8,
+      "8": 197.4
+    },
+    "exact_gd1": {
+      "step": 122.9,
+      "v1": 107.4,
+      "2": 166.7,
+      "4": 206.5,
+      "8": 248.9
+    }
+  },
+  "decode": {
+    "exact_plain_gd0": {
+      "tok_s": 19.42,
+      "ms_tok": 51.5
+    },
+    "exact_plain_gd1": {
+      "tok_s": 7.17,
+      "ms_tok": 139.55
+    },
+    "fast_plain_gd0": {
+      "tok_s": 22.69,
+      "ms_tok": 44.06
+    },
+    "fast_plain_gd1": {
+      "tok_s": 7.82,
+      "ms_tok": 127.81
+    },
+    "fast_lookup5_gd0": {
+      "tok_s": 22.99,
+      "ms_tok": 43.5,
+      "wait_ms": 0.0,
+      "tok_step": 1.0
+    }
+  }
+}

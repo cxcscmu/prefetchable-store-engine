@@ -86,7 +86,7 @@ struct Lw {
 };
 
 struct LState {
-  std::vector<float> conv, S;          // Gated DeltaNet: [CK - 1, C] oldest first, [NVH, DV, DK]
+  AlignedVec<float> conv, S;           // Gated DeltaNet: [CK - 1, C] oldest first, [NVH, DV, DK]
   _Float16 *K = nullptr, *V = nullptr; // QSA: [NKV, ctx, HD]
   float *Kf = nullptr, *Vf = nullptr;  // ... fp32 (reference path)
   _Float16* ixk = nullptr;             // raw indexer keys [ctx, IXD]
@@ -244,10 +244,19 @@ struct Flash : Model {
   static constexpr int TMAX = 8;
   struct Ver;
   std::shared_ptr<Ver> V;
+  int gpu_decode = -1;
+  bool gpu_decode_on(int n) const;
+  struct DecConst {
+    bool ready = false, ok = false, rc_ok = false;
+    size_t fin_nw = 0;
+    struct L { size_t ahc_nw = 0, mhc_nw = 0, g_conv = 0, g_A = 0, g_dt = 0, g_gn = 0; Weight rc_g, rc_u, rc_d; };
+    std::vector<L> lw;
+  } dc_;
+  bool gpu_pass(const int32_t* ids, int n, Want want, Ver* ver);
   // the MTP draft head (mtp.cpp); null until set_option("draft_head")
   std::unique_ptr<Mtp> mtp;
   bool mtp_kv_only = true;
-  int mtp_vocab = 65536;  // Mtp::vocab (set_option draft_vocab)
+  int mtp_vocab = 16384;  // Mtp::vocab (set_option draft_vocab)
   // a verify pass's early names of the next layer (set_option verify_names): 0 none (the default: on the real model the
   // released router's names of a 2-4 position pass read about twice the bytes the pass needs and slowed the pass by
   // 2-18 ms against none), -1 the prompt path's rule (PrefillOpts::names_for), 2 the router
@@ -298,9 +307,21 @@ struct Flash : Model {
   // light draft heads (draft.h LightHeadSource), as the other families: the output head's input of the last step (i < 0)
   // or of position i of the last verify, and the full head's argmax with its top-1 probability
   const float* final_hidden(int i) const override;
+  void set_dflash_taps(const std::vector<int>& tap_ids) override {
+    df_taps = tap_ids;
+    df_tap_step.assign(df_taps.size() * c.H, 0.f);
+  }
+  const float* dflash_tap(int i = -1) const override;
+  int dflash_prefill_count() const override { return df_pf_n; }
+  const float* dflash_prefill_tap(int i) const override {
+    return i >= 0 && i < df_pf_n && !df_taps.empty() ? df_pf_tap.data() + (size_t)i * df_taps.size() * c.H : nullptr;
+  }
   bool embed_row(int32_t tok, float* out) const override;
   int head_argmax(const float* hn, float* conf) override;
   std::vector<float> head_in, dh_lg;  // the last step's head input [H] (head_step); head_argmax's logits
+  std::vector<int> df_taps;
+  std::vector<float> df_tap_step, df_tap_ver, df_pf_tap;
+  int df_pf_n = 0;
   XBuf dh_x;
 
   // ---- per-position pieces, shared by decode and prefill

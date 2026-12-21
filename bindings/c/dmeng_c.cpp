@@ -33,6 +33,7 @@
 #include "files.h"
 #include "dmeng/address.h"
 #include "dmeng/core.h"
+#include "dmeng/dflash.h"
 #include "dmeng/draft.h"
 #include "dmeng/model.h"
 #include "dmeng/model_lm.h"
@@ -80,6 +81,8 @@ struct dm_engine {
   // dmserve's worker; null when the resolved drafting is none (then nothing of it is allocated)
   std::unique_ptr<Drafter> dr;
   std::unique_ptr<HeadSource> hs;
+  std::unique_ptr<CompDraft> comp;
+  std::unique_ptr<DFlashSource> df;
   std::unique_ptr<PrefixTarget> tgt;
   std::vector<int32_t> dhist;               // the drafter's sequence: the live one + the token fed
   std::vector<int> dgot, dstop;             // one call's produced tokens, its stop ids
@@ -337,8 +340,8 @@ dm_engine* dm_open(const char* model_dir, const dm_open_opts* opts) {
   if (profiled) e->preset_json = P.json();
   // drafting, resolved as in dmeng and dmserve (explicit run:draft=MODE / run:drafts=0|1 > the profile's drafts > off):
   // dm_step_n drafts with it; dm_step stays plain decoding
-  if (ro.draft != "none" && ro.draft != "lookup" && ro.draft != "fixed" && ro.draft != "head" && ro.draft != "both") {
-    g_err = "draft: none|lookup|fixed|head|both, got " + ro.draft;
+  if (ro.draft != "none" && ro.draft != "lookup" && ro.draft != "fixed" && ro.draft != "head" && ro.draft != "both" && ro.draft != "comp") {
+    g_err = "draft: none|lookup|fixed|head|both|comp, got " + ro.draft;
     return nullptr;
   }
   if (ro.early < 0 || (ro.early > 0 && ro.draft == "none")) {
@@ -680,16 +683,49 @@ dm_engine* dm_open(const char* model_dir, const dm_open_opts* opts) {
     }
     e->dr = std::make_unique<Drafter>();
     Drafter& dr = *e->dr;
-    dr.o.mode = ro.draft == "head" || ro.draft == "both" ? "lookup" : ro.draft;
-    dr.o.lookup = ro.draft != "head";
+    dr.o.mode = ro.draft == "head" || ro.draft == "both" || ro.draft == "comp" ? "lookup" : ro.draft;
+    dr.o.lookup = ro.draft != "head" && ro.draft != "comp";
     if (e->hs) dr.extra.push_back(e->hs.get());
+    if (ro.draft == "comp") {
+      if (e->C->ns.on) {
+        g_err = "run:draft=comp is lossless: exact mode only";
+        return nullptr;
+      }
+      e->comp = std::make_unique<CompDraft>();
+      e->comp->core = e->C.get();
+      e->comp->log = &dr.pick_log;
+      Drafter* dp = &dr;
+      e->comp->est = [dp](int n) { return dp->est(n); };
+      e->C->pick_log = &dr.pick_log;
+      dr.extra.push_back(e->comp.get());
+    }
     dr.o.max = ro.draft_max;
     dr.o.early = ro.early;
     dr.init(e->M->info().family, ro.early > 0 ? e->C.get() : nullptr, draft_cost_prior(model_dir));
     dr.reads = e->C.get();
+    if (const char* df_env = getenv("DMENG_DFLASH_PATH"); df_env && *df_env) {
+      e->df = std::make_unique<DFlashSource>();
+      std::string dfe;
+      if (!e->df->load(df_env, e->M->info().hidden, e->C->pool.get(), dfe)) {
+        g_err = "dflash: " + dfe;
+        return nullptr;
+      }
+      dm_engine* ep = e.get();
+      ep->M->set_dflash_taps(ep->df->tap_ids);
+      e->df->hidden = [ep]() { return ep->M->dflash_tap(-1); };
+      e->df->embed = [ep](int32_t t, float* o) { return ep->M->embed_row(t, o); };
+      e->df->head = [ep](const float* z, float* c) { return ep->M->head_argmax(z, c); };
+      e->df->prefetch = [ep](int l, const int32_t* pk, int k) { for (int i = 0; i < k; i++) ep->C->cache.name(l, pk[i], false, ep->C->ra_reserve); };
+      dr.extra.push_back(e->df.get());
+      if (dr.o.max < e->df->block_len - 1) dr.o.max = std::min(7, e->df->block_len - 1);
+    }
     if (e->hs && e->hs->cost_rule) {
       Drafter* dp = &dr;
       e->hs->est = [dp](int n) { return dp->est_whole(n); };
+    }
+    if (e->df) {
+      Drafter* dp = &dr;
+      e->df->est = [dp](int n) { return dp->est_whole(n); };
     }
     e->draft_cost = draft_cost != "\x01" ? draft_cost : profiled ? P.cache_dir + "/draft_cost.txt" : "";
     if (e->draft_cost == "none") e->draft_cost.clear();
@@ -699,6 +735,7 @@ dm_engine* dm_open(const char* model_dir, const dm_open_opts* opts) {
       if (stat(e->draft_cost.c_str(), &sb) == 0 && !dr.load_cost(e->draft_cost, ce)) fprintf(stderr, "dmeng: %s (the family's prior)\n", ce.c_str());
     }
     e->tgt = std::make_unique<PrefixTarget>(*e->pc, *e->lm);
+    if (e->df) { e->tgt->dfp = e->df.get(); e->tgt->mp = e->M.get(); }
   } else if (draft_cost != "\x01" && !draft_cost.empty() && draft_cost != "none") {
     fprintf(stderr, "dmeng: run:draft-cost without drafting: ignored\n");
   }
@@ -863,7 +900,19 @@ int dm_step_n(dm_engine* e, int32_t id, const dm_sampler* s, const int32_t* hist
   e->dhist.assign(e->pc->live().begin(), e->pc->live().end());
   e->dhist.push_back(id);
   dr.skeleton.set(e->dfrag);
-  if (e->dgen.empty()) e->dgen.push_back(id);
+  if (e->dgen.empty()) {
+    e->dgen.push_back(id);
+    if (e->df) {
+      e->df->reset_ctx();
+      const int npf = e->M->dflash_prefill_count();
+      if (npf > 0) {
+        for (int i = 0; i < npf; i++)
+          if (const float* hf = e->M->dflash_prefill_tap(i); hf) e->df->push_ctx(hf);
+      } else {
+        e->df->push_ctx(e->M->dflash_tap(-1));
+      }
+    }
+  }
   const int room = e->lm->info().max_ctx - (int)e->pc->live().size() - 2;
   const long v0 = dr.verifies;
   const double f0 = e->first_pass_gb < 0 ? footprint_gb() : 0;

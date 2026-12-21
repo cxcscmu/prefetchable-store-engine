@@ -1,9 +1,9 @@
-// The Gated DeltaNet of the Qwen3.5 line, shared by the families that have it (qwen3_5_moe: Qwen3.6-35B-A3B; qwen4_exp:
+// The Gated DeltaNet of the Qwen3.5 line, shared by the families that have it (qwen4_moe: Qwen4-35B-A3B; qwen4_exp:
 // Qwen3.8-Flash-Next): one position's causal convolution channel and one value head (l2-normalised q and k, the gated
 // delta rule on the fp32 state, the gated RMSNorm), and the decode fork-joins built on them. Every path of every family
 // (decode, verify, batched prefill) calls these functions, so a layer computes the same bits wherever it runs.
 //
-// The families differ in the output gate only: silu(z) (Qwen3.6) or sigmoid(z) (Flash-Next, output_gate_type).
+// The families differ in the output gate only: silu(z) (Qwen4) or sigmoid(z) (Flash-Next, output_gate_type).
 #pragma once
 #include <arm_neon.h>
 
@@ -20,7 +20,7 @@ namespace gdn {
 struct Dims {
   int NKH = 0, NVH = 0, DK = 0, DV = 0, CK = 0;
   float eps = 1e-6f;
-  bool sigmoid_gate = false;  // the gated norm's gate: sigmoid(z) (Flash-Next) or silu(z) (Qwen3.6)
+  bool sigmoid_gate = false;  // the gated norm's gate: sigmoid(z) (Flash-Next) or silu(z) (Qwen4)
   int C() const { return 2 * NKH * DK + NVH * DV; }
   // the head's buffers are on the stack (head_io): DK, DV at most 256, DK a multiple of 4 (the NEON loops)
   bool ok(std::string& err) const {

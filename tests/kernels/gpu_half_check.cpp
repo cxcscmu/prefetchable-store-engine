@@ -30,99 +30,146 @@ struct Mat {
   size_t bytes = 0;
 };
 
-// a random affine matrix (bits 8 or 4) at p; returns the bytes used (rounded to 256)
-static size_t make(uint8_t* p, int bits, int R, int K, std::mt19937& rng, Weight& w) {
-  const size_t cb = (size_t)R * (bits == 8 ? K : K / 2), sb = (size_t)R * (K / 64) * 2;
+static size_t make_kind(uint8_t* p, Weight::Kind kind, int R, int K, std::mt19937& rng, Weight& w) {
   std::uniform_int_distribution<int> code(0, 255);
+  std::normal_distribution<float> nd(0.f, 1.f);
+  w = Weight();
+  w.kind = kind;
+  w.rows = R;
+  w.cols = K;
+  if (kind == Weight::NVFP4 || kind == Weight::NVFP4_MSB2) {
+    const size_t cb = (size_t)R * (K / 2), sb = (size_t)R * (K / 16);
+    for (size_t i = 0; i < cb; i++) p[i] = (uint8_t)code(rng);
+    for (size_t i = 0; i < sb; i++) p[cb + i] = (uint8_t)(0x28 + (code(rng) & 0x1F));  // positive finite E4M3 scales
+    w.c = p;
+    w.s = p + cb;
+    w.gmul = 0.03f;
+    return (cb + sb + 255) & ~size_t(255);
+  }
+  if (kind == Weight::MXFP4 || kind == Weight::MXFP4_MSB2) {
+    const size_t cb = (size_t)R * (K / 2), sb = (size_t)R * (K / 32);
+    for (size_t i = 0; i < cb; i++) p[i] = (uint8_t)code(rng);
+    for (size_t i = 0; i < sb; i++) p[cb + i] = (uint8_t)(122 + (code(rng) & 7));  // UE8M0 ~ 2^-5..2^2
+    w.c = p;
+    w.s = p + cb;
+    return (cb + sb + 255) & ~size_t(255);
+  }
+  const int bits = (kind == Weight::AFF8) ? 8 : 4;
+  const size_t cb = (size_t)R * (bits == 8 ? K : K / 2), sb = (size_t)R * (K / 64) * 2;
   for (size_t i = 0; i < cb; i++) p[i] = (uint8_t)code(rng);
   _Float16* s = (_Float16*)(p + cb);
   _Float16* b = (_Float16*)(p + cb + sb);
-  std::normal_distribution<float> nd(0.f, 1.f);
   const float q = bits == 8 ? 255.f : 15.f;
   for (size_t i = 0; i < (size_t)R * (K / 64); i++) {
     const float sc = 0.04f / q * (1.f + 0.3f * std::fabs(nd(rng)));
     s[i] = (_Float16)sc;
     b[i] = (_Float16)(-0.5f * q * sc + 0.002f * nd(rng));
   }
-  w.kind = bits == 8 ? Weight::AFF8 : Weight::AFF4;
-  w.rows = R;
-  w.cols = K;
   w.c = p;
   w.s = s;
   w.b = b;
   return (cb + 2 * sb + 255) & ~size_t(255);
 }
 
+static size_t make(uint8_t* p, int bits, int R, int K, std::mt19937& rng, Weight& w) {
+  return make_kind(p, bits == 8 ? Weight::AFF8 : Weight::AFF4, R, K, rng, w);
+}
+
 static double wv(const Weight& w, int r, int k) {
+  static constexpr double E2M1[16] = {0, 0.5, 1, 1.5, 2, 3, 4, 6, 0, -0.5, -1, -1.5, -2, -3, -4, -6};
+  static constexpr double E2M1_M2[16] = {1, 1, 1, 1, 4, 4, 4, 4, -1, -1, -1, -1, -4, -4, -4, -4};
+  if (w.kind == Weight::NVFP4 || w.kind == Weight::NVFP4_MSB2) {
+    const uint8_t by = w.c[(size_t)r * (w.cols / 2) + k / 2];
+    const int nib = (k & 1) ? by >> 4 : by & 15;
+    const uint8_t cb = ((const uint8_t*)w.s)[(size_t)r * (w.cols / 16) + k / 16];
+    const int exp = (cb >> 3) & 15, man = cb & 7;
+    const double sgn = (cb & 0x80) ? -1.0 : 1.0;
+    const double sc = exp ? sgn * std::ldexp(1.0 + man / 8.0, exp - 7) : sgn * std::ldexp(man / 8.0, -6);
+    const double v = (w.kind == Weight::NVFP4_MSB2) ? E2M1_M2[nib] : E2M1[nib];
+    return v * sc * (double)w.gmul;
+  }
+  if (w.kind == Weight::MXFP4 || w.kind == Weight::MXFP4_MSB2) {
+    const uint8_t by = w.c[(size_t)r * (w.cols / 2) + k / 2];
+    const int nib = (k & 1) ? by >> 4 : by & 15;
+    const uint8_t e = ((const uint8_t*)w.s)[(size_t)r * (w.cols / 32) + k / 32];
+    const double sc = e < 255 ? std::ldexp(1.0, (int)e - 127) : 0.0;
+    const double v = (w.kind == Weight::MXFP4_MSB2) ? E2M1_M2[nib] : E2M1[nib];
+    return v * sc;
+  }
   const int NG = w.cols / 64;
   const double s = (double)((const _Float16*)w.s)[(size_t)r * NG + k / 64], b = (double)((const _Float16*)w.b)[(size_t)r * NG + k / 64];
-  int c;
+  double c;
   if (w.kind == Weight::AFF8) c = w.c[(size_t)r * w.cols + k];
   else {
     const uint8_t by = w.c[(size_t)r * (w.cols / 2) + k / 2];
-    c = (k & 1) ? by >> 4 : by & 15;
+    const int nib = (k & 1) ? by >> 4 : by & 15;
+    c = (w.kind == Weight::AFF4_MSB2) ? ((nib & 12) + 1.5) : (double)nib;
   }
   return c * s + b;
 }
 
 int main(int argc, char** argv) {
-  if (argc > 1 && std::strcmp(argv[1], "--bench-chain") == 0) {
+  if (argc > 1 && (std::strcmp(argv[1], "--bench-chain") == 0 || std::strcmp(argv[1], "--bench-bw") == 0)) {
     GpuHalf g;
     if (!g.init()) return printf("{\"gpu\":false}\n"), 0;
     Pool pool(8);
     std::mt19937 rng(42);
-    const size_t REG = (size_t)768 << 20;
+    const size_t REG = (size_t)1024 << 20;
     uint8_t* reg = region(REG);
     if (!reg || !g.wrap(reg, REG)) return printf("wrap failed\n"), 1;
     // 10 distinct Qwen4-35B-sized layers (> 500 MB, far exceeding SLC), cycled 4x = 40 layers in 1 CB
     constexpr int NL_U = 10, NL_RUN = 40;
     struct LayerW { Weight qkv, z, o, g[8], u[8], d[8]; };
-    std::vector<LayerW> lw(NL_U);
-    size_t off = 0, per_layer_bytes = 0;
-    for (int l = 0; l < NL_U; l++) {
-      size_t s0 = off;
-      off += make(reg + off, 4, 6144, 2048, rng, lw[l].qkv);
-      off += make(reg + off, 4, 4096, 2048, rng, lw[l].z);
-      off += make(reg + off, 4, 2048, 4096, rng, lw[l].o);
-      for (int k = 0; k < 8; k++) {
-        off += make(reg + off, 4, 512, 2048, rng, lw[l].g[k]);
-        off += make(reg + off, 4, 512, 2048, rng, lw[l].u[k]);
-        off += make(reg + off, 4, 2048, 512, rng, lw[l].d[k]);
-      }
-      if (l == 0) per_layer_bytes = off - s0;
-    }
-    const double total_gb = (double)NL_RUN * (double)per_layer_bytes / 1e9;
-    std::vector<float> x2048(4 * 2048, 0.1f), x4096(4 * 4096, 0.1f), x512(4 * 512, 0.1f);
-    for (int n : {1, 2, 4}) {
-      const float *p2048[4], *p4096[4], *p512[4];
-      for (int i = 0; i < n; i++) {
-        p2048[i] = x2048.data() + i * 2048;
-        p4096[i] = x4096.data() + i * 4096;
-        p512[i] = x512.data() + i * 512;
-      }
-      double best_ms = 1e30, best_gpu_ms = 1e30;
-      for (int rep = 0; rep < 5; rep++) {
-        g.begin();
-        int in2 = g.input(p2048, n, 2048), in4 = g.input(p4096, n, 4096), in5 = g.input(p512, n, 512);
-        for (int l = 0; l < NL_RUN; l++) {
-          const auto& L = lw[l % NL_U];
-          g.add(L.qkv, L.qkv.rows, in2, n);
-          g.add(L.z, L.z.rows, in2, n);
-          g.add(L.o, L.o.rows, in4, n);
-          for (int k = 0; k < 8; k++) {
-            g.add(L.g[k], L.g[k].rows, in2, n);
-            g.add(L.u[k], L.u[k].rows, in2, n);
-            g.add(L.d[k], L.d[k].rows, in5, n);
-          }
+    for (const auto& [fname, kind] : std::vector<std::pair<const char*, Weight::Kind>>{{"AFF4", Weight::AFF4}, {"AFF8", Weight::AFF8}, {"NVFP4", Weight::NVFP4}, {"MXFP4", Weight::MXFP4}}) {
+      std::vector<LayerW> lw(NL_U);
+      size_t off = 0, per_layer_bytes = 0;
+      for (int l = 0; l < NL_U; l++) {
+        size_t s0 = off;
+        off += make_kind(reg + off, kind, 6144, 2048, rng, lw[l].qkv);
+        off += make_kind(reg + off, kind, 4096, 2048, rng, lw[l].z);
+        off += make_kind(reg + off, kind, 2048, 4096, rng, lw[l].o);
+        for (int k = 0; k < 8; k++) {
+          off += make_kind(reg + off, kind, 512, 2048, rng, lw[l].g[k]);
+          off += make_kind(reg + off, kind, 512, 2048, rng, lw[l].u[k]);
+          off += make_kind(reg + off, kind, 2048, 512, rng, lw[l].d[k]);
         }
-        const double g0 = g.ms_gpu;
-        auto t0 = hc::now();
-        if (!g.run(pool)) return printf("chain run failed\n"), 1;
-        best_ms = std::min(best_ms, std::chrono::duration<double, std::milli>(hc::now() - t0).count());
-        best_gpu_ms = std::min(best_gpu_ms, g.ms_gpu - g0);
+        if (l == 0) per_layer_bytes = off - s0;
       }
-      printf("{\"n\":%d,\"layers\":%d,\"gb\":%.3f,\"ms\":%.2f,\"gpu_ms\":%.2f,\"gb_s\":%.2f,\"gpu_gb_s\":%.2f}\n",
-             n, NL_RUN, total_gb, best_ms, best_gpu_ms, total_gb * 1000.0 / best_ms, total_gb * 1000.0 / best_gpu_ms);
+      const double total_gb = (double)NL_RUN * (double)per_layer_bytes / 1e9;
+      std::vector<float> x2048(8 * 2048, 0.1f), x4096(8 * 4096, 0.1f), x512(8 * 512, 0.1f);
+      double w1_ms = 0;
+      for (int n : {1, 2, 4, 8}) {
+        const float *p2048[8], *p4096[8], *p512[8];
+        for (int i = 0; i < n; i++) {
+          p2048[i] = x2048.data() + i * 2048;
+          p4096[i] = x4096.data() + i * 4096;
+          p512[i] = x512.data() + i * 512;
+        }
+        double best_ms = 1e30, best_gpu_ms = 1e30;
+        for (int rep = 0; rep < 6; rep++) {
+          g.begin();
+          int in2 = g.input(p2048, n, 2048), in4 = g.input(p4096, n, 4096), in5 = g.input(p512, n, 512);
+          for (int l = 0; l < NL_RUN; l++) {
+            const auto& L = lw[l % NL_U];
+            g.add(L.qkv, L.qkv.rows, in2, n);
+            g.add(L.z, L.z.rows, in2, n);
+            g.add(L.o, L.o.rows, in4, n);
+            for (int k = 0; k < 8; k++) {
+              g.add(L.g[k], L.g[k].rows, in2, n);
+              g.add(L.u[k], L.u[k].rows, in2, n);
+              g.add(L.d[k], L.d[k].rows, in5, n);
+            }
+          }
+          const double g0 = g.ms_gpu;
+          auto t0 = hc::now();
+          if (!g.run(pool)) return printf("chain run failed\n"), 1;
+          best_ms = std::min(best_ms, std::chrono::duration<double, std::milli>(hc::now() - t0).count());
+          best_gpu_ms = std::min(best_gpu_ms, g.ms_gpu - g0);
+        }
+        if (n == 1) w1_ms = best_ms;
+        printf("{\"fmt\":\"%s\",\"n\":%d,\"layers\":%d,\"gb\":%.3f,\"ms\":%.2f,\"gpu_ms\":%.2f,\"ratio\":%.2f,\"gb_s\":%.2f,\"gpu_gb_s\":%.2f}\n",
+               fname, n, NL_RUN, total_gb, best_ms, best_gpu_ms, best_ms / w1_ms, total_gb * 1000.0 / best_ms, total_gb * 1000.0 / best_gpu_ms);
+      }
     }
     return 0;
   }
@@ -140,14 +187,25 @@ int main(int argc, char** argv) {
   if (!reg || !g.wrap(reg, REG)) return printf("wrap failed\n"), 1;
   size_t off = 0;
   int fail = 0;
-  // ---- gemm sets: (bits, R, K, n)
+  // ---- gemm sets: (kind, R, K, n)
   struct Case {
-    int bits, R, K, n;
-  } cases[] = {{8, 2048, 2048, 1}, {8, 2048, 2048, 2}, {8, 2048, 2048, 4}, {4, 2048, 2048, 1}, {4, 2048, 2048, 4},
-               {8, 10240, 2560, 256}, {8, 2560, 6144, 256}, {8, 320, 10240, 256}, {8, 10240, 320, 256}, {4, 640, 2560, 37}, {8, 1024, 2560, 9}, {8, 2560, 640, 300}};
+    Weight::Kind kind;
+    int R, K, n;
+  } cases[] = {
+      {Weight::AFF8, 2048, 2048, 1}, {Weight::AFF8, 2048, 2048, 2}, {Weight::AFF8, 2048, 2048, 4}, {Weight::AFF8, 2048, 2048, 8},
+      {Weight::AFF4, 2048, 2048, 1}, {Weight::AFF4, 2048, 2048, 4}, {Weight::AFF4, 512, 640, 2},
+      {Weight::AFF4_MSB2, 2048, 2048, 1}, {Weight::AFF4_MSB2, 2048, 2048, 4},
+      {Weight::NVFP4, 2048, 2048, 1}, {Weight::NVFP4, 2048, 2048, 2}, {Weight::NVFP4, 2048, 2048, 4}, {Weight::NVFP4, 2048, 2048, 8}, {Weight::NVFP4, 512, 640, 1},
+      {Weight::NVFP4_MSB2, 2048, 2048, 1}, {Weight::NVFP4_MSB2, 2048, 2048, 4},
+      {Weight::MXFP4, 2048, 2048, 1}, {Weight::MXFP4, 2048, 2048, 4}, {Weight::MXFP4, 2048, 2048, 8},
+      {Weight::MXFP4_MSB2, 2048, 2048, 1}, {Weight::MXFP4_MSB2, 2048, 2048, 4},
+      {Weight::NVFP4, 2048, 2048, 256}, {Weight::NVFP4_MSB2, 2048, 2048, 256},
+      {Weight::MXFP4, 2048, 2048, 256}, {Weight::MXFP4_MSB2, 2048, 2048, 256},
+      {Weight::AFF8, 10240, 2560, 256}, {Weight::AFF8, 2560, 6144, 256}, {Weight::AFF8, 320, 10240, 256}, {Weight::AFF8, 10240, 320, 256},
+      {Weight::AFF4, 640, 2560, 37}, {Weight::AFF8, 1024, 2560, 9}, {Weight::AFF8, 2560, 640, 300}};
   for (const Case& c : cases) {
     Weight w;
-    off += make(reg + off, c.bits, c.R, c.K, rng, w);
+    off += make_kind(reg + off, c.kind, c.R, c.K, rng, w);
     std::vector<float> x((size_t)c.n * c.K);
     for (float& v : x) v = nd(rng);
     std::vector<const float*> xr(c.n);
@@ -183,7 +241,7 @@ int main(int argc, char** argv) {
     }
     const bool ok = emax / rms < 3e-3;
     fail += !ok;
-    printf("{\"gemm\":[%d,%d,%d,%d],\"err_rel\":%.2e,\"ok\":%s,\"ms\":%.3f,\"tflops\":%.2f,\"gpu_ms\":%.3f,\"tflops_gpu\":%.2f}\n", c.bits, c.R, c.K, c.n,
+    printf("{\"gemm\":[%d,%d,%d,%d],\"err_rel\":%.2e,\"ok\":%s,\"ms\":%.3f,\"tflops\":%.2f,\"gpu_ms\":%.3f,\"tflops_gpu\":%.2f}\n", (int)c.kind, c.R, c.K, c.n,
            emax / rms, ok ? "true" : "false", ms, 2.0 * c.R * c.K * c.n / ms / 1e9, gms, 2.0 * c.R * c.K * c.n / gms / 1e9);
   }
   // ---- a MoE block: P positions, NE experts (4-bit), K picks each, the shared expert (8-bit)
@@ -272,6 +330,96 @@ int main(int argc, char** argv) {
     printf("{\"moe\":[%d,%d,%d,%d,%d],\"err_rel\":%.2e,\"repeat_identical\":%s,\"ok\":%s,\"ms\":%.2f,\"tflops\":%.2f,\"gpu_ms\":%.1f,\"tflops_gpu\":%.2f}\n", P, NE, K,
            H, I, emax / rms, same ? "true" : "false", ok ? "true" : "false", ms, fl / ms / 1e9, gms, fl / gms / 1e9);
   }
+  // ---- fused gate_up + SOFTCAP_SWIGLU (NVFP4) & CLAMPED_SWIGLU (MXFP4), P=64 and P=2
+  auto run_fused_moe = [&](Weight::Kind kind, int P, int act, float gcap, float ucap, const char* tag) {
+    const int H = 2048, I = 512, NE = 16, K = 6;
+    std::vector<Weight> guw(NE), dw(NE);
+    for (int e = 0; e < NE; e++) {
+      off += make_kind(reg + off, kind, 2 * I, H, rng, guw[e]);
+      off += make_kind(reg + off, kind, H, I, rng, dw[e]);
+    }
+    Weight sgu, sd;
+    off += make_kind(reg + off, kind, 2 * I, H, rng, sgu);
+    off += make_kind(reg + off, kind, H, I, rng, sd);
+    std::vector<float> x((size_t)P * H), y((size_t)P * H), wts((size_t)P * K), shw(P);
+    std::vector<const float*> xr(P);
+    std::vector<float*> yr(P);
+    std::vector<int> pk((size_t)P * K);
+    std::uniform_int_distribution<int> pe(0, NE - 1);
+    for (int i = 0; i < P; i++) {
+      xr[i] = x.data() + (size_t)i * H, yr[i] = y.data() + (size_t)i * H;
+      for (int k = 0; k < H; k++) x[(size_t)i * H + k] = 0.25f * nd(rng);
+      shw[i] = 0.5f + 0.1f * nd(rng);
+      for (int j = 0; j < K; j++) {
+        int e = pe(rng);
+        while (std::find(pk.begin() + (size_t)i * K, pk.begin() + (size_t)i * K + j, e) != pk.begin() + (size_t)i * K + j) e = pe(rng);
+        pk[(size_t)i * K + j] = e;
+        wts[(size_t)i * K + j] = 0.25f;
+      }
+    }
+    std::vector<GpuHalf::Exp> ex(NE);
+    for (int e = 0; e < NE; e++) ex[e].gate = &guw[e], ex[e].up = nullptr, ex[e].down = &dw[e];
+    for (int i = 0; i < P; i++)
+      for (int j = 0; j < K; j++) {
+        const int e = pk[(size_t)i * K + j];
+        ex[e].pos.push_back(i);
+        ex[e].row.push_back(i * K + j);
+      }
+    std::vector<const GpuHalf::Exp*> ep;
+    for (auto& e : ex) if (!e.pos.empty()) ep.push_back(&e);
+    const bool ok_gpu = g.moe_begin(pool, xr.data(), P, H, K, I, &sgu, nullptr, &sd, I, act, gcap, ucap) &&
+                        g.moe_wave(pool, ep.data(), (int)ep.size()) &&
+                        g.moe_end(pool, wts.data(), shw.data(), yr.data());
+    double emax = 0, rms = 0;
+    int checked = 0;
+    auto mlp = [&](const Weight& GU, const Weight& D, const float* xi, std::vector<double>& out) {
+      std::vector<double> actv(I);
+      for (int r = 0; r < I; r++) {
+        double a = 0, b = 0;
+        for (int k = 0; k < H; k++) {
+          const double xk = (double)(_Float16)xi[k];
+          a += wv(GU, 2 * r, k) * xk;
+          b += wv(GU, 2 * r + 1, k) * xk;
+        }
+        double v = 0;
+        if (act == 1) v = (gcap * std::tanh(a / gcap)) * (1.0 / (1.0 + std::exp(-a))) * (ucap * std::tanh(b / ucap));
+        else if (act == 2) {
+          double gg = std::min(a, (double)gcap), uu = std::max(-(double)ucap, std::min(b, (double)ucap));
+          v = (gg / (1.0 + std::exp(-gg))) * uu;
+        } else v = (a / (1.0 + std::exp(-a))) * b;
+        actv[r] = (double)(_Float16)v;
+      }
+      out.assign(H, 0);
+      for (int r = 0; r < H; r += 61) {
+        double s = 0;
+        for (int k = 0; k < I; k++) s += wv(D, r, k) * actv[k];
+        out[r] = s;
+      }
+    };
+    for (int i = 0; i < P; i += std::max(1, P / 4)) {
+      std::vector<double> ref(H, 0), o;
+      for (int j = 0; j < K; j++) {
+        const int e = pk[(size_t)i * K + j];
+        mlp(guw[e], dw[e], xr[i], o);
+        for (int r = 0; r < H; r += 61) ref[r] += wts[(size_t)i * K + j] * o[r];
+      }
+      mlp(sgu, sd, xr[i], o);
+      for (int r = 0; r < H; r += 61) {
+        ref[r] += shw[i] * o[r];
+        emax = std::max(emax, std::fabs(ref[r] - y[(size_t)i * H + r]));
+        rms += ref[r] * ref[r];
+        checked++;
+      }
+    }
+    rms = std::sqrt(rms / checked);
+    const bool ok = ok_gpu && (emax / rms < 5e-3);
+    fail += !ok;
+    printf("{\"moe_fused\":\"%s\",\"P\":%d,\"act\":%d,\"err_rel\":%.2e,\"ok\":%s}\n", tag, P, act, emax / rms, ok ? "true" : "false");
+  };
+  run_fused_moe(Weight::NVFP4, 64, 1, 7.f, 7.f, "nvfp4_softcap");
+  run_fused_moe(Weight::NVFP4, 2, 1, 7.f, 7.f, "nvfp4_softcap");
+  run_fused_moe(Weight::MXFP4, 64, 2, 10.f, 10.f, "mxfp4_clamped");
+  run_fused_moe(Weight::MXFP4, 2, 2, 10.f, 10.f, "mxfp4_clamped");
   // ---- attention over listed keys: 64 positions, 2 key heads x 12 query heads, D 256, dense and selected lists
   {
     const int ctx = 4096, D = 256, NKV = 2, NQ = 24, n = 64;

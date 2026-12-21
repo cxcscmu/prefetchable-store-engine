@@ -1,4 +1,4 @@
-// The Gated DeltaNet's decode fork-joins (gdn.h), shared by qwen3_5_moe and qwen4_exp.
+// The Gated DeltaNet's decode fork-joins (gdn.h), shared by qwen4_moe and qwen4_exp.
 #include "gdn.h"
 
 #include <algorithm>

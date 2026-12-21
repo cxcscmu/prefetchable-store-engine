@@ -3,11 +3,13 @@
 #pragma once
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
 #include "dmeng/draft.h"
 #include "dmeng/weights.h"
+#include "../../src/core/gpu_half.h"
 
 namespace dm {
 
@@ -15,6 +17,7 @@ class DFlashSource : public DraftSource {
  public:
   static constexpr int NB = 6;
   DFlashSource() { timed = true; }
+  ~DFlashSource();
 
   bool load(const std::string& path, int H_model, Pool* pool, std::string& err);
 
@@ -22,6 +25,8 @@ class DFlashSource : public DraftSource {
   std::function<bool(int32_t, float*)> embed;      // embedding row [H]
   std::function<int(const float*, float*)> head;   // target head_argmax(h, &conf)
   std::function<double(int)> est;                  // Drafter::est(n)
+  std::function<void(int, const int32_t*, int)> prefetch;  // t=0 Draft-as-Address union prefetch(step, picks, k)
+  int union_k = 8;
 
   // Optional 5-layer tapped hidden states [n_tap * H] appended per committed token.
   void push_ctx(const float* tapped_hs);
@@ -55,11 +60,17 @@ class DFlashSource : public DraftSource {
   OwnedAff8 tap_proj_, union_proj_;
   std::vector<float> mask_emb_, pos_emb_, norm_;
   std::vector<Layer> layers_;
+  uint8_t* gpu_slab_ = nullptr;
+  size_t gpu_slab_bytes_ = 0;
+  std::unique_ptr<GpuHalf> gpu_;
   Pool* pool_ = nullptr;
   XBuf xh_, xtap_, xinter_;
   std::vector<XBuf> xw_;
   std::vector<std::vector<float>> ctx_k_, ctx_v_;  // [n_layers][MAX_CTX * H] cached context K/V
+  std::vector<float> rope_cos_, rope_sin_;         // [MAX_ROPE * (H / NH / 2)] precomputed RoPE tables
+  std::vector<float> x_, nx_, emb_, q_, kw_, vw_, ck_rot_, att_, o_, g_, u_, d_, ulog_;
   static constexpr int MAX_CTX = 64;
+  int rope_max_ = 0, rope_half_ = 0;
   int ctx_pos_ = 0;
   double cal_[NB] = {0.40, 0.55, 0.65, 0.78, 0.88, 0.96};
   static int bin(double p);

@@ -1,5 +1,5 @@
 // File readers and writers the format needs: safetensors (header + tensor reads), the engine's DMENGRES1 files
-// (reader and the streaming writer, the layout of python/derive/qwen3_5_moe.py's Writer), sha256 (CommonCrypto on Apple platforms, a portable one elsewhere).
+// (reader and the streaming writer, the layout of python/derive/qwen4_moe.py's Writer), sha256 (CommonCrypto on Apple platforms, a portable one elsewhere).
 #pragma once
 #include <cstdint>
 #include <map>
@@ -68,7 +68,7 @@ struct DmFile {
   bool read(const DmTensor& t, std::vector<uint8_t>& out, std::string& err) const;
 };
 
-// The writer of python/derive/qwen3_5_moe.py (and the two Inkling scripts): a 1 MiB region reserved for the text header,
+// The writer of python/derive/qwen4_moe.py (and the two Inkling scripts): a 1 MiB region reserved for the text header,
 // then every tensor at a 16 KiB-aligned offset, zero-padded; the header is written at close. Writes PATH.tmp, renames.
 class DmWriter {
  public:

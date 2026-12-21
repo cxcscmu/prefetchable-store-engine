@@ -68,13 +68,14 @@ final class GenClock: @unchecked Sendable {
     private(set) var speed = GenSpeed()
     private(set) var last = 0.0
     func begin() -> (Double, Double) { (AppClock.uptime, AppClock.background) }
-    /// A step finished (counted = it produced the next token's logits; a cancelled step is not counted).
-    func end(_ a: (Double, Double), counted: Bool = true) {
+    /// A step finished (counted = it produced the next token(s); a cancelled step is not counted).
+    func end(_ a: (Double, Double), counted: Bool = true, steps: Int = 1) {
         guard counted else { return }
+        let k = max(1, steps)
         let d = max(0, (AppClock.uptime - a.0) - (AppClock.background - a.1))
         speed.seconds += d
-        speed.steps += 1
-        last = d
+        speed.steps += k
+        last = d / Double(k)
     }
 }
 

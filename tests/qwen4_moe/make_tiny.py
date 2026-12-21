@@ -11,7 +11,7 @@ moved-store.json).
   EXPERT_FORMAT=fp8: the model converted from its synthetic FP8 release (OUT/release_fp8, as Qwen/Qwen4-35B-A3B-FP8 ships
   it: experts per expert in E4M3 with fp32 block scales, FP8_SCALE=bf16 for bf16 ones; the n-gram table in E4M3 with one
   bf16 scale): fp8_b128 expert records and FP8 n-gram rows, both as released, plus the 4-bit light copies of fast mode's
-  mix rule (python/convert/qwen3_5_moe/lite.py, store_lite/; LITE=0 leaves them out)
+  mix rule (python/convert/qwen4_moe/lite.py, store_lite/; LITE=0 leaves them out)
   NGRAM4=1: the converter also writes the 4-bit n-gram rows (ngram4/, aff4_row_ngram)
   C3_FIXTURE=1: store_c3/, a store whose codes are not the min/max rule's (a test fixture for the engine's and check.py's
   handling of such stores, not a quantiser: store/'s codes, 3% of them moved by one step at random, clamped to 0..15, the
@@ -134,8 +134,8 @@ if os.environ.get("TINY_VARIANTS_MAIN") == "1":  # the variants as the folder's 
     json.dump({k: v for k, v in (("ngram", "aff4" if os.path.exists(os.path.join(MOD, "ngram4", "meta.json")) else None),
                                  ("experts", "c3" if os.path.exists(os.path.join(MOD, "store_c3", "meta.json")) else None)) if v},
               open(os.path.join(MOD, "_tiny_main.json"), "w"))
-if FP8 and os.environ.get("LITE", "1") == "1":  # the light copies (mix rule), from the FP8 records
-    run([sys.executable, os.path.join(REPO, "python/convert/qwen3_5_moe/lite.py"), "--model", MOD])
+if FP8 and os.environ.get("LITE", "1") == "1" and os.path.exists(os.path.join(REPO, "python/convert/qwen4_moe/lite.py")):  # the light copies (mix rule), from the FP8 records
+    run([sys.executable, os.path.join(REPO, "python/convert/qwen4_moe/lite.py"), "--model", MOD])
 run([sys.executable, os.path.join(REPO, "tests/tiny_manifest.py"), MOD])
 print(f"{MOD}: tiny Qwen4-35B-A3B ({H} hidden, {NL} layers, {NE} experts top {cfg['num_experts_per_tok']}, n-gram {ng}, "
       f"{json.load(open(os.path.join(MOD, 'store', 'meta.json'))).get('format')} experts)")

@@ -1152,6 +1152,7 @@ void Flash::head_step(const float* xh, Want want) {
 void Flash::step(State& s0, int32_t tok, Want want) {
   S = (FState*)&s0;
   greedy_ = -1;
+  if (gpu_decode_on(1) && !ref && (!core->force || S->pos >= core->force_n) && gpu_pass(&tok, 1, want, nullptr)) return;
   const int H = c.H, N = c.N();
   if (mtp) mtp_feed(S->pos, tok);  // the draft head's pending position (its next token is this one)
   auto t0 = clk::now();
@@ -1184,11 +1185,17 @@ void Flash::step(State& s0, int32_t tok, Want want) {
     core->moe_step(L, mix.data(), blk.data(), views[L]);
     for (int s = 0; s < c.HC; s++)
       for (int i = 0; i < H; i++) hyp[(size_t)s * H + i] = __builtin_fmaf(blk[i], inj2[s], hyp[(size_t)s * H + i]);
+    for (size_t ti = 0; ti < df_taps.size(); ti++)
+      if (df_taps[ti] == L && L < c.NL - 1)
+        std::memcpy(df_tap_step.data() + ti * H, hyp.data(), (size_t)H * 4);
   }
   cur_inj2 = nullptr;
   if (mtp) mtp_tap(S->pos, hyp.data());
   if (want != Want::NONE) {
     hc_step(fin, hyp.data(), x.data(), nullptr);
+    for (size_t ti = 0; ti < df_taps.size(); ti++)
+      if (df_taps[ti] < 0 || df_taps[ti] == c.NL - 1)
+        std::memcpy(df_tap_step.data() + ti * H, x.data(), (size_t)H * 4);
     head_step(x.data(), want);
   }
   S->ng_ctx[0] = S->ng_ctx[1];
@@ -1485,6 +1492,7 @@ bool Flash::set_option(const std::string& name, const std::string& value, std::s
     return true;
   }
   if (name == "draft_logits_depths") return mtp ? (mtp->logits_depths = std::stoi(value), true) : (err = "draft_logits_depths: load the draft head first", false);
+  if (name == "gpu_decode") return (gpu_decode = std::stoi(value) != 0 ? 1 : 0), true;
   if ((name == "prefill_batched_always" && std::stoi(value) == 0) || (name == "prefill_record" && value.empty())) return true;  // off
   if (name == "prefill_batched_always" || name == "prefill_record")  // refused, not ignored
     return (err = name + ": not implemented for qwen4_exp's prefill"), false;

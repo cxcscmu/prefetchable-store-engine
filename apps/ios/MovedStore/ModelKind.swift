@@ -1,6 +1,6 @@
 import Foundation
 
-/// The models the app runs: Qwen3.6-35B-A3B, Inkling 2 Mini and Qwen4-35B-A3B. One is loaded at a time;
+/// The models the app runs: Inkling 2 Mini and Qwen4-35B-A3B. One is loaded at a time;
 /// each has its own folder, Hub repo, prefix-cache folder, mode setting and front end (TextCodec picks the front end from
 /// the folder's moved-store.json `family`).
 ///

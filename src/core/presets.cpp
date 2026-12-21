@@ -45,7 +45,6 @@ static const char* BUILTIN = R"({
                              "calibration": {"stand_in": "a 12 GB phone on the Mac (phone profile, 2 threads, the readers capped to the iPhone 17 Pro's 1.71 GB/s, spare-gb 5, the slab below), dm_gate, one process per model, arms alternating, 400 measured tokens after the code prompt (fast teacher-forced on the exact arm's ids), tok/s off | on; exact ids identical on and off for both models",
                                              "inkling2_loop": {"drive_gbs": 1.71, "slab_gb": 3.76, "exact": "3.14, 3.15 | 3.65, 4.28; drive 466 -> 286-343 MB per token; the Mac's own memory let the system keep 1.2-2.5 GB of the store",
                                                                "fast": "8.42, 8.97 | 9.17, 9.77; drive 69-70 -> 37-41 MB per token, compute 78-87 -> 87-93 ms per token, wait 32-34 -> 15-17 ms, agreement with exact 0.993, 0.990 | 0.993, 0.988"},
-                                             "qwen3_5_moe": {"drive_gbs": 1.71, "slab_gb": 2.8, "exact": "7.02 | 9.42; drive 212 -> 126 MB per token", "fast": "9.94, 9.70 | 12.12, 10.34; drive 139 -> 97-108 MB per token, agreement 0.980 | 0.983, 0.985"},
                                              "rule": "on in both modes"}},
             "run_ahead": {"picks": "top_k", "depth": 1, "budget": 0.2, "sat_skip": true, "modes": ["exact"]}},
   "phone-small": {"mode": "fast", "resident": "resident_q4", "cache": "slab", "names": {"rule": "confidence", "tau": 0.5, "candidates": 16},

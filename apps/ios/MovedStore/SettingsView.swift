@@ -76,7 +76,7 @@ struct SettingsView: View {
         } header: {
             Text("About")
         } footer: {
-            Text("Built on the prefetchable-store engine by jalenluorion (MIT License). Models: Qwen3.6-35B-A3B by the Qwen team and Inkling 2 Mini, both Apache-2.0.")
+            Text("Built on the prefetchable-store engine by jalenluorion (MIT License). Models: Qwen4-35B-A3B by the Qwen team and Inkling 2 Mini, both Apache-2.0.")
         }
     }
 

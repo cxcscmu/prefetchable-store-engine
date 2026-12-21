@@ -25,73 +25,6 @@ namespace ms {
 static const char* const COMMON_FREE[] = {"architectures", "transformers_version", "dtype", "torch_dtype", "_name_or_path", "use_cache",
                                           "bos_token_id", "pad_token_id", "initializer_range"};
 
-// ---------------------------------------------------------------------------------------------- qwen3_5_moe (Qwen3.6-35B-A3B)
-// Math as mlx-vlm's qwen3_5_moe (src/models/qwen3_5_moe/qwen3_5_moe.cpp): Gated DeltaNet and gated full attention,
-// zero-centred RMSNorms, SwiGLU experts and shared expert, softmax router with top-k (renormalised by norm_topk_prob),
-// partial RoPE without scaling, a separate output head.
-static const std::vector<ConfigRule> QWEN35 = {
-    {"model_type", 'f', "\"qwen3_5_moe\"", "the family string"},
-    {"text_config.model_type", 'f', "\"qwen3_5_moe_text\"", "the text model of the family"},
-    {"text_config.hidden_size", 'r', "", "checked against the manifest's model.hidden"},
-    {"text_config.vocab_size", 'r', "", "checked against the manifest's model.vocab"},
-    {"text_config.num_experts", 'r', "", "checked against the manifest's experts_per_layer"},
-    {"text_config.num_experts_per_tok", 'r', "", "checked against the manifest's top_k"},
-    {"text_config.num_hidden_layers", 'r', "", "checked against the manifest's physical_layers"},
-    {"text_config.layer_types", 'r', "", "checked against the manifest's model.layer_types (linear_attention L, full_attention F)"},
-    {"text_config.full_attention_interval", 'r', "", "checked against the manifest's model.layer_types"},
-    {"text_config.moe_intermediate_size", 'r', "", "cfg moe_inter"},
-    {"text_config.shared_expert_intermediate_size", 'r', "", "cfg shared_inter"},
-    {"text_config.norm_topk_prob", 'r', "", "cfg norm_topk"},
-    {"text_config.linear_num_key_heads", 'r', "", "cfg lin_nk"},
-    {"text_config.linear_num_value_heads", 'r', "", "cfg lin_nv"},
-    {"text_config.linear_key_head_dim", 'r', "", "cfg lin_dk"},
-    {"text_config.linear_value_head_dim", 'r', "", "cfg lin_dv"},
-    {"text_config.linear_conv_kernel_dim", 'r', "", "cfg conv_k"},
-    {"text_config.num_attention_heads", 'r', "", "cfg n_heads"},
-    {"text_config.num_key_value_heads", 'r', "", "cfg n_kv"},
-    {"text_config.head_dim", 'r', "", "cfg head_dim"},
-    {"text_config.partial_rotary_factor", 'r', "", "cfg rot_dim (must equal rope_parameters.partial_rotary_factor when both are given)"},
-    {"text_config.rope_parameters.partial_rotary_factor", 'r', "", "cfg rot_dim"},
-    {"text_config.rope_parameters.rope_theta", 'r', "", "cfg rope_theta"},
-    {"text_config.rope_theta", 'r', "", "cfg rope_theta (must equal rope_parameters.rope_theta when both are given)"},
-    {"text_config.rms_norm_eps", 'r', "", "cfg eps"},
-    {"tie_word_embeddings", 'f', "false", "the output head is its own matrix (lm_head.weight)"},
-    {"text_config.tie_word_embeddings", 'f', "false", "the output head is its own matrix (lm_head.weight)"},
-    {"text_config.hidden_act", 'f', "\"silu\"", "SwiGLU in the experts and the shared expert"},
-    {"text_config.attention_bias", 'f', "false", "no biases in the attention projections"},
-    {"text_config.attn_output_gate", 'f', "true", "gated full attention (q_proj gives the query and its sigmoid gate)"},
-    {"text_config.rope_parameters.rope_type", 'f', "\"default\"", "RoPE without scaling"},
-    {"text_config.rope_parameters.type", 'f', "\"default\"", "RoPE without scaling"},
-    {"text_config.rope_scaling", 'f', "null", "RoPE without scaling"},
-    {"text_config.mamba_ssm_dtype", 'f', "\"float32\"", "the Gated DeltaNet recurrent state is kept in fp32"},
-    {"text_config.use_sliding_window", 'f', "false", "full attention over every position"},
-    {"text_config.sliding_window", 'f', "null", "full attention over every position"},
-    {"text_config.decoder_sparse_step", 'f', "1", "every layer has the MoE block"},
-    {"text_config.mlp_only_layers", 'f', "[]", "every layer has the MoE block"},
-    {"text_config.rope_parameters.mrope_section", 'a', "", "text positions: the three sections rotate by the same position (plain RoPE)"},
-    {"text_config.rope_parameters.mrope_interleaved", 'a', "", "text positions: the three sections rotate by the same position (plain RoPE)"},
-    {"text_config.eos_token_id", 'a', "", "a token id (generation)"},
-    {"text_config.attention_dropout", 'a', "", "training only"},
-    {"text_config.router_aux_loss_coef", 'a', "", "training only"},
-    {"text_config.output_router_logits", 'a', "", "training only"},
-    {"text_config.max_position_embeddings", 'a', "", "a length limit, not part of the arithmetic (no RoPE scaling)"},
-    {"text_config.mtp_num_hidden_layers", 'a', "", "the MTP head, left out by the converter"},
-    {"text_config.mtp_use_dedicated_embeddings", 'a', "", "the MTP head, left out by the converter"},
-    {"eos_token_id", 'a', "", "a token id (generation)"},
-    {"image_token_id", 'a', "", "the vision tower, left out (text only)"},
-    {"video_token_id", 'a', "", "the vision tower, left out (text only)"},
-    {"vision_start_token_id", 'a', "", "the vision tower, left out (text only)"},
-    {"vision_end_token_id", 'a', "", "the vision tower, left out (text only)"},
-    {"vision_config.*", 'a', "", "the vision tower, left out (text only)"},
-    // the FP8 release (Qwen3.6-35B-A3B-FP8): the converter copies the experts' E4M3 bytes and block scales into fp8_block
-    // records (the manifest's record format says how they are read) and dequantises the other FP8 matrices to bf16
-    {"quantization_config.quant_method", 'a', "", "the manifest's record format says how the expert bytes are read"},
-    {"quantization_config.fmt", 'f', "\"e4m3\"", "the fp8_block records' codes are E4M3"},
-    {"quantization_config.weight_block_size", 'f', "[128, 128]", "one scale per 128 x 128 block (fp8_block, group 128)"},
-    {"quantization_config.activation_scheme", 'a', "", "the engine quantises activations its own way (--prec)"},
-    {"quantization_config.modules_to_not_convert", 'a', "", "the vision tower's modules, left out (text only)"},
-};
-
 // ---------------------------------------------------------------------------------------------- qwen4_exp (Qwen3.8-Flash-Next)
 // src/models/qwen4_exp: the 35B's Gated DeltaNet (sigmoid or silu output gate by output_gate_type), QSA attention (gated,
 // partial RoPE without scaling, an indexer), four hyper-connection streams, one PLE layer with the n-gram rows, the same
@@ -270,7 +203,6 @@ static const std::vector<ConfigRule> QWEN4MOE = qwen4_moe_rules();
 
 const std::vector<ConfigRule>& config_rules(const std::string& family) {
   static const std::vector<ConfigRule> none;
-  if (family == "qwen3_5_moe") return QWEN35;
   if (family == "qwen4_exp") return QWEN4;
   if (family == "qwen4_moe") return QWEN4MOE;
   if (family == "inkling2_loop") return INKLING;

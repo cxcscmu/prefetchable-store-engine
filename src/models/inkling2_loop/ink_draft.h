@@ -30,11 +30,14 @@
 
 namespace dm {
 
+struct GpuHalf;
+
 struct InkDraftOpts {
   std::string mtp;        // mtp.safetensors
   std::string resident;   // resident.safetensors (the released bf16 unembedding: the fold, and the exact mode)
   std::string fold;       // the fold cache file (derived on first use)
   const Weight* head = nullptr;  // the engine's head (quantised: an XQ input); exact mode: unused
+  GpuHalf* gpu = nullptr;
   int H = 0, VU = 0, ctx = 16384;
   float softcap = 30.f;
   bool exact = false;

@@ -2,7 +2,7 @@
 // ids and the think-block tokens.
 //
 // Three front ends, chosen by the folder's moved-store.json `family`:
-// - Qwen3.6-35B-A3B (qwen3_5_moe): the release's Jinja template through swift-transformers (ChatPrompt);
+// - Default Jinja template through swift-transformers (ChatPrompt);
 // - Inkling 2 Mini (inkling2_loop): InklingChat, the hand-written renderer of its template (InklingChatTemplate.swift;
 //   swift-jinja is never used for it). The app's messages keep the Qwen conventions (a `<think>` block and `<tool_call>`
 //   JSON in an assistant's content, the tools block in the system content: ToolPrompt), and are mapped onto Inkling's
@@ -51,7 +51,7 @@ public final class TextCodec: @unchecked Sendable {
             self.thinkTokens = ThinkTokens(open: 200008, close: 200010, forcedClose: [200010, 200001, 200004])
             self.stopIds = stopIds.union(InklingChat.stopIds)
         } else if family == "qwen4_moe" {
-            // `<think>` / `</think>` as Qwen3.6 (special tokens here); a forced close is `</think>` alone: the template has
+            // `<think>` / `</think>` (special tokens here); a forced close is `</think>` alone: the template has
             // no newlines around the block (`reasoning</think>content`)
             let t = ThinkTokens(tokenizer)
             self.thinkTokens = t.close.map { ThinkTokens(open: t.open ?? -1, close: $0, forcedClose: [$0], imStart: t.imStart) } ?? t
@@ -111,7 +111,7 @@ public final class TextCodec: @unchecked Sendable {
     public var generationDefaults: SamplingParams { SamplingParams.generationConfig(dir: dir) }
 
     /// A generated turn (decoded with its special tokens, after the prompt's own part of the turn) in the app's
-    /// conventions; the decoded text where the front end is the template's (Qwen3.6).
+    /// conventions; the decoded text where the front end is the template's.
     public func appText(_ raw: String, thinking: Bool) -> String {
         if isInkling { return Self.inklingAppText(raw) }
         if isQwen4 { return Self.qwen4AppText(raw, thinking: thinking) }

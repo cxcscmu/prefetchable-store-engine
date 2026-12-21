@@ -2,7 +2,7 @@
 chat template (tokenizer_config.json's chat_template, else chat_template.jinja), the stop tokens (generation_config.json)
 and the response format (tokenizer_config.json's response_template: the fields of an assistant turn, their open / close
 markers, repeats and joins, content types and the transform to OpenAI tool calls). Same interface as
-python/serve/qwen3_5_moe/chat_format.py, so python/serve/dmserve.py serves any folder that ships these files; written for
+python/serve/qwen4_moe/chat_format.py, so python/serve/dmserve.py serves any folder that ships these files; written for
 Inkling 2 Mini, whose template renders reasoning, text and tool calls as special-token-delimited
 segments and has no generation prompt (the model's turn starts with its own <|message_model|>).
 
@@ -62,7 +62,7 @@ class Tok:
         self.tpl = env.from_string(self.chat_template)
         self.uses_effort = "reasoning_effort" in self.chat_template
         self.parser = Schema(self.response_template or {})
-        # the generation prompt's text after the response's start anchor (Qwen3.6: "<think>\n", the reasoning opened by the
+        # the generation prompt's text after the response's start anchor (Qwen4: "<think>\n", the reasoning opened by the
         # prompt): a turn generated after it is parsed as if that text came first. Inkling: none (no generation prompt).
         u = [{"role": "user", "content": "x"}]
         try:
@@ -94,7 +94,7 @@ class Tok:
             try:
                 part = self.render(messages[:i], tools, add_generation_prompt=False, **kw2)
                 whole = True
-            except Exception:  # a template that refuses a conversation without a user message (Qwen3.6's: the system
+            except Exception:  # a template that refuses a conversation without a user message (Qwen4's: the system
                 # prompt alone): the messages before i with a stand-in user message; the boundary is where they part
                 try:
                     part = self.render(messages[:i] + [{"role": "user", "content": "\x00"}], tools, add_generation_prompt=False, **kw2)

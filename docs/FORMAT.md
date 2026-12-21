@@ -53,7 +53,7 @@ What the engine reads (`Manifest::load`, `Manifest::engine_cfg`, `derive_residen
 |---|---|
 | `format` | `"moved-store"` |
 | `format_version` | `"1.0"` |
-| `family` | the engine family: `qwen3_5_moe`, `inkling2_loop` or `qwen4_exp` |
+| `family` | the engine family: `qwen4_moe`, `inkling2_loop` or `qwen4_exp` |
 | `name` | the folder's name (also names the fallback cache folder, section 6.1) |
 | `parts[]` | every file: `path` (relative to the folder), `bytes`, `sha256`, `role`, `precision` (section 2.2), `optional` (true: the engine runs without it) |
 | `model.hidden`, `model.vocab` | hidden size; vocabulary size of the head (`vocab_unpadded` when the head is padded) |
@@ -152,12 +152,12 @@ row `2j` is gate row `j` and row `2j + 1` is up row `j`.
 **`affine`, 8-bit (id `aff8_g64`)**: as `aff4_g64` with one code per byte (element `j` in byte `j`), `scale = (max - min) / 255`
 (the 35B's converter with `EXPERT_BITS=8`).
 
-**`fp8_block` (id `fp8_b128`)**: an FP8 release's expert bytes as released (Qwen/Qwen3.6-35B-A3B-FP8,
+**`fp8_block` (id `fp8_b128`)**: an FP8 release's expert bytes as released (Qwen/Qwen4-35B-A3B-FP8,
 Qwen/Qwen4-35B-A3B-FP8), blocks of 128 x 128.
 
 - codes: FP8 E4M3 (`e4m3fn`), `uint8 [rows, cols]`, row-major (the release's `weight`, F8_E4M3);
 - scales: `[rows / 128, cols / 128]`, row-major, one per 128 x 128 block (the release's `weight_scale_inv`): `bfloat16`
-  (Qwen3.6-35B-A3B-FP8) or `float32` (Qwen4-35B-A3B-FP8; `scale_dtype`); each matrix's field has room for fp32 scales whatever the dtype;
+  (Qwen4-35B-A3B-FP8) or `float32` (Qwen4-35B-A3B-FP8; `scale_dtype`); each matrix's field has room for fp32 scales whatever the dtype;
 - no biases; every field starts on a 64-byte boundary; rows and cols are multiples of 128;
 - `w = e4m3 x scale[row / 128, col / 128]` in float32, as transformers' fine-grained FP8 dequantises it (`weight` x
   `weight_scale_inv`, then cast to the scales' dtype; the engine keeps the fp32 product). The kernels (`mv_fp8b`,
@@ -182,9 +182,9 @@ The published layouts:
 
 | model | format | record bytes (used) | matrices | offsets (codes / scales / biases) |
 |---|---|---|---|---|
-| Qwen3.6-35B-A3B | `aff4_g64` | 1,769,472 (all) | gate [512, 2048], up [512, 2048], down [2048, 512] | gate 0 / 524,288 / 557,056; up 589,824 / 1,114,112 / 1,146,880; down 1,179,648 / 1,703,936 / 1,736,704 |
-| Qwen3.6-35B-A3B (`EXPERT_BITS=8`) | `aff8_g64` | 3,342,336 (all) | as above | gate 0 / 1,048,576 / 1,081,344; up 1,114,112 / 2,162,688 / 2,195,456; down 2,228,224 / 3,276,800 / 3,309,568 |
-| Qwen3.6-35B-A3B-FP8 | `fp8_b128` | 3,162,112 (3,146,496) | as above | gate 0 / 1,048,576; up 1,048,832 / 2,097,408; down 2,097,664 / 3,146,240 (bf16 scales: 128 B of each 256 B field used) |
+| Qwen4-35B-A3B | `aff4_g64` | 1,769,472 (all) | gate [512, 2048], up [512, 2048], down [2048, 512] | gate 0 / 524,288 / 557,056; up 589,824 / 1,114,112 / 1,146,880; down 1,179,648 / 1,703,936 / 1,736,704 |
+| Qwen4-35B-A3B (`EXPERT_BITS=8`) | `aff8_g64` | 3,342,336 (all) | as above | gate 0 / 1,048,576 / 1,081,344; up 1,114,112 / 2,162,688 / 2,195,456; down 2,228,224 / 3,276,800 / 3,309,568 |
+| Qwen4-35B-A3B-FP8 | `fp8_b128` | 3,162,112 (3,146,496) | as above | gate 0 / 1,048,576; up 1,048,832 / 2,097,408; down 2,097,664 / 3,146,240 (bf16 scales: 128 B of each 256 B field used) |
 | Qwen3.8-Flash-Next | `aff4_g64` | 2,768,896 (all) | gate [640, 2560], up [640, 2560], down [2560, 640] | gate 0 / 819,200 / 870,400; up 921,600 / 1,740,800 / 1,792,000; down 1,843,200 / 2,662,400 / 2,713,600 |
 | Inkling 2 Mini, layers 0-19 | `nvfp4_g16` | 4,489,216 (4,478,992) | gate_up [2304, 2304] interleaved, down [2304, 1152] | gate_up 0 / 2,654,208; down 2,985,984 / 4,313,088; trailer at 4,478,976 |
 | Inkling 2 Mini, layers 20-23 | `mxfp8_g32` | 8,224,768 (8,211,456) | gate_up [2304, 2304] interleaved, down [2304, 1152] | gate_up 0 / 5,308,416; down 5,474,304 / 8,128,512 |
@@ -232,7 +232,7 @@ block input at step `t - lag` of this token. What `emb` and `h` are, per family:
 
 | family | `emb` | `h` |
 |---|---|---|
-| `qwen3_5_moe` | the token's embedding row (bf16 widened to f32) | the MoE block input (the `post_attention_layernorm` output) |
+| `qwen4_moe` | the token's embedding row (bf16 widened to f32) | the MoE block input (the `post_attention_layernorm` output) |
 | `inkling2_loop` | `embed_norm(embedding row)`; the router normalises it again with its own weight | the MoE block input of the application |
 | `qwen4_exp` | the token's embedding row | the MLP hyper-connection's mixed output (the MoE block input) |
 
@@ -353,7 +353,7 @@ From `resident.safetensors` (`derive_resident` in `src/format/derive.cpp`):
 The quantiser is MLX's affine quantiser, reproduced bit for bit (`src/format/quant.h`): per group of 64 along a row,
 in float32, from the weight cast to f16 (`input_cast` `f16`, Qwen families; stored scales and biases f16) or as bf16
 (`input_cast` `bf16`, Inkling 2 Mini; scales and biases rounded to bf16, then widened to f16, which must be exact).
-`resident_q4` (Qwen3.6-35B-A3B and Inkling 2 Mini) is the same file with the same matrices at 4 bits; the published ones are made from a calibrated 4-bit
+`resident_q4` (Qwen4-35B-A3B and Inkling 2 Mini) is the same file with the same matrices at 4 bits; the published ones are made from a calibrated 4-bit
 export (`ms_derive resident DIR --bits 4 --from-calibrated FILE`, [train/README.md](../train/README.md)) and are
 shipped under `derived/`, since the engine does not make them on its own.
 
@@ -388,9 +388,9 @@ From a router container (`derive_router`; `ms_derive router DIR ID`). Per target
 | `<t>.m2`, `<t>.m2_b` | `mlp.2.weight` as affine `[NE, hidden]`, `mlp.2.bias` `f32 [NE]`; MLP routers only |
 
 The matrices are quantised with the f16 rule of 6.3 (8 bits; 4 with `--bits 4`). A split file (`--split`,
-qwen3_5_moe only) stores `pre` as two matrices `pre_e` and `pre_p`, one per input block.
+qwen4_moe only) stores `pre` as two matrices `pre_e` and `pre_p`, one per input block.
 
-`cfg` lines: qwen3_5_moe and qwen4_exp: `lag`, `feats full`, `layers`, `hidden`, `hidden_mlp`, `bits 4` (4-bit only),
+`cfg` lines: qwen4_moe and qwen4_exp: `lag`, `feats full`, `layers`, `hidden`, `hidden_mlp`, `bits 4` (4-bit only),
 `split_pre 1` (split only), then `widths` (each target's input width, comma-separated). inkling2_loop: `kind ink_router`,
 `run`, `variant`, `lag`, `apps`, `hidden`, `experts`, `hidden_mlp`, `bits`, `emb embed_norm_output`,
 `rms_eps 1.1920929e-07`, `source`.

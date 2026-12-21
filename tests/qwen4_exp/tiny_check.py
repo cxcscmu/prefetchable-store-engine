@@ -34,7 +34,7 @@ EOS inside (the hash's EOS rule), 40 tokens (the QSA budget of 16 crossed: the i
      transformers' FP8Embedding on the release's table and scale, bit for bit, every row
   H. the light copies (store_lite/, fast mode's mix rule) only: approx:mix with every missing pick read in full
      bit-identical to exact; at the check's 0.05 GB cache the counters add up (full + light + left out = top-k per layer) and the light
-     copies are read and computed (as tests/qwen3_5_moe/tiny_check.py D)
+     copies are read and computed (as tests/qwen4_moe/tiny_check.py D)
   I. a folder with the 4-bit n-gram rows (ngram4/, convert.py NGRAM4=1) and a store of codes not from the min/max rule
      (store_c3/: make_tiny.py C3_FIXTURE=1, the min/max codes moved by one step at random, as a calibrated quantiser's
      differ) only, both the folder's own files (make_tiny.py TINY_VARIANTS_MAIN=1, so A-F above ran on them):
@@ -682,7 +682,7 @@ if FP8:
             fails.append("G fp8 n-gram rows")
 
 if os.path.exists(os.path.join(MOD, "store_lite", "meta.json")):
-    say("== H. fast mode's mix rule (light copies: store_lite/, python/convert/qwen3_5_moe/lite.py)")
+    say("== H. fast mode's mix rule (light copies: store_lite/, python/convert/qwen4_moe/lite.py)")
     ex300, _ = dmeng(ids300, name="mix_exact")
     g, _ = dmeng(ids300, "--mode", f"approx:mix:k8={K}", name="mix_allfull")
     ok = bool((g.view(np.uint32) == ex300.view(np.uint32)).all())

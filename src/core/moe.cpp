@@ -1557,7 +1557,7 @@ void Core::approx(int step, const float* x, float* y, const MoeView& v) {
   ns.n_lite += nlite;
   stage_mark(ST_MOE_COMBINE);
   combine(v, wf, rows, nf, shw_, y);
-  if (comp.loaded) comp.add(L, x, y);
+  if (ns.on && comp.loaded && !(force && pos < force_n)) comp.add(L, x, y);
   for (int i = 0; i < nf && i < K; i++) {
     used[(size_t)step * K + i] = set[i];
     uw[(size_t)step * K + i] = wf[i];

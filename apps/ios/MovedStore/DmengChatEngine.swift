@@ -8,7 +8,7 @@ import UIKit
 /// The engine (DmengKit, the engine's C API) behind the app's ChatEngine protocol.
 ///
 /// The engine takes token ids and returns logits; the app keeps the text side: the model folder's tokenizer and chat
-/// template (TextCodec: swift-transformers for Qwen3.6, InklingChat for Inkling 2 Mini, Qwen4Chat for Qwen4-35B-A3B), the
+/// template (TextCodec: Jinja ChatPrompt fallback, InklingChat for Inkling 2 Mini, Qwen4Chat for Qwen4-35B-A3B), the
 /// history rendering (templateMessages), sampling (GenSettings mapped onto the engine's C sampler, so the Mac and the phone draw
 /// identically), the think-block tracker and budget, and the tool loop (ChatModel). The engine's prefix cache brings every
 /// prompt in with the least recomputation (live state, checkpoint, disk copy of the system prompt or of a chat), lossless.
@@ -833,11 +833,16 @@ final class DmengChatEngine: ChatEngine, @unchecked Sendable {
             // the first token from the prompt's logits, then dm_step_n's argmax (the screened head where the model has it:
             // the same ids as argmax over dm_step's logits)
             var tk = DmengModel.argmax(logits, vocab: m.vocab)
+            var pending: [Int32] = []
             while out.count < n {
                 out.append(Int(tk))
                 if out.count == n { break }
-                guard let next = try m.stepSample(tk, .greedy, history: []) else { break }
-                tk = next
+                if pending.isEmpty {
+                    let rem = min(8, n - out.count)
+                    guard let got = try m.stepSampleN(tk, .greedy, history: [], maxOut: rem) else { break }
+                    pending = got
+                }
+                tk = pending.removeFirst()
             }
             let secs = Date().timeIntervalSince(t0)
             return Greedy(ids: out, source: sr.source, seconds: secs, prefillSeconds: prefillSeconds, decodeStats: m.statsJSON(), prefillJSON: pj)
@@ -933,6 +938,8 @@ final class DmengChatEngine: ChatEngine, @unchecked Sendable {
         // below would draw itself from dm_step's logits), so the engine computes only the rows the sampler can draw where
         // that is exact (dmeng_c.h, the screened head); a forced token replaces it as before
         var drawn: Int32? = nil
+        var pending: [Int32] = []
+        let stopIdsArr = c.stopIds.map { Int32($0) }
         var reason: StopReason = sr.cancelled ? .cancelled : .maxNew
         var prev = 0, done = 0
         var held = ""
@@ -950,6 +957,7 @@ final class DmengChatEngine: ChatEngine, @unchecked Sendable {
             for _ in 0..<maxNew {
                 if isCancelled { reason = .cancelled; break }
                 let forced = tracker.forced(lastText: { c.decode(new) })
+                if forced != nil { pending.removeAll(keepingCapacity: true) }
                 let tk = forced ?? Int(drawn ?? (sampler.isGreedy ? DmengModel.argmax(logits, vocab: m.vocab)
                                                                  : DmengModel.sample(logits, vocab: m.vocab, sampler, history: hist)))
                 if c.stopIds.contains(tk) { reason = .eos; stopId = tk; break }
@@ -1000,10 +1008,20 @@ final class DmengChatEngine: ChatEngine, @unchecked Sendable {
                                1000 * now.timeIntervalSince(tStart), ids.count, sr.source, sr.reused, sr.computed, sr.msPrefill,
                                sr.msRestore, sampler.isGreedy ? "greedy" : String(format: "temperature %g top_k %d top_p %g seed %llu", sampler.temp, sampler.topK, sampler.topP, sampler.seed)))
                 }
-                let a = clock.begin()
-                drawn = try m.stepSample(Int32(tk), sampler, history: hist)
-                clock.end(a, counted: drawn != nil)
-                guard drawn != nil else { reason = .cancelled; break }
+                if pending.isEmpty {
+                    let rem = maxNew - new.count
+                    let nearBudget = thinking && gen.thinkingBudget.map { tracker.thinkingTokens + 8 >= $0 } == true
+                    let maxStep = (rem <= 1 || nearBudget) ? 1 : min(8, rem)
+                    let a = clock.begin()
+                    guard let got = try m.stepSampleN(Int32(tk), sampler, history: hist, stop: stopIdsArr, maxOut: maxStep) else {
+                        clock.end(a, counted: false)
+                        reason = .cancelled
+                        break
+                    }
+                    clock.end(a, counted: true, steps: got.count)
+                    pending = got
+                }
+                drawn = pending.removeFirst()
             }
         }
         let dt = Date().timeIntervalSince(t0)

@@ -1,0 +1,194 @@
+{
+  "model": "Qwen4-35B-A3B (qwen4_moe)",
+  "device": "Base M4 16GB (Clean Post-Reboot)",
+  "timestamp_utc": "2026-12-20T22:50:30Z",
+  "verify_check_32_exact": {
+    "positions": 32,
+    "passes": 7,
+    "rollbacks": 2,
+    "logits_compared": 32,
+    "logits_differ": 0,
+    "fixed_bytes_differ": 0,
+    "kv_bytes_differ": 0,
+    "pos_after": 41,
+    "ok": true
+  },
+  "verify_bench": {
+    "fast_auto": {
+      "v1": {
+        "ms_median": 29.92,
+        "ratio_to_step": 1.025
+      },
+      "step": {
+        "ms_median": 29.2,
+        "ratio_to_step": 1
+      },
+      "2": {
+        "ms_median": 38.83,
+        "ratio_to_step": 1.33
+      },
+      "4": {
+        "ms_median": 55.74,
+        "ratio_to_step": 1.909
+      },
+      "8": {
+        "ms_median": 101.2,
+        "ratio_to_step": 3.467
+      }
+    },
+    "fast_gpu1": {
+      "v1": {
+        "ms_median": 36.03,
+        "ratio_to_step": 1.004
+      },
+      "step": {
+        "ms_median": 35.88,
+        "ratio_to_step": 1
+      },
+      "2": {
+        "ms_median": 42.95,
+        "ratio_to_step": 1.197
+      },
+      "4": {
+        "ms_median": 59.44,
+        "ratio_to_step": 1.657
+      },
+      "8": {
+        "ms_median": 95.21,
+        "ratio_to_step": 2.654
+      }
+    },
+    "exact_auto": {
+      "v1": {
+        "ms_median": 36.01,
+        "ratio_to_step": 1.052
+      },
+      "step": {
+        "ms_median": 34.23,
+        "ratio_to_step": 1
+      },
+      "2": {
+        "ms_median": 44.8,
+        "ratio_to_step": 1.309
+      },
+      "4": {
+        "ms_median": 69.97,
+        "ratio_to_step": 2.044
+      },
+      "8": {
+        "ms_median": 128.5,
+        "ratio_to_step": 3.754
+      }
+    },
+    "exact_gpu1": {
+      "v1": {
+        "ms_median": 46.71,
+        "ratio_to_step": 0.9936
+      },
+      "step": {
+        "ms_median": 47.02,
+        "ratio_to_step": 1
+      },
+      "2": {
+        "ms_median": 59.44,
+        "ratio_to_step": 1.264
+      },
+      "4": {
+        "ms_median": 73.1,
+        "ratio_to_step": 1.555
+      },
+      "8": {
+        "ms_median": 134,
+        "ratio_to_step": 2.85
+      }
+    }
+  },
+  "decode": {
+    "cache6.6_pitt_exact_none0": {
+      "tok_s": 17.67,
+      "ms_tok": 56.6,
+      "wait_ms": 0.0,
+      "tok_step": 1.0
+    },
+    "cache6.6_pitt_exact_both3": {
+      "tok_s": 13.47,
+      "ms_tok": 74.21,
+      "wait_ms": 0.0,
+      "tok_step": 1.134
+    },
+    "cache6.6_pitt_fast_none0": {
+      "tok_s": 32.12,
+      "ms_tok": 31.13,
+      "wait_ms": 0.0,
+      "tok_step": 1.0
+    },
+    "cache6.6_pitt_fast_both3": {
+      "tok_s": 29.71,
+      "ms_tok": 33.65,
+      "wait_ms": 0.0,
+      "tok_step": 1.649
+    },
+    "cache6.6_code_exact_none0": {
+      "tok_s": 18.72,
+      "ms_tok": 53.41,
+      "wait_ms": 0.0,
+      "tok_step": 1.0
+    },
+    "cache6.6_code_exact_both3": {
+      "tok_s": 15.06,
+      "ms_tok": 66.39,
+      "wait_ms": 0.0,
+      "tok_step": 1.671
+    },
+    "cache6.6_code_fast_none0": {
+      "tok_s": 31.43,
+      "ms_tok": 31.82,
+      "wait_ms": 0.0,
+      "tok_step": 1.0
+    },
+    "cache6.6_code_fast_both3": {
+      "tok_s": 29.31,
+      "ms_tok": 34.12,
+      "wait_ms": 0.0,
+      "tok_step": 1.016
+    },
+    "cache2.2_pitt_exact_both3": {
+      "tok_s": 15.16,
+      "ms_tok": 65.95,
+      "wait_ms": 0.0,
+      "tok_step": 1.114
+    },
+    "cache2.2_pitt_fast_both3": {
+      "tok_s": 26.06,
+      "ms_tok": 38.37,
+      "wait_ms": 0.0,
+      "tok_step": 1.789
+    }
+  },
+  "prefill": {
+    "len64_pfast0": {
+      "prefill_tok_s": 61.12,
+      "prefill_s": 1.0471
+    },
+    "len64_pfast1": {
+      "prefill_tok_s": 69.09,
+      "prefill_s": 0.9264
+    },
+    "len512_pfast0": {
+      "prefill_tok_s": 102.37,
+      "prefill_s": 5.0017
+    },
+    "len512_pfast1": {
+      "prefill_tok_s": 178.83,
+      "prefill_s": 2.8631
+    },
+    "len2048_pfast0": {
+      "prefill_tok_s": 97.49,
+      "prefill_s": 21.0064
+    },
+    "len2048_pfast1": {
+      "prefill_tok_s": 202.86,
+      "prefill_s": 10.0955
+    }
+  }
+}

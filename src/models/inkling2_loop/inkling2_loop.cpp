@@ -194,6 +194,21 @@ struct Inkling : Model {
     return true;
   }
   size_t draft_head_bytes() const override { return dh ? dh->weight_bytes() + dh->state_bytes() : 0; }
+  int gpu_decode = -1;
+  bool gpu_dec_tried = false;
+  GpuHalf* dec_gpu(int n = 1) {
+    (void)n;
+    if (ref || gpu_decode == 0) return nullptr;
+    if (gpu_decode < 0 && (c.H < 512 || !GpuHalf::device_is_high_bw())) return nullptr;
+    if (!gpu.half() && !gpu_dec_tried) {
+      gpu_dec_tried = true;
+      bool handled = false;
+      std::string e;
+      prefill_option("prefill_fast", "1", po, gpu, R.base, R.size, core, handled, e);
+    }
+    GpuHalf* gh = gpu.half();
+    return (gh && gh->dec_ready()) ? gh : nullptr;
+  }
   bool load_draft_head(std::string& err);
   std::string stats_json(int) const override {  // the exact greedy head's and the draft head's statistics
     std::ostringstream o;
@@ -242,6 +257,24 @@ struct Inkling : Model {
     if (i < 0) return tmp.size() >= (size_t)3 * c.H ? tmp.data() + 2 * (size_t)c.H : nullptr;
     return (size_t)(i + 1) * c.H <= vhn.size() ? vhn.data() + (size_t)i * c.H : nullptr;
   }
+  void set_dflash_taps(const std::vector<int>& tap_ids) override {
+    df_taps = tap_ids;
+    df_tap_step.assign(df_taps.size() * c.H, 0.f);
+  }
+  const float* dflash_tap(int i = -1) const override {
+    if (df_taps.empty()) return final_hidden(i);
+    if (i < 0) return df_tap_step.size() == df_taps.size() * c.H ? df_tap_step.data() : nullptr;
+    return (size_t)(i + 1) * df_taps.size() * c.H <= df_tap_ver.size()
+               ? df_tap_ver.data() + (size_t)i * df_taps.size() * c.H
+               : nullptr;
+  }
+  int dflash_prefill_count() const override { return df_pf_n; }
+  const float* dflash_prefill_tap(int i) const override {
+    return i >= 0 && i < df_pf_n && !df_taps.empty() ? df_pf_tap.data() + (size_t)i * df_taps.size() * c.H : nullptr;
+  }
+  std::vector<int> df_taps;
+  std::vector<float> df_tap_step, df_tap_ver, df_pf_tap;
+  int df_pf_n = 0;
   bool embed_row(int32_t tok, float* out) const override {
     if (tok < 0 || tok >= c.VU) return false;
     rows.row(tok, out);
@@ -1235,7 +1268,24 @@ void Inkling::layer(int v, const float* m4) {
     jb[nj++] = {&W.kwp, nullptr, ki, dk};
     jb[nj++] = {&W.vwp, nullptr, vi, dv};
   }
-  if (ref) {
+  GpuHalf* const GH = (!ra_mode && !(core->force && S->pos < core->force_n)) ? dec_gpu(1) : nullptr;
+  if (GH) {
+    GpuHalf::DecMatJob dj[10];
+    uint8_t done[10]{};
+    for (int k = 0; k < nj; k++) dj[k] = {jb[k].w, jb[k].w->rows, &jb[k].xf, &jb[k].out};
+    if (!GH->dec_mats_run(1, dj, nj, done)) {
+      Job rem[10];
+      int nr = 0;
+      for (int k = 0; k < nj; k++)
+        if (!done[k]) rem[nr++] = jb[k];
+      if (nr > 0) {
+        XBuf* qs[3] = {&xa, &xb, &xc};
+        const float* xs[3] = {qi, ki, vi};
+        const int ks[3] = {H, H, H};
+        run_rows_q(*core->pool, rem, nr, 32, ref, &T->bytes_res, qs, xs, ks, three ? 3 : 1);
+      }
+    }
+  } else if (ref) {
     rows_run(jb, nj, 32);
   } else {
     XBuf* qs[3] = {&xa, &xb, &xc};
@@ -1277,7 +1327,7 @@ void Inkling::layer(int v, const float* m4) {
   }
   for (int j = 0; j < c.NKV; j++) X.kv_done[j].store(0, std::memory_order_relaxed);
   xe.reset(QD);
-  const bool fuse_o = ref || c.HD % XB == 0;  // the heads quantise their own outputs: the output projection can follow them
+  const bool fuse_o = !GH && (ref || c.HD % XB == 0);  // the heads quantise their own outputs: the output projection can follow them
   if (fuse_o) {
     X.wo = &W.o;
     X.att = att;
@@ -1299,9 +1349,14 @@ void Inkling::layer(int v, const float* m4) {
   auto t4 = clk::now();
   T->split_heads_out(t3, t4, fuse_o ? X.heads_done_ns.load() : 0);  // the fused output projection's share: attn_out
   if (!fuse_o) {
-    if (!ref && c.HD % XB != 0) xe.prep(o, QD);
-    Job jo = {&W.o, &xe.q, o, att};
-    rows_run(&jo, 1, 32);
+    const float* ox = o;
+    float* oy = att;
+    GpuHalf::DecMatJob jod{&W.o, W.o.rows, &ox, &oy};
+    if (!GH || !GH->dec_mats_run(1, &jod, 1)) {
+      if (!ref && c.HD % XB != 0) xe.prep(o, QD);
+      Job jo = {&W.o, &xe.q, o, att};
+      rows_run(&jo, 1, 32);
+    }
     sconv(St.conv[2], W.aconv, att, H, c.SC, att);
   }
   auto t5 = clk::now();
@@ -1340,7 +1395,9 @@ void Inkling::layer(int v, const float* m4) {
     return;
   }
   cur_res = res;
-  core->moe_step(v, xm, y, views[L]);
+  const float* xmp = xm;
+  float* yp = y;
+  if (!GH || !core->moe_chunk_gpu_run(*GH, v, 1, &xmp, &yp, views[L], 0)) core->moe_step(v, xm, y, views[L]);
   auto t8 = clk::now();
   stage_mark(ST_CONV);
   sconv(St.conv[3], W.mconv, y, H, c.SC, y2);
@@ -1427,6 +1484,8 @@ void Inkling::step(State& s0, int32_t tok, Want want) {
   for (int L = 0; L < c.CS; L++) {
     tap(v);
     layer(v++, nullptr);
+    for (size_t ti = 0; ti < df_taps.size(); ti++)
+      if (df_taps[ti] == L && L < c.NL - 1) std::memcpy(df_tap_step.data() + ti * H, h.data(), sizeof(float) * H);
   }
   const int nblk_pre = nblk;
   {
@@ -1468,13 +1527,20 @@ void Inkling::step(State& s0, int32_t tok, Want want) {
     for (int i = 0; i < NC; i++) {
       tap(v);
       layer(v++, p > 0 ? msg.data() + (size_t)i * 4 * H : nullptr);
+      if (p + 1 == c.NP && !df_taps.empty()) {
+        const int L = c.CS + i;
+        for (size_t ti = 0; ti < df_taps.size(); ti++)
+          if (df_taps[ti] == L && L < c.NL - 1) std::memcpy(df_tap_step.data() + ti * H, h.data(), sizeof(float) * H);
+      }
     }
   }
   for (int L = c.CE; L < c.NL; L++) {
     tap(v);
     layer(v++, nullptr);
+    for (size_t ti = 0; ti < df_taps.size(); ti++)
+      if (df_taps[ti] == L && L < c.NL - 1) std::memcpy(df_tap_step.data() + ti * H, h.data(), sizeof(float) * H);
   }
-  if (want != Want::NONE || !taps_.empty()) {  // the head's input (and, with taps kept, the draft head's fourth feature)
+  if (want != Want::NONE || !taps_.empty() || !df_taps.empty()) {  // the head's input (and, with taps kept, the draft head's fourth feature)
     auto th = clk::now();
     stage_mark(ST_HEAD);
     float* nf = tmp.data();
@@ -1487,6 +1553,8 @@ void Inkling::step(State& s0, int32_t tok, Want want) {
     depth_attn(src, nblk + 1, final_q, 1, H, fin);
     rmsnorm(fin, fnorm, H, c.eps, hn);
     if (!taps_.empty()) std::memcpy(taps_.data() + 3 * (size_t)H, hn, sizeof(float) * H);
+    for (size_t ti = 0; ti < df_taps.size(); ti++)
+      if (df_taps[ti] < 0 || df_taps[ti] == c.NL - 1) std::memcpy(df_tap_step.data() + ti * H, hn, sizeof(float) * H);
     if (dh) dh->add_taps(taps_.data(), 1, S->pos);
     T->head += ms_since(th);
   }
@@ -1975,7 +2043,8 @@ void Inkling::layer_chunk(int v, int i0, int n, bool msgs) {
     ki[i] = three ? p.qn + H : p.qn;
     vi[i] = three ? p.qn + 2 * H : p.qn;
   }
-  const bool packed = !ref && prec == Prec::I16 && n >= (rb ? 2 : 6);  // (a verify pass: from 2 positions)
+  static constexpr int VER_PACK = 9;
+  const bool packed = !ref && core->o.prec == Prec::I16 && n >= (rb ? VER_PACK : 6);  // (a verify pass: multi-vector NEON up to 8)
   if (packed) {
     xqb_a.reserve(H, n);
     if (three) {
@@ -2056,8 +2125,20 @@ void Inkling::layer_chunk(int v, int i0, int n, bool msgs) {
   jb[nj++] = {&W.v, n, xqv.data(), vi.data(), ov.data(), pv_};
   jb[nj++] = {&W.r, n, xqa.data(), qi.data(), orr.data(), pa};
   GpuGemm* const G = gpu && po.gpu_frac > 0 && n >= po.gpu_min ? gpu.get() : nullptr;
-  GpuHalf* const GH = pf_fast ? gpu.half() : nullptr;
-  if (GH) {
+  GpuHalf* const GH = pf_fast && !rb ? gpu.half() : nullptr;
+  GpuHalf* const GH_dec = (rb && !(core->force && S->pos < core->force_n)) ? dec_gpu(n) : nullptr;
+  if (GH_dec) {
+    GpuHalf::DecMatJob dj[8];
+    uint8_t done[8]{};
+    for (int k = 0; k < nj; k++) dj[k] = {jb[k].w, jb[k].w->rows, jb[k].xf, jb[k].out};
+    if (!GH_dec->dec_mats_run(n, dj, nj, done)) {
+      JobN rem[8];
+      int nr = 0;
+      for (int k = 0; k < nj; k++)
+        if (!done[k]) rem[nr++] = jb[k];
+      if (nr > 0) run_rows_n(pool, rem, nr, 32, ref, &T->bytes_res);
+    }
+  } else if (GH) {
     if (!run_rows_n_half(pool, GH, jb, nj, 32, &T->bytes_res))
       run_rows_n(pool, jb, nj, 32, ref, &T->bytes_res);
   } else {
@@ -2186,8 +2267,10 @@ void Inkling::layer_chunk(int v, int i0, int n, bool msgs) {
     }
     JobN jo = {&W.o, n, xo.data(), fo.data(), oa.data(), pe};
     auto to = clk::now();
-    GpuHalf* const GH = pf_fast ? gpu.half() : nullptr;
-    if (GH) {
+    GpuHalf* const GH = pf_fast && !rb ? gpu.half() : nullptr;
+    GpuHalf::DecMatJob jod{&W.o, W.o.rows, fo.data(), oa.data()};
+    if (GH_dec && GH_dec->dec_mats_run(n, &jod, 1)) {
+    } else if (GH) {
       if (!run_rows_n_half(pool, GH, &jo, 1, 32, &T->bytes_res))
         run_rows_n(pool, &jo, 1, 32, ref, &T->bytes_res);
     } else {
@@ -2240,11 +2323,14 @@ void Inkling::layer_chunk(int v, int i0, int n, bool msgs) {
   }
   parallel_for(pool, n, [&](int i) { rmsnorm(P_[i].mlp, W.mlnorm, H, c.eps, P_[i].xm); });
   T->msg += ms_since(t6);
-  core->moe_gpu = gpu && po.gpu_experts > 0 && n >= po.gpu_min ? gpu.get() : nullptr;  // the experts' share (prefill sub-chunks)
+  core->moe_half = GH;
+  core->moe_gpu = !GH && gpu && po.gpu_experts > 0 && n >= po.gpu_min ? gpu.get() : nullptr;  // the experts' share (prefill sub-chunks)
   core->moe_gpu_frac = po.gpu_experts;
   const double ex0 = T->experts, eb0 = T->bytes_exp;
   auto tm0 = clk::now();
-  core->moe_chunk(v, n, xm.data(), ym.data(), views[L], nullptr, nullptr, i0);
+  if (!GH_dec || !core->moe_chunk_gpu_run(*GH_dec, v, n, xm.data(), ym.data(), views[L], i0))
+    core->moe_chunk(v, n, xm.data(), ym.data(), views[L], nullptr, nullptr, i0);
+  core->moe_half = nullptr;
   core->moe_gpu = nullptr;
   auto t8 = clk::now();
   pf_moe_ms[c.fmt[L] == 'M'] += ms_between(tm0, t8);
@@ -2343,10 +2429,24 @@ bool Inkling::forward_chunk(const int32_t* ids, int n, bool want_last, bool all_
   }
   core->span_mode = multi;
   Cache::ChunkClock span_clock(core->cache, core->tok_clock + n - 1);  // the whole span is one token to the policy
+  const Prec sp_prec = (rb && !ref && core->ns.on && n >= 2) ? Prec::I8 : prec;
+  struct PrecGuard {
+    Core* c; Prec p; std::vector<std::unique_ptr<PP>>& pp; Prec orig;
+    ~PrecGuard() {
+      c->o.prec = p;
+      for (auto& m : pp) m->xa.q.prec = m->xb.q.prec = m->xc.q.prec = m->xe.q.prec = orig;
+    }
+  } prec_guard{core, core->o.prec, pp, prec};
+  core->o.prec = sp_prec;
+  if (!ref) for (auto& m : pp) m->xa.q.prec = m->xb.q.prec = m->xc.q.prec = m->xe.q.prec = sp_prec;
+  if (rb) core->chunk_pack_affine = core->chunk_pack_shared = 9;
   const int names = po.names_for(n, multi);  // the next application's experts named while this one runs (prefill.h)
   MoePass moe_pass(*core, po);
   const bool tapping = dh != nullptr;
   if (tapping) ctaps.resize((size_t)n * 4 * H);
+  const int df_pf_k = (!all_logits && !df_taps.empty()) ? std::min(64, n) : 0, df_pf_s0 = n - df_pf_k;
+  if (all_logits && !df_taps.empty()) df_tap_ver.assign((size_t)n * df_taps.size() * H, 0.f);
+  else if (df_pf_k > 0) { df_pf_tap.assign((size_t)df_pf_k * df_taps.size() * H, 0.f); df_pf_n = df_pf_k; }
   auto ctap = [&](int a) {  // the hidden state entering applications 5, 23, 41, per position
     if (!tapping || !(a == 5 || a == 23 || a == 41)) return;
     const int t = a == 5 ? 0 : a == 23 ? 1 : 2;
@@ -2382,6 +2482,19 @@ bool Inkling::forward_chunk(const int32_t* ids, int n, bool want_last, bool all_
       if (captured(bnd[b])) sink_app(v, S->pos + bnd[b], *run->sink);
     }
     core->span_unname(v);  // its union pins and its names
+    if (!df_taps.empty() && pass == (c.core(L) ? c.NP - 1 : 0) && L < c.NL - 1) {
+      if (all_logits) {
+        for (size_t ti = 0; ti < df_taps.size(); ti++)
+          if (df_taps[ti] == L)
+            for (int i = 0; i < n; i++)
+              std::memcpy(df_tap_ver.data() + ((size_t)i * df_taps.size() + ti) * H, sph(i), sizeof(float) * H);
+      } else if (df_pf_k > 0) {
+        for (size_t ti = 0; ti < df_taps.size(); ti++)
+          if (df_taps[ti] == L)
+            for (int i = df_pf_s0; i < n; i++)
+              std::memcpy(df_pf_tap.data() + ((size_t)(i - df_pf_s0) * df_taps.size() + ti) * H, sph(i), sizeof(float) * H);
+      }
+    }
     if (L % c.BLOCK == 0) sp_nblk++;
     if (v + 1 < c.NV && c.visits[v + 1].first == c.CS && c.visits[v + 1].second == 0) {  // the loop's input
       nblk_pre = sp_nblk;
@@ -2465,7 +2578,7 @@ bool Inkling::forward_chunk(const int32_t* ids, int n, bool want_last, bool all_
       std::vector<float*> of(nf);
       for (int j = 0; j < nf; j++) xf[j] = xh[full_pos[j]], ff[j] = fh[full_pos[j]], of[j] = oh[full_pos[j]];
       const XQB* ph = nullptr;
-      if (!ref && prec == Prec::I16 && nf >= (rb ? 2 : 6)) {
+      if (!ref && core->o.prec == Prec::I16 && nf >= (rb ? 9 : 6)) {
         xqb_h.reserve(H, nf);
         for (int j = 0; j < nf; j++) xqb_set_from(xqb_h, j, pp[full_pos[j]]->xa.q);
         xqb_pad(xqb_h);
@@ -2476,7 +2589,38 @@ bool Inkling::forward_chunk(const int32_t* ids, int n, bool want_last, bool all_
       run_rows_n(*core->pool, &jh, 1, 64, ref, &T->bytes_res);
       if (rb) ver_head_bytes += T->bytes_res - rb0, ver_hb_full_ = T->bytes_res - rb0;
     }
-    if (all_logits) vhn.assign(hn.begin(), hn.end());  // (a verify: kept for light draft heads)
+    if (all_logits) {
+      vhn.assign(hn.begin(), hn.end());  // (a verify: kept for light draft heads)
+      for (size_t ti = 0; ti < df_taps.size(); ti++)
+        if (df_taps[ti] < 0 || df_taps[ti] == c.NL - 1)
+          for (int i = 0; i < nh; i++)
+            std::memcpy(df_tap_ver.data() + ((size_t)i * df_taps.size() + ti) * H, hn.data() + (size_t)i * H, sizeof(float) * H);
+    } else if (df_pf_k > 0) {
+      bool need_fin = false;
+      for (int tid : df_taps) if (tid < 0 || tid == c.NL - 1) need_fin = true;
+      if (need_fin) {
+        PP& m = *pp[0];
+        float* nf = m.tmp.data();
+        float* fin = nf + H;
+        std::vector<float> tmp_h(H);
+        for (int p = 0; p < df_pf_k; p++) {
+          const int pos_i = df_pf_s0 + p;
+          if (pos_i == n - 1) std::memcpy(tmp_h.data(), hn.data(), sizeof(float) * H);
+          else {
+            rmsnorm(sph(pos_i), nullptr, H, 1e-6f, nf);
+            const float* src[16];
+            for (int b = 0; b < sp_nblk; b++) src[b] = spblk(pos_i) + (size_t)b * H;
+            src[sp_nblk] = nf;
+            depth_attn(src, sp_nblk + 1, final_q, 1, H, fin);
+            rmsnorm(fin, fnorm, H, c.eps, tmp_h.data());
+          }
+          for (size_t ti = 0; ti < df_taps.size(); ti++)
+            if (df_taps[ti] < 0 || df_taps[ti] == c.NL - 1)
+              std::memcpy(df_pf_tap.data() + ((size_t)p * df_taps.size() + ti) * H, tmp_h.data(), sizeof(float) * H);
+        }
+      }
+      std::memcpy(df_tap_step.data(), df_pf_tap.data() + (size_t)(df_pf_k - 1) * df_taps.size() * H, df_taps.size() * H * sizeof(float));
+    }
     // the softcaps (a tanh per logit: about 6 M cycles per position on one thread) on the pool, 4,096 logits per job
     constexpr int SCB = 4096;
     const int nbk = (c.VU + SCB - 1) / SCB;
@@ -2797,6 +2941,7 @@ bool Inkling::set_option(const std::string& name, const std::string& value, std:
   bool handled = false;  // the shared prefill_* options (dmeng/prefill.h)
   const bool ok = prefill_option(name, value, po, gpu, R.base, R.size, core, handled, err);
   if (handled) return ok;
+  if (name == "gpu_decode") return (gpu_decode = std::stoi(value) != 0 ? 1 : 0), true;
   if (name == "draft_ctx") return (dh_ctx = std::max(16, std::stoi(value))), true;
   if (name == "draft_exact") return (dh_exact = std::stoi(value) != 0), true;
   if (name == "draft_q8") return (dh_q8 = std::stoi(value) != 0), true;  // the head in AFF8 (default) or bf16 as released  // the port check's output layer (ink_draft.h)
@@ -2822,6 +2967,7 @@ bool Inkling::load_draft_head(std::string& err) {
   mkdir(cache.c_str(), 0755);
   o.fold = cache + "/ink_mtp_fold_bf16.bin";
   o.head = &head;
+  o.gpu = (gpu_decode > 0 || (gpu_decode < 0 && GpuHalf::device_is_high_bw())) ? dec_gpu(6) : nullptr;
   o.H = c.H;
   o.VU = c.VU;
   o.ctx = dh_ctx;

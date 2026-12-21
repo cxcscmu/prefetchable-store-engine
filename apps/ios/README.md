@@ -1,12 +1,12 @@
 # PhoneStore for iPhone
 
-PhoneStore is a chat app that runs Qwen3.6-35B-A3B or Inkling 2 Mini on the iPhone itself, with the engine in this
+PhoneStore is a chat app that runs Qwen4-35B-A3B or Inkling 2 Mini on the iPhone itself, with the engine in this
 repository. The experts stay on the phone's storage and are read as they are needed; the app holds about 2.9 GB in
 memory. Once a model is downloaded, chats work without a connection.
 
 What the app does:
 
-- **Two models.** Qwen3.6-35B-A3B and Inkling 2 Mini, one open at a time, switched in Settings.
+- **Two models.** Qwen4-35B-A3B and Inkling 2 Mini, one open at a time, switched in Settings.
 - **In-app download.** Each model comes from its Hugging Face repo in the profile that fits the phone, every file
   checked against its SHA-256, resumable, in the background.
 - **`fast` or `exact`.** `fast`, the default, leaves out a few low-weight experts and replies sooner; `exact` gives
@@ -27,7 +27,7 @@ What the app does:
 
 | model | profile `phone-small` | profile `phone` |
 |---|---|---|
-| Qwen3.6-35B-A3B | 20.35 GB (20,352,447,020 bytes, 49 files) | 21.31 GB (21,309,272,620 bytes, 49 files) |
+| Qwen4-35B-A3B | 20.35 GB (20,352,447,020 bytes, 49 files) | 21.31 GB (21,309,272,620 bytes, 49 files) |
 | Inkling 2 Mini | 15.53 GB (15,526,167,637 bytes, 35 files) | 17.99 GB (17,992,385,621 bytes, 35 files) |
 
 The app picks the profile from the memory iOS makes available to it when it opens:
@@ -114,11 +114,11 @@ The store does not keep phones without an A16 chip from installing the app, so t
 
 ## First launch
 
-The first screen asks which model to download: Qwen3.6-35B-A3B or Inkling 2 Mini. It shows the size for this phone's
+The first screen asks which model to download: Qwen4-35B-A3B or Inkling 2 Mini. It shows the size for this phone's
 profile (the table above) and starts when you tap **Download**.
 
 - The app reads the model's `moved-store.json` from its Hugging Face repo
-  ([Qwen3.6-35B-A3B](https://huggingface.co/jalenluorion/Qwen3.6-35B-A3B-prefetchable-store),
+  ([Qwen4-35B-A3B](https://huggingface.co/jalenluorion/Qwen4-35B-A3B-prefetchable-store),
   [Inkling 2 Mini](https://huggingface.co/jalenluorion/Inkling-2-Mini-prefetchable-store)) and downloads exactly the
   files of this phone's profile.
 - Every file is checked against the SHA-256 in that manifest before it is put in place. A damaged or interrupted file
@@ -168,7 +168,7 @@ text.
 Measured on the device, profile `phone-small`. Estimates for an iPhone 17 Pro (12 GB) are in the
 [main README](../../README.md#iphone-17-pro-estimated).
 
-**Qwen3.6-35B-A3B** (calibrated 4-bit in-memory weights, about 2.9 GB of app memory)
+**Qwen4-35B-A3B** (calibrated 4-bit in-memory weights, about 2.9 GB of app memory)
 
 | | `exact` | `fast` |
 |---|---|---|
@@ -203,7 +203,7 @@ Both models are bound by the phone's storage read rate, 0.8 to 0.9 GB/s measured
 
 ## The decode call and the output head
 
-The app decodes a reply through `dm_step_n` with one token per call (`DmengModel.stepSample`): it feeds the token just
+The app decodes a reply through `dm_step_n` (`DmengModel.stepSampleN`, up to 8 tokens per call when drafting is enabled): it feeds the token just
 chosen and returns the one `dm_sample` draws over the step's logits and the reply's tokens, the token the app's loop drew
 itself from `dm_step`'s logits before. Inside, the engine computes only the output rows that sampler can draw where that
 is exact (the screened head, docs/ADVANCED.md, C API): greedy, and top-k up to 64 without penalties, which covers the
@@ -218,7 +218,7 @@ engine with the full head.
 The app has no setting for drafting, and it is off in every profile. Opened with `model_options` holding
 `run:draft=lookup` (or `run:draft=head` / `run:draft=both` for Inkling 2 Mini's draft head, `run:draft=none` to turn a
 profile's default off; optional `run:draft-max=N`, 1 to 7), the engine drafts when the reply is decoded with
-`dm_step_n` and `max_out` above 1 (the app passes 1: one token per call, no draft runs). Pass it the token just chosen; the sampler (NULL where the loop takes
+`dm_step_n` with `max_out` up to 8 (`stepSampleN` passes up to 8 when not near a forced thinking-budget close). Pass it the token just chosen; the sampler (NULL where the loop takes
 `dm_argmax`, temperature 0: `dm_sample` would apply the penalties there); the reply's tokens so far (the same `hist`
 given to `dm_sample`, that token included); the stop ids; and `max_out` (at most 8; the number of tokens before one the
 thinking budget will force, 1 when the next token is forced). Handle the returned tokens in order as if each had been
@@ -296,32 +296,32 @@ normal reply, one with tool rounds, one with the app in the background about 10 
 | `MovedStore/DmengChatEngine.swift` | the engine behind the chat: profile, mode and options per model, prefill and decode, type-ahead, saved states |
 | `MovedStore/TextCodec.swift`, `ChatTemplate.swift`, `InklingChatTemplate.swift`, `Qwen4ChatTemplate.swift` | tokenizer, Qwen's chat template, Inkling 2 Mini's and Qwen4-35B-A3B's front ends |
 | `MovedStore/ModelDownloader.swift`, `DownloadConfig.swift`, `SetupView.swift` | the download from the Hub by profile, checks, the first-run and Model files screens |
-| `MovedStore/ModelKind.swift` | the models (Qwen3.6-35B-A3B, Inkling 2 Mini, Qwen4-35B-A3B): folders, repos, defaults per profile |
+| `MovedStore/ModelKind.swift` | the models (Inkling 2 Mini, Qwen4-35B-A3B): folders, repos, defaults per profile |
 | `MovedStore/ChatModel.swift`, `ChatView.swift`, `SettingsView.swift`, ... | the chat app |
 | `DmengKit/` | the Swift wrapper over the engine's C API (`bindings/c/dmeng_c.h`) |
 
 ## License
 
-MIT, as the rest of the repository (`LICENSE`). The models are Apache-2.0: Qwen3.6-35B-A3B by the Qwen team, Inkling 2
+MIT, as the rest of the repository (`LICENSE`). The models are Apache-2.0: Qwen4-35B-A3B by the Qwen team, Inkling 2
 Mini by Thinking Machines.
 
 ### Exact / Fast and routing diagnostics
 
-Qwen3.6 35B, Inkling 2 Mini and Qwen4 35B use the same Exact/Fast picker. Each model
+Inkling 2 Mini and Qwen4 35B use the same Exact/Fast picker. Each model
 keeps its own saved choice; Fast resolves through the selected manifest/profile rather
 than an app-side routing string. Exact is lossless against the installed resident
 weights (a phone-small 4-bit resident is not equivalent to the 8-bit resident).
 Settings > About continues to show the configured developer, version/build and engine/model credits.
 
 Inkling Fast now resolves to
-`approx:drop:w=0.15:beta=0.05:depth=1:unbiasw=1:dynk=0.75`.
+`approx:drop:w=0.15:beta=0.05:depth=1:unbiasw=1:dynk=0.80:nvi8=1`.
 Its beta is small because selection scores are sigmoid values in [0,1]. Sticky bias
 changes selection only, and dynk uses the selected weight sum before the route scale
 of 8. The manifest's older calibration rows measure drop-only Fast; they do not
 establish quality or speed for this preset.
 
 With `SELFCHECK` enabled, use `-selfcheck-lever sticky -selfcheck-lever-mode fast
--selfcheck-lever-opts "run:mode=approx:drop:w=0.15:beta=0.05:depth=1:unbiasw=1:dynk=0.75"`.
+-selfcheck-lever-opts "run:mode=approx:drop:w=0.15:beta=0.05:depth=1:unbiasw=1:dynk=0.80:nvi8=1"`.
 This runs default, lever, default again. `-selfcheck-opts` applies to all arms; lever
 options are appended and take precedence, including over saved diagnostic preferences.
 The C API's shared `approx` stats include `beta`, `depth`, `unbiasw`, `dynk`, `k1`,

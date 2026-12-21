@@ -246,12 +246,24 @@ public final class DmengModel: @unchecked Sendable {
   /// head: greedy, or top-k <= 64 without penalties; dmeng_c.h). nil if a cancel was pending (nothing computed). Call on
   /// `queue`.
   public func stepSample(_ id: Int32, _ s: DmengSampler, history: [Int32]) throws -> Int32? {
+    guard let got = try stepSampleN(id, s, history: history, maxOut: 1) else { return nil }
+    return got.first
+  }
+
+  /// Multi-token decode step (dm_step_n, up to `maxOut` <= 8 tokens per call when drafting is enabled).
+  public func stepSampleN(_ id: Int32, _ s: DmengSampler, history: [Int32], stop: [Int32] = [], maxOut: Int = 8) throws -> [Int32]? {
     var c = Self.cSampler(s)
-    var out: Int32 = 0, n: Int32 = 0
-    let rc = history.withUnsafeBufferPointer { hp in dm_step_n(e, id, &c, hp.baseAddress, Int32(hp.count), nil, 0, 1, &out, &n, nil) }
+    let cap = min(8, max(1, maxOut))
+    var out = [Int32](repeating: 0, count: cap)
+    var n: Int32 = 0
+    let rc = history.withUnsafeBufferPointer { hp in
+      stop.withUnsafeBufferPointer { sp in
+        dm_step_n(e, id, &c, hp.baseAddress, Int32(hp.count), sp.baseAddress, Int32(sp.count), Int32(cap), &out, &n, nil)
+      }
+    }
     if rc == DM_ECANCELLED { return nil }
-    if rc != DM_OK || n != 1 { throw DmengError(code: rc, message: "dm_step_n") }
-    return out
+    if rc != DM_OK || n < 1 { throw DmengError(code: rc, message: "dm_step_n") }
+    return Array(out.prefix(Int(n)))
   }
 
   /// The prefill GPU split's self-test on this device (no model; ~8 x seconds): both GPU kernels against the CPU kernels

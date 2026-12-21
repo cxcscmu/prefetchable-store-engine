@@ -51,6 +51,7 @@
 
 #include "dmeng/workcount.h"
 #include "dmeng/address.h"
+#include "dmeng/dflash.h"
 #include "dmeng/draft.h"
 #include "dmeng/model_lm.h"
 #include "dmeng/prefill.h"
@@ -105,6 +106,7 @@ struct Args {
   int draft_max = 7, early = 0, probe_every = 48, verify_names = 1, draft_gate = 1, copy_free = 1;
   std::string draft_cost;  // the measured pass costs: read at start (when present), written after each drafted request
   double draft_margin = 0.05;
+  std::string dflash_path;
   double gpu_frac = 0;       // prefill: share of each attention projection's rows on the GPU (exact); 0 = CPU only
   double gpu_experts = 0;    // prefill: share of the experts' rows on the GPU (exact); 0 = CPU only
   int gpu_min = 0;           // prefill: GPU for sub-chunks of at least this many positions; 0 = the model's declared
@@ -449,6 +451,7 @@ int main(int argc, char** argv) {
     else if (k == "--draft-cost") a.draft_cost = v();
     else if (k == "--draft-gate") a.draft_gate = std::stoi(v());
     else if (k == "--draft-margin") a.draft_margin = std::stod(v());
+    else if (k == "--dflash") a.dflash_path = v();
     else if (k == "--probe-every") a.probe_every = std::stoi(v());
     else if (k == "--ahead-span") a.ahead_span = std::stoi(v());
     else if (k == "--ahead-park") a.ahead_park = std::stoi(v()) != 0;
@@ -690,17 +693,50 @@ int main(int argc, char** argv) {
     hs.backoff0 = a.head_backoff0;
     hs.backoff_max = a.head_backoff_max;
   }
+  DFlashSource df;
+  const char* df_env = getenv("DMENG_DFLASH_PATH");
+  const std::string df_file = !a.dflash_path.empty() ? a.dflash_path : (df_env && *df_env ? std::string(df_env) : "");
+  if (!df_file.empty()) {
+    std::string e2;
+    if (!df.load(df_file, M->info().hidden, C.pool.get(), e2)) {
+      fprintf(stderr, "dflash: %s\n", e2.c_str());
+      return 1;
+    }
+    M->set_dflash_taps(df.tap_ids);
+    df.hidden = [&]() { return M->dflash_tap(-1); };
+    df.embed = [&](int32_t t, float* o) { return M->embed_row(t, o); };
+    df.head = [&](const float* z, float* c) { return M->head_argmax(z, c); };
+    df.prefetch = [&](int l, const int32_t* pk, int k) { for (int i = 0; i < k; i++) C.cache.name(l, pk[i], false, C.ra_reserve); };
+    if (a.draft == "none") a.draft = "lookup";
+    if (a.draft_max < df.block_len - 1) a.draft_max = std::min(7, df.block_len - 1);
+  }
   PrefixCache pc(lm, a.s);
   // draft and verify (greedy requests): the shared drafter over the session (prompt + everything generated), plus the
   // request's tool-call fragments; with --early it keeps every position's released picks for early names
-  if (a.draft != "none" && a.draft != "lookup" && a.draft != "fixed" && a.draft != "head" && a.draft != "both") {
-    fprintf(stderr, "--draft none|lookup|fixed|head|both\n");
+  if (a.draft != "none" && a.draft != "lookup" && a.draft != "fixed" && a.draft != "head" && a.draft != "both" && a.draft != "comp") {
+    fprintf(stderr, "--draft none|lookup|fixed|head|both|comp\n");
     return 2;
   }
   Drafter dr;
-  dr.o.mode = a.draft == "head" || a.draft == "both" ? "lookup" : a.draft;
-  dr.o.lookup = a.draft != "head";
+  dr.o.mode = a.draft == "head" || a.draft == "both" || a.draft == "comp" ? "lookup" : a.draft;
+  dr.o.lookup = a.draft != "head" && a.draft != "comp";
   if (hs.M) dr.extra.push_back(&hs);
+  CompDraft comp;
+  if (a.draft == "comp") {
+    if (C.ns.on) {
+      fprintf(stderr, "--draft comp is lossless: --mode exact\n");
+      return 2;
+    }
+    comp.core = &C;
+    comp.log = &dr.pick_log;
+    comp.est = [&dr](int n) { return dr.est(n); };
+    C.pick_log = &dr.pick_log;
+    dr.extra.push_back(&comp);
+  }
+  if (df.n_layers > 0) {
+    df.est = [&](int n) { return dr.est_whole(n); };
+    dr.extra.push_back(&df);
+  }
   dr.o.max = a.draft_max;
   dr.o.early = a.early;
   dr.o.probe_every = a.probe_every;
@@ -721,6 +757,7 @@ int main(int argc, char** argv) {
   }
   C.chunk_names = a.verify_names != 0;
   PrefixTarget tgt(pc, lm);
+  if (df.n_layers > 0) { tgt.dfp = &df; tgt.mp = M.get(); }
   AheadRunner ahead(lm, pc, a.ahead_span > 0 ? a.ahead_span : a.span, a.span, a.ahead_park, a.ahead_min);
   std::unique_ptr<HotSet> hot;
   if (!a.hotset.empty()) hot.reset(new HotSet(lm, a.hotset));
@@ -971,6 +1008,16 @@ int main(int argc, char** argv) {
         continue;
       }
       // decode step through the drafter: t fed, plus whatever drafts the controller runs; produces 1 + accepted tokens
+      if (df.n_layers > 0 && gen.size() == 1) {
+        df.reset_ctx();
+        const int npf = M->dflash_prefill_count();
+        if (npf > 0) {
+          for (int i = 0; i < npf; i++)
+            if (const float* hf = M->dflash_prefill_tap(i); hf) df.push_ctx(hf);
+        } else {
+          df.push_ctx(M->dflash_tap(-1));
+        }
+      }
       hist.push_back(t);
       got.clear();
       gi = 0;

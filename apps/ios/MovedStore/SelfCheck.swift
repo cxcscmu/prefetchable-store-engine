@@ -88,8 +88,8 @@ enum SelfCheck {
         let v = s.split { $0 == "," || $0.isWhitespace }.compactMap { Int($0) }
         return v.isEmpty ? nil : v
     }
-    /// Qwen4: the Pittsburgh prompt built in (the same ids by its tokenizer); the coding row's ids (Qwen3.6's chat format)
-    /// are not its prompt: Documents/p2/q4_code_ids.txt, else the row is left out.
+    /// Qwen4: the Pittsburgh prompt built in (the same ids by its tokenizer); the coding row's ids
+    /// are read from Documents/p2/q4_code_ids.txt, else the row is left out.
     static var pittIds: [Int] {
         switch ModelKind.selected {
         case .qwen4: return builtInIds

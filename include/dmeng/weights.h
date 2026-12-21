@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <map>
 #include <string>
 #include <vector>
@@ -37,6 +38,56 @@ uint8_t* alloc_region(size_t bytes, Mem mode, std::string* err);
 void free_region(uint8_t* p, size_t bytes);
 Mem mem_of(const std::string& s);  // "plain" | "mlock" | "purgeable" | "file"
 
+// Page-aligned vector backed by alloc_region/free_region (zero-copy Metal buffer compatible).
+template <class T>
+struct AlignedVec {
+  T* p_ = nullptr;
+  size_t n_ = 0, cap_bytes_ = 0;
+  AlignedVec() = default;
+  ~AlignedVec() { if (p_) free_region((uint8_t*)p_, cap_bytes_); }
+  AlignedVec(const AlignedVec& o) { *this = o; }
+  AlignedVec& operator=(const AlignedVec& o) {
+    if (this == &o) return *this;
+    resize(o.n_);
+    if (n_) std::memcpy(p_, o.p_, n_ * sizeof(T));
+    return *this;
+  }
+  AlignedVec(AlignedVec&& o) noexcept : p_(o.p_), n_(o.n_), cap_bytes_(o.cap_bytes_) { o.p_ = nullptr; o.n_ = o.cap_bytes_ = 0; }
+  AlignedVec& operator=(AlignedVec&& o) noexcept {
+    if (this != &o) {
+      if (p_) free_region((uint8_t*)p_, cap_bytes_);
+      p_ = o.p_; n_ = o.n_; cap_bytes_ = o.cap_bytes_;
+      o.p_ = nullptr; o.n_ = o.cap_bytes_ = 0;
+    }
+    return *this;
+  }
+  void resize(size_t n) {
+    const size_t need = (n * sizeof(T) + 16383) & ~size_t(16383);
+    if (need > cap_bytes_) {
+      T* np = need ? (T*)alloc_region(need, Mem::PLAIN, nullptr) : nullptr;
+      if (np && p_ && n_) std::memcpy(np, p_, std::min(n_, n) * sizeof(T));
+      if (p_) free_region((uint8_t*)p_, cap_bytes_);
+      p_ = np; cap_bytes_ = need;
+    }
+    n_ = n;
+  }
+  void assign(size_t n, const T& v) {
+    resize(n);
+    for (size_t i = 0; i < n; i++) p_[i] = v;
+  }
+  void swap(AlignedVec& o) noexcept { std::swap(p_, o.p_); std::swap(n_, o.n_); std::swap(cap_bytes_, o.cap_bytes_); }
+  T* data() { return p_; }
+  const T* data() const { return p_; }
+  size_t size() const { return n_; }
+  bool empty() const { return n_ == 0; }
+  T* begin() { return p_; }
+  T* end() { return p_ + n_; }
+  const T* begin() const { return p_; }
+  const T* end() const { return p_ + n_; }
+  T& operator[](size_t i) { return p_[i]; }
+  const T& operator[](size_t i) const { return p_[i]; }
+};
+
 // ---------------------------------------------------------------------------------------------- weights
 // One matrix [rows = outputs, cols = inputs] over stored bytes. The quantised kinds share the kernels' Fmt numbering.
 struct Weight {
@@ -44,7 +95,7 @@ struct Weight {
   // *_MSB2: the 2-plane store's coarse tier of AFF4 / NVFP4 / MXFP4 over the same bytes (kernels.h); msb2_of / full_of
   enum Kind : int {
     NONE = -1, AFF4 = 0, AFF8 = 1, NVFP4 = 2, MXFP8 = 3, BF16 = 4, F32 = 5, AFF8S = 6, FP8B = 7, AFF4_MSB2 = 8, MXFP4 = 9,
-    NVFP4_MSB2 = 10, MXFP4_MSB2 = 11
+    NVFP4_MSB2 = 10, MXFP4_MSB2 = 11, F16 = 12
   };  // FP8B: kernels.h
   Kind kind = NONE;
   int rows = 0, cols = 0;

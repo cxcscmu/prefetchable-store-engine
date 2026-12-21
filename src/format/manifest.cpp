@@ -429,75 +429,6 @@ bool Manifest::engine_cfg(Cfg& out, std::string& err) const {
   std::vector<std::string> unknown;
   if (!config_check(family, config, unknown, err)) return false;
   config_warn_unknown(dir, unknown);
-  if (family == "qwen3_5_moe") {
-    const Json& tc = config.get("text_config") ? config["text_config"] : config;
-    if ((int64_t)need(tc, "hidden_size").i() != hidden || need(tc, "vocab_size").i() != vocab ||
-        need(tc, "num_experts").i() != experts || need(tc, "num_experts_per_tok").i() != top_k ||
-        need(tc, "num_hidden_layers").i() != physical_layers) {
-      if (err.empty()) err = "manifest model / experts disagree with config.json";
-      return false;
-    }
-    // one record format for every layer: affine, 4- or 8-bit codes, groups of 64 (ExpertFormat: Fmt::AFF4 / AFF8), or
-    // the FP8 release's E4M3 codes with a bf16 scale per 128 x 128 block (fp8_block, Fmt::FP8B)
-    const RecordFormat* f = format(layer_format.at(0));
-    const bool fp8 = f && f->kind == "fp8_block" && f->bits == 8 && f->group == 128 &&
-                     (f->scale_dtype.empty() || f->scale_dtype == "bfloat16" || f->scale_dtype == "float32");
-    if (!f || (!fp8 && (f->kind != "affine" || (f->bits != 4 && f->bits != 8) || f->group != 64))) {
-      err = "qwen3_5_moe expects one affine record format of 4 or 8 bits, groups of 64, or fp8_block 8-bit, blocks of 128 (bfloat16 or float32 scales)" +
-            (f ? " (" + f->id + ": " + f->kind + " " + I(f->bits) + "-bit, group " + I(f->group) + ")" : std::string());
-      return false;
-    }
-    for (auto& id : layer_format)
-      if (id != layer_format.at(0)) {
-        err = "qwen3_5_moe expects one record format for every layer (layer_format names " + layer_format.at(0) + " and " + id + ")";
-        return false;
-      }
-    if (!qwen_layer_kinds(tc, layer_types, 'F', err)) return false;
-    int64_t hd = need(tc, "head_dim").i();
-    double prf;
-    std::string theta;
-    if (!qwen_rope(tc, theta, prf, err)) return false;
-    out = {{"hidden", I(hidden)},
-           {"layers", I(physical_layers)},
-           {"layer_types", layer_types},
-           {"experts", I(experts)},
-           {"topk", I(top_k)},
-           {"moe_inter", py_str(need(tc, "moe_intermediate_size"))},
-           {"shared_inter", py_str(need(tc, "shared_expert_intermediate_size"))},
-           {"norm_topk", I(tc.get("norm_topk_prob") ? (int64_t)tc["norm_topk_prob"].i() : 1)},
-           {"lin_nk", py_str(need(tc, "linear_num_key_heads"))},
-           {"lin_nv", py_str(need(tc, "linear_num_value_heads"))},
-           {"lin_dk", py_str(need(tc, "linear_key_head_dim"))},
-           {"lin_dv", py_str(need(tc, "linear_value_head_dim"))},
-           {"conv_k", py_str(need(tc, "linear_conv_kernel_dim"))},
-           {"n_heads", py_str(need(tc, "num_attention_heads"))},
-           {"n_kv", py_str(need(tc, "num_key_value_heads"))},
-           {"head_dim", I(hd)},
-           {"rot_dim", I((int64_t)(hd * prf))},
-           {"rope_theta", theta},
-           {"eps", py_str(need(tc, "rms_norm_eps"))},
-           {"vocab", I(vocab)},
-           {"emb_file", emb_file},
-           {"emb_off", I(eoff)},
-           {"rec_bytes", I(f->record_bytes)},
-           {"store_layer_file", layer_file_printf()}};
-    const char* kinds[3] = {"gate_proj", "up_proj", "down_proj"};
-    const char* mats[3] = {"gate", "up", "down"};
-    for (int i = 0; i < 3; i++) {
-      const MatrixLayout* L = f->matrix(mats[i]);
-      if (!L) {
-        err = std::string("record format has no matrix ") + mats[i];
-        return false;
-      }
-      out.push_back({std::string("off_") + kinds[i], I(L->codes)});
-      out.push_back({std::string("soff_") + kinds[i], I(L->scales)});
-      out.push_back({std::string("boff_") + kinds[i], I(L->biases)});
-    }
-    if (!lite_cfg(out, err)) return false;  // light copies (fast mode's mix rule)
-    if (fp8) out.push_back({"rec_kind", f->scale_dtype == "float32" ? "fp8_b128_f32" : "fp8_b128"});  // absent: affine (so an affine folder's cfg lines are as before)
-    else if (f->bits == 8) out.push_back({"rec_bits", "8"});  // absent: 4 (so a 4-bit folder's cfg lines are as before)
-    return err.empty();
-  }
   if (family == "inkling2_loop") {
     const Json& tc = config["text_config"];
     const Json& loop = tc["loop_config"];
@@ -796,17 +727,6 @@ bool Manifest::engine_cfg(Cfg& out, std::string& err) const {
 }
 
 const std::vector<std::pair<std::string, char>>& cfg_keys(const std::string& family) {
-  static const std::vector<std::pair<std::string, char>> q36 = {
-      {"hidden", 'i'}, {"layers", 'i'}, {"experts", 'i'}, {"topk", 'i'}, {"moe_inter", 'i'}, {"shared_inter", 'i'},
-      {"norm_topk", 'i'}, {"lin_nk", 'i'}, {"lin_nv", 'i'}, {"lin_dk", 'i'}, {"lin_dv", 'i'}, {"conv_k", 'i'},
-      {"n_heads", 'i'}, {"n_kv", 'i'}, {"head_dim", 'i'}, {"rot_dim", 'i'}, {"vocab", 'i'}, {"eps", 'f'},
-      {"rope_theta", 'd'}, {"layer_types", 's'}, {"rec_bytes", 'i'}, {"off_gate_proj", 'i'}, {"soff_gate_proj", 'i'},
-      {"boff_gate_proj", 'i'}, {"off_up_proj", 'i'}, {"soff_up_proj", 'i'}, {"boff_up_proj", 'i'},
-      {"off_down_proj", 'i'}, {"soff_down_proj", 'i'}, {"boff_down_proj", 'i'}, {"emb_off", 'i'}, {"emb_file", 's'},
-      {"store_layer_file", 's'}, {"rec_bits", 'I'}, {"rec_kind", 'S'}, {"lite_rec_bytes", 'I'}, {"lite_layer_file", 'S'},
-      {"lite_off_gate_proj", 'I'}, {"lite_soff_gate_proj", 'I'}, {"lite_boff_gate_proj", 'I'}, {"lite_off_up_proj", 'I'},
-      {"lite_soff_up_proj", 'I'}, {"lite_boff_up_proj", 'I'}, {"lite_off_down_proj", 'I'}, {"lite_soff_down_proj", 'I'},
-      {"lite_boff_down_proj", 'I'}};
   static const std::vector<std::pair<std::string, char>> ink = {
       {"hidden", 'i'}, {"layers", 'i'}, {"experts", 'i'}, {"topk", 'i'}, {"inter", 'i'}, {"heads", 'i'},
       {"kv_heads", 'i'}, {"head_dim", 'i'}, {"d_rel", 'i'}, {"rel_extent", 'i'}, {"window", 'i'}, {"gate_rank", 'i'},
@@ -835,7 +755,6 @@ const std::vector<std::pair<std::string, char>>& cfg_keys(const std::string& fam
       {"hidden", 'i'}, {"layers", 'i'}, {"experts", 'i'}, {"topk", 'i'}, {"vocab", 'i'}, {"record_bytes", 'i'},
       {"emb_file", 's'}, {"emb_off", 'i'}, {"layer_file", 's'}};
   static const std::vector<std::pair<std::string, char>> none;
-  if (family == "qwen3_5_moe") return q36;
   if (family == "inkling2_loop") return ink;
   if (family == "qwen4_exp" || family == "qwen4_moe") return flash;
   if (family == "deepseek_v41") return dsv41;

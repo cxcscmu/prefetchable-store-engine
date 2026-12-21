@@ -1,1421 +1,1434 @@
 {
- "format": "moved-store",
- "format_version": "1.0",
- "family": "qwen4_exp",
- "name": "Qwen3.8-Flash-Next-prefetchable-store",
- "source": {
-  "repo": "Qwen/Qwen3.8-Flash-Next",
-  "revision": null,
-  "license": "qwen-community-1.0",
-  "license_file": "LICENSE"
- },
- "converter": {
-  "code": "python/convert/qwen4_exp/convert.py (the store, the n-gram parts and resident.safetensors as published)",
-  "commit": null,
-  "sha256": "f12fbac64d14218caeb727fcfb09f701ab71c60e05439a7195ce0d4adfe8aaf7",
-  "date": null
- },
- "complete": true,
- "parts": [
-  {
-   "path": "LICENSE",
-   "bytes": 3235,
-   "sha256": "a0dc422560841fd68e06d974907f8b4c709bca44a67daad2b528437bdf676c08",
-   "role": "license",
-   "precision": "text"
+  "format": "moved-store",
+  "format_version": "1.0",
+  "family": "qwen4_exp",
+  "name": "Qwen3.8-Flash-Next-prefetchable-store",
+  "source": {
+    "repo": "Qwen/Qwen3.8-Flash-Next",
+    "revision": null,
+    "license": "qwen-community-1.0",
+    "license_file": "LICENSE"
+  },
+  "converter": {
+    "code": "python/convert/qwen4_exp/convert.py (the store, the n-gram parts and resident.safetensors as published)",
+    "commit": null,
+    "sha256": "f12fbac64d14218caeb727fcfb09f701ab71c60e05439a7195ce0d4adfe8aaf7",
+    "date": null
   },
-  {
-   "path": "chat_template.jinja",
-   "bytes": 9004,
-   "sha256": "af16f654968d47d09a6c604e00370b12dbc21f76456f59c9e98b82e84d9f6375",
-   "role": "chat_template",
-   "precision": "text"
-  },
-  {
-   "path": "config.json",
-   "bytes": 4745,
-   "sha256": "889658f2508e8c61d409b02e70e0d78d8d4452ec65aaafbe129805d213d2e74b",
-   "role": "config",
-   "precision": "text"
-  },
-  {
-   "path": "generation_config.json",
-   "bytes": 202,
-   "sha256": "e70c136c1b78ddc1fb0905bac8e733a4dc448d4f852a5dd75143fffc70be550e",
-   "role": "config",
-   "precision": "text"
-  },
-  {
-   "path": "merges.txt",
-   "bytes": 3353259,
-   "sha256": "a9d356d7bdf1ef4949e3e748e95b8e10ad9d4e2e838eddc38a0a7b6b94d1db8d",
-   "role": "tokenizer",
-   "precision": "text"
-  },
-  {
-   "path": "tokenizer.json",
-   "bytes": 12809320,
-   "sha256": "0997f410c57a1f4e53b09e4be8f4a172d90edd9564368fb0847030937229b9f3",
-   "role": "tokenizer",
-   "precision": "text"
-  },
-  {
-   "path": "tokenizer_config.json",
-   "bytes": 9984,
-   "sha256": "207c03c41a06a9c3b0cc527d8a56115159c1eac6b59a4ffae85b646e773d074e",
-   "role": "tokenizer",
-   "precision": "text"
-  },
-  {
-   "path": "vocab.json",
-   "bytes": 6722759,
-   "sha256": "ce99b4cb2983d118806ce0a8b777a35b093e2000a503ebde25853284c9dfa003",
-   "role": "tokenizer",
-   "precision": "text"
-  },
-  {
-   "path": "store/meta.json",
-   "bytes": 865,
-   "sha256": "84f4213c3236ebc013ee8654f6b9a974ec43ba96c56a796e5fa5034c8edd946b",
-   "role": "meta",
-   "precision": "text"
-  },
-  {
-   "path": "ngram/meta.json",
-   "bytes": 1057,
-   "sha256": "557a2986f7113e7218ae22a6b6f082a267f8bac7282ba167cb4869bb688fd572",
-   "role": "meta",
-   "precision": "text"
-  },
-  {
-   "path": "resident.safetensors",
-   "bytes": 9895548368,
-   "sha256": "b53e7aa2212fc59e93ac2de001daa146a4940d625128159fc028e6d72be5909d",
-   "role": "resident",
-   "precision": "bf16"
-  },
-  {
-   "path": "routers_k4.npz",
-   "bytes": 2303645492,
-   "sha256": "f8be3d8aa91441524690cb73e6839cb8527d5c1128fad913a97f9e077f633a42",
-   "role": "router",
-   "precision": "f32",
-   "note": "the lag-4 router set as the trainer exported it (flash_router3; keys L.emb_norm.weight, L.lin.weight, L.lin.bias, L.mlp.0.weight, L.mlp.0.bias, L.mlp.2.weight, L.mlp.2.bias, __lag__); the engine derives its 8-bit file from it in place"
-  },
-  {
-   "path": "store/layer_00.bin",
-   "bytes": 1417674752,
-   "sha256": "4593dc925d64cfdb27aeb6a3a0277e8dfff9ab6b6af457e957bd027baf7674ca",
-   "role": "experts",
-   "precision": "aff4_g64"
-  },
-  {
-   "path": "store/layer_01.bin",
-   "bytes": 1417674752,
-   "sha256": "c8766dc38d038b735ce5f98be6226c4e1170ee24ad1190e0fae976c800e4ff71",
-   "role": "experts",
-   "precision": "aff4_g64"
-  },
-  {
-   "path": "store/layer_02.bin",
-   "bytes": 1417674752,
-   "sha256": "d9361e29a71dafe3128195141e47db3560da6bc45b88e27806cf1fd58cc27589",
-   "role": "experts",
-   "precision": "aff4_g64"
-  },
-  {
-   "path": "store/layer_03.bin",
-   "bytes": 1417674752,
-   "sha256": "b47010fc11a83816700b3a41d889efb061d5772dd69b193095e33f4024e68d1f",
-   "role": "experts",
-   "precision": "aff4_g64"
-  },
-  {
-   "path": "store/layer_04.bin",
-   "bytes": 1417674752,
-   "sha256": "15c0da65da1696e1db81125a46d2f9e94ddaf3e37e2469ba0fe2b55b7ad8671a",
-   "role": "experts",
-   "precision": "aff4_g64"
-  },
-  {
-   "path": "store/layer_05.bin",
-   "bytes": 1417674752,
-   "sha256": "45f38a6edcaa35e4910fed78e411b73cc16ab7cb0b1887c135da3b39d31416af",
-   "role": "experts",
-   "precision": "aff4_g64"
-  },
-  {
-   "path": "store/layer_06.bin",
-   "bytes": 1417674752,
-   "sha256": "4881a9f0fa047909d7b7216169f72298ac8b3d8f73a5b17bfa980a57c5f983c9",
-   "role": "experts",
-   "precision": "aff4_g64"
-  },
-  {
-   "path": "store/layer_07.bin",
-   "bytes": 1417674752,
-   "sha256": "d254a5ef6f87529d00999642ede40778e667cfc839a066c7c4ec7e7891bcfaab",
-   "role": "experts",
-   "precision": "aff4_g64"
-  },
-  {
-   "path": "store/layer_08.bin",
-   "bytes": 1417674752,
-   "sha256": "88917339188af1c134dfc6ef451f72f70993903794e396a599c6273271838e46",
-   "role": "experts",
-   "precision": "aff4_g64"
-  },
-  {
-   "path": "store/layer_09.bin",
-   "bytes": 1417674752,
-   "sha256": "08e8596fe5579a337bd6e709cab9b38791ffc4c534f3a383d34194270b0294e7",
-   "role": "experts",
-   "precision": "aff4_g64"
-  },
-  {
-   "path": "store/layer_10.bin",
-   "bytes": 1417674752,
-   "sha256": "a54c38dd9656bc3c5fa07f92ebe7c211f525bd13e481a494d48cc106ff75f63e",
-   "role": "experts",
-   "precision": "aff4_g64"
-  },
-  {
-   "path": "store/layer_11.bin",
-   "bytes": 1417674752,
-   "sha256": "556707350ed67f66f2f8315d155e59d1158f75433f4b4ffc8e62d8c837701715",
-   "role": "experts",
-   "precision": "aff4_g64"
-  },
-  {
-   "path": "store/layer_12.bin",
-   "bytes": 1417674752,
-   "sha256": "44ba6ff92f0dcebdffc62afba9fc30d8638edeae1cfb2ba19fda0c4b5ed49a7f",
-   "role": "experts",
-   "precision": "aff4_g64"
-  },
-  {
-   "path": "store/layer_13.bin",
-   "bytes": 1417674752,
-   "sha256": "34bc71dc813a2588b268655c41ea3f9543311400d2f5c0cb169a7b6e9ab47288",
-   "role": "experts",
-   "precision": "aff4_g64"
-  },
-  {
-   "path": "store/layer_14.bin",
-   "bytes": 1417674752,
-   "sha256": "58fed869542a5bead89c2cf2ce282eb8ba911770a7dca62158271c7ed5027252",
-   "role": "experts",
-   "precision": "aff4_g64"
-  },
-  {
-   "path": "store/layer_15.bin",
-   "bytes": 1417674752,
-   "sha256": "42bbd30b91a20081aed69f0f57f6c2aa4f71522b3b7b2de2cc35ac859310becd",
-   "role": "experts",
-   "precision": "aff4_g64"
-  },
-  {
-   "path": "store/layer_16.bin",
-   "bytes": 1417674752,
-   "sha256": "e4e4fd25760a8f408982124883350cc81b9f8e228a9c565277f3c66c5ce04dcf",
-   "role": "experts",
-   "precision": "aff4_g64"
-  },
-  {
-   "path": "store/layer_17.bin",
-   "bytes": 1417674752,
-   "sha256": "f52bd7b1c35c819fa2dac08bb767638fd773254990f0092394206cbb6fe18e0d",
-   "role": "experts",
-   "precision": "aff4_g64"
-  },
-  {
-   "path": "store/layer_18.bin",
-   "bytes": 1417674752,
-   "sha256": "0dd44168bb508a655aace820031c7725030be8e74209a074ebabf914f5b5c502",
-   "role": "experts",
-   "precision": "aff4_g64"
-  },
-  {
-   "path": "store/layer_19.bin",
-   "bytes": 1417674752,
-   "sha256": "71476507b762afe268fedd58c13ddbb765a938c86bb8860ab9b548ec052f85f0",
-   "role": "experts",
-   "precision": "aff4_g64"
-  },
-  {
-   "path": "store/layer_20.bin",
-   "bytes": 1417674752,
-   "sha256": "5b17281cd5f6a5ec93c99cae1e81b52ad529fc3485af2cd52b6fbd480de4fbfe",
-   "role": "experts",
-   "precision": "aff4_g64"
-  },
-  {
-   "path": "store/layer_21.bin",
-   "bytes": 1417674752,
-   "sha256": "2eb76fa0b3b1cb0a766647d9e9c55d63c393ff312338c88b9a2039e27cd6462e",
-   "role": "experts",
-   "precision": "aff4_g64"
-  },
-  {
-   "path": "store/layer_22.bin",
-   "bytes": 1417674752,
-   "sha256": "4ba15b13ac499348b72543075add64a731f60fe1ee17793b8887998f8b097f49",
-   "role": "experts",
-   "precision": "aff4_g64"
-  },
-  {
-   "path": "store/layer_23.bin",
-   "bytes": 1417674752,
-   "sha256": "9769a3951d0c1b001d8ddedd7fe60a1e0181546b8e958137dd692855127a149a",
-   "role": "experts",
-   "precision": "aff4_g64"
-  },
-  {
-   "path": "store/layer_24.bin",
-   "bytes": 1417674752,
-   "sha256": "138d93e0b82900d84c2388bec714f3ad23e0f84f6edeb3db1d41108aff7f4087",
-   "role": "experts",
-   "precision": "aff4_g64"
-  },
-  {
-   "path": "store/layer_25.bin",
-   "bytes": 1417674752,
-   "sha256": "44b37c5e82cd49e98d693f16963454ce818b4a3bd1fd8ed9bb6429152b81a7e8",
-   "role": "experts",
-   "precision": "aff4_g64"
-  },
-  {
-   "path": "store/layer_26.bin",
-   "bytes": 1417674752,
-   "sha256": "300754fd6054c09c160d73356dbc8de2997dbced891444090f16c9ffeebb0a99",
-   "role": "experts",
-   "precision": "aff4_g64"
-  },
-  {
-   "path": "store/layer_27.bin",
-   "bytes": 1417674752,
-   "sha256": "c8b1ea4b7239da626e0a981da8d6b1dbd1bb06cd515bcdbf5c9750c03cd8e268",
-   "role": "experts",
-   "precision": "aff4_g64"
-  },
-  {
-   "path": "store/layer_28.bin",
-   "bytes": 1417674752,
-   "sha256": "23e3eab8642d51e1022ad7a3d2e110ce34c85440fcbb6e5e66d6b9babbcc2fcf",
-   "role": "experts",
-   "precision": "aff4_g64"
-  },
-  {
-   "path": "store/layer_29.bin",
-   "bytes": 1417674752,
-   "sha256": "7ae77b581d6411eabd813c6e6a7f96245bc6a86ec5ef660a552826bb18768d2d",
-   "role": "experts",
-   "precision": "aff4_g64"
-  },
-  {
-   "path": "store/layer_30.bin",
-   "bytes": 1417674752,
-   "sha256": "979d33afac672f7a479776a4192a326f8d2c8261d570007ee53e4712ea95623c",
-   "role": "experts",
-   "precision": "aff4_g64"
-  },
-  {
-   "path": "store/layer_31.bin",
-   "bytes": 1417674752,
-   "sha256": "11ed165ea54ba2fe5af3abf2a8d1b0e8ee7f3fb35c665f85584920a7cc73cd7b",
-   "role": "experts",
-   "precision": "aff4_g64"
-  },
-  {
-   "path": "store/layer_32.bin",
-   "bytes": 1417674752,
-   "sha256": "b048c7e69541a44849b961329168fa7ddcaa4d051755c15f84b5e0edefa4cdee",
-   "role": "experts",
-   "precision": "aff4_g64"
-  },
-  {
-   "path": "store/layer_33.bin",
-   "bytes": 1417674752,
-   "sha256": "ddb8adf0cde7c5b385dee5daddd8d7185260587eb55c5d18c140bf52ae965086",
-   "role": "experts",
-   "precision": "aff4_g64"
-  },
-  {
-   "path": "store/layer_34.bin",
-   "bytes": 1417674752,
-   "sha256": "7176fc033e8dabc465c7b3d9f7ef0012f097220e16710b803bdefc7d8c19d135",
-   "role": "experts",
-   "precision": "aff4_g64"
-  },
-  {
-   "path": "store/layer_35.bin",
-   "bytes": 1417674752,
-   "sha256": "3a8893382190ac916ae982acc3f5a3525cef1a6f16ba8684a29d64dc8b92e639",
-   "role": "experts",
-   "precision": "aff4_g64"
-  },
-  {
-   "path": "store/layer_36.bin",
-   "bytes": 1417674752,
-   "sha256": "c8cf40f7bb20ba0f567ec8c593101396ff6c908f9edba05756450cb3be3a3a9b",
-   "role": "experts",
-   "precision": "aff4_g64"
-  },
-  {
-   "path": "store/layer_37.bin",
-   "bytes": 1417674752,
-   "sha256": "df048e2c3e8a4f590bbd6a933d6fbe5872598599e38e1091193f0f984f9694c3",
-   "role": "experts",
-   "precision": "aff4_g64"
-  },
-  {
-   "path": "store/layer_38.bin",
-   "bytes": 1417674752,
-   "sha256": "e4dd528dafe675b58b5b5b766961f5cf2fe5c72538c5449b368bf6c34715f0f6",
-   "role": "experts",
-   "precision": "aff4_g64"
-  },
-  {
-   "path": "store/layer_39.bin",
-   "bytes": 1417674752,
-   "sha256": "f0a83c778c57e7729ed26a79653976f72ff8563cd83e9dad322b2d781c58f177",
-   "role": "experts",
-   "precision": "aff4_g64"
-  },
-  {
-   "path": "store/layer_40.bin",
-   "bytes": 1417674752,
-   "sha256": "2f44c135d679b5235880f4ce931f31a8e8ea15ff1a0e1be4bf780243cfc24443",
-   "role": "experts",
-   "precision": "aff4_g64"
-  },
-  {
-   "path": "store/layer_41.bin",
-   "bytes": 1417674752,
-   "sha256": "3921484189c7863358226015637a4feb2deb2ae09377ebe3d10fd5bf14062807",
-   "role": "experts",
-   "precision": "aff4_g64"
-  },
-  {
-   "path": "store/layer_42.bin",
-   "bytes": 1417674752,
-   "sha256": "c2009e107955599d581603e966d2d7591251220d62fe7bdb4c5875b1da09cc39",
-   "role": "experts",
-   "precision": "aff4_g64"
-  },
-  {
-   "path": "store/layer_43.bin",
-   "bytes": 1417674752,
-   "sha256": "0ad22d1057c794d1d3bd19cd7839c4073a9906d0fd53772c67a5e99d3b6c34dd",
-   "role": "experts",
-   "precision": "aff4_g64"
-  },
-  {
-   "path": "store/layer_44.bin",
-   "bytes": 1417674752,
-   "sha256": "06aabe04659725b0205c32d75e54be92c625010f62fcc472cb30c911b68c53ec",
-   "role": "experts",
-   "precision": "aff4_g64"
-  },
-  {
-   "path": "store/layer_45.bin",
-   "bytes": 1417674752,
-   "sha256": "6d59edc9c18a7a2fbc4d596b4659dbd70fc5a04be8ee18ea2ddab10c0615e506",
-   "role": "experts",
-   "precision": "aff4_g64"
-  },
-  {
-   "path": "store/layer_46.bin",
-   "bytes": 1417674752,
-   "sha256": "1a0be37cdee48dd02025bdfbaf26cd0e2b6945e7159d76d29b384d838feab180",
-   "role": "experts",
-   "precision": "aff4_g64"
-  },
-  {
-   "path": "store/layer_47.bin",
-   "bytes": 1417674752,
-   "sha256": "1d23591afcf2136a1027a134b8a19b87f9d671a1e04456fe7fd75d1649bc10bf",
-   "role": "experts",
-   "precision": "aff4_g64"
-  },
-  {
-   "path": "ngram/part_00.bin",
-   "bytes": 3240015552,
-   "sha256": "e0b141a114818f8427a4071663df4bde11023c8943aac1a658d225d228570275",
-   "role": "extra",
-   "precision": "int8_row_ngram"
-  },
-  {
-   "path": "ngram/part_01.bin",
-   "bytes": 3240015552,
-   "sha256": "1031a02e7200aa5812da1a9e7f04cdc76aee655c144e91a3c9e4d045eac4fc33",
-   "role": "extra",
-   "precision": "int8_row_ngram"
-  },
-  {
-   "path": "ngram/part_02.bin",
-   "bytes": 3240015552,
-   "sha256": "0c353f541de270fc11925b1e5498d2194bc452c3a7b6a6012694236092e48512",
-   "role": "extra",
-   "precision": "int8_row_ngram"
-  },
-  {
-   "path": "ngram/part_03.bin",
-   "bytes": 3240015552,
-   "sha256": "ba44480ba84f4368a7b4cdb817266a0c40359ac44545a0a0c824674c71e346f9",
-   "role": "extra",
-   "precision": "int8_row_ngram"
-  },
-  {
-   "path": "ngram/part_04.bin",
-   "bytes": 3240015552,
-   "sha256": "6b76692a2d7c39cbbd13fc9452f1f4f07d6d306bcb86fc6f090962919cc2be93",
-   "role": "extra",
-   "precision": "int8_row_ngram"
-  },
-  {
-   "path": "ngram/part_05.bin",
-   "bytes": 3240015552,
-   "sha256": "91988d6113e384e64a1911901e90d7d930d01f6e5c84c69aede7f20a55b63f15",
-   "role": "extra",
-   "precision": "int8_row_ngram"
-  },
-  {
-   "path": "ngram/part_06.bin",
-   "bytes": 3240015552,
-   "sha256": "2d64522b57c3bed71ef05a3f16bc90451f1526543a1ffd30b27854bef35fd4d3",
-   "role": "extra",
-   "precision": "int8_row_ngram"
-  },
-  {
-   "path": "ngram/part_07.bin",
-   "bytes": 3240015552,
-   "sha256": "f1eb958b8b39d7d9c66d24f1169e767d6822a4f4674dea8b9cb39daace70a083",
-   "role": "extra",
-   "precision": "int8_row_ngram"
-  },
-  {
-   "path": "ngram/part_08.bin",
-   "bytes": 3240015552,
-   "sha256": "f3ce68c5b06c1ec671c231df381f425805a22256a98cc6aaf90333901ac8f914",
-   "role": "extra",
-   "precision": "int8_row_ngram"
-  },
-  {
-   "path": "ngram/part_09.bin",
-   "bytes": 3240015552,
-   "sha256": "e8d7724e45be504d8c4c4511d25811a604928de6e40ba68b9c9f339a627c36e4",
-   "role": "extra",
-   "precision": "int8_row_ngram"
-  },
-  {
-   "path": "ngram/part_10.bin",
-   "bytes": 3240015552,
-   "sha256": "384573328039b89e909d866bcbf05860899c6e7e07ba1782ee7f12440371a2e3",
-   "role": "extra",
-   "precision": "int8_row_ngram"
-  },
-  {
-   "path": "ngram/part_11.bin",
-   "bytes": 3240015552,
-   "sha256": "7e8a9cdde07ceebfb14ffbc1d7282b5873603d794e3447928051bb2caba1e622",
-   "role": "extra",
-   "precision": "int8_row_ngram"
-  },
-  {
-   "path": "ngram/part_12.bin",
-   "bytes": 3240015552,
-   "sha256": "46145d5e22eba61ad1e88fe483fbe429d89aa992bb1d854b24434342cc6ee44f",
-   "role": "extra",
-   "precision": "int8_row_ngram"
-  },
-  {
-   "path": "ngram/part_13.bin",
-   "bytes": 3240015552,
-   "sha256": "f10163b219557163ba58c105a05e06db290b1a06c617e420ddf459c148b5595f",
-   "role": "extra",
-   "precision": "int8_row_ngram"
-  },
-  {
-   "path": "ngram/part_14.bin",
-   "bytes": 3240015552,
-   "sha256": "60ad218b18690c1b4f07bacb42abcd53ca0c8edb1cb85919ccdfba40f11ee840",
-   "role": "extra",
-   "precision": "int8_row_ngram"
-  },
-  {
-   "path": "ngram/part_15.bin",
-   "bytes": 3240015552,
-   "sha256": "f7c07febcbc6394bf13f4feb66272ce14325c5abba667cc543a537ad51a0dd11",
-   "role": "extra",
-   "precision": "int8_row_ngram"
-  },
-  {
-   "path": "check.py",
-   "bytes": 7217,
-   "sha256": "9826fd2f18f99b8dbc87d832b6acbbd8a239f0f07d510681f7ef70bb179d1ac4",
-   "role": "legacy",
-   "precision": "text",
-   "optional": true
-  },
-  {
-   "path": "ref_released.json",
-   "bytes": 7804,
-   "sha256": "aedb9ee68e02050bb328f1e6041725f0daadb52e07fd6556e8eeeecb34acd5fc",
-   "role": "legacy",
-   "precision": "text",
-   "optional": true
-  },
-  {
-   "path": "derived/resident_q8.dmres1.b53e7aa2212f.bin",
-   "bytes": 4674699264,
-   "sha256": "c8c593fb2f2919756458fed8474826d3067a4f88d63f7dc3e57c43398e9fe9ce",
-   "role": "derived",
-   "precision": "dmres1",
-   "optional": true,
-   "derived_id": "resident_q8"
-  },
-  {
-   "path": "derived/router.mlp_k4.q8.dmr1.f8be3d8aa914.bin",
-   "bytes": 615776256,
-   "sha256": "99fcd282f1dee42ee7e8e91a1bd06633f966b4401c7dc242f27fe71128e73b6c",
-   "role": "derived",
-   "precision": "dmr1",
-   "optional": true,
-   "derived_id": "router.mlp_k4.q8"
-  },
-  {
-   "path": "embeddings.safetensors",
-   "bytes": 1271398904,
-   "sha256": "a1af823089d6de654878ac7601179f790f0200b811619c47efae48a9870ecfad",
-   "role": "embedding",
-   "precision": "bf16",
-   "optional": true,
-   "tensor": "model.language_model.embed_tokens.weight",
-   "check": "its data region equals the bytes of model.language_model.embed_tokens.weight in resident.safetensors"
-  }
- ],
- "model": {
-  "hidden": 2560,
-  "vocab": 248320,
-  "physical_layers": 48,
-  "steps": 48,
-  "step_layer": null,
-  "step_pass": null,
-  "layer_types": "LLLQLLLQLLLQLLLQLLLQLLLQLLLQLLLQLLLQLLLQLLLQLLLQ",
-  "layer_type_letters": {
-   "L": "Gated DeltaNet (linear attention)",
-   "Q": "sparse attention (QSA: dense up to the indexer budget, then the indexer's blocks)"
-  },
-  "hyper_connections": 4,
-  "embedding": {
-   "file": "resident.safetensors",
-   "tensor": "model.language_model.embed_tokens.weight",
-   "dtype": "bf16"
-  }
- },
- "experts": {
-  "layer_file": "store/layer_{L:02d}.bin",
-  "experts_per_layer": 512,
-  "top_k": 10,
-  "router": "softmax_topk_renorm",
-  "route_scale": 1.0,
-  "shared_expert": true,
-  "activation": "swiglu",
-  "page": 16384,
-  "layer_format": "aff4_g64",
-  "formats": {
-   "aff4_g64": {
-    "kind": "affine",
-    "bits": 4,
-    "group": 64,
-    "record_bytes": 2768896,
-    "record_bytes_used": 2768896,
-    "matrices": [
-     {
-      "name": "gate",
-      "shape": [
-       640,
-       2560
-      ],
-      "codes": 0,
-      "scales": 819200,
-      "biases": 870400
-     },
-     {
-      "name": "up",
-      "shape": [
-       640,
-       2560
-      ],
-      "codes": 921600,
-      "scales": 1740800,
-      "biases": 1792000
-     },
-     {
-      "name": "down",
-      "shape": [
-       2560,
-       640
-      ],
-      "codes": 1843200,
-      "scales": 2662400,
-      "biases": 2713600
-     }
-    ],
-    "code_packing": "two per byte, element 2j in the low nibble of byte j",
-    "scale_dtype": "f16",
-    "bias_dtype": "f16",
-    "dequant": "w = code * scale + bias per group of 64 along the input"
-   }
-  }
- },
- "resident": {
-  "file": "resident.safetensors",
-  "precision": "bf16",
-  "q8_rule": {
-   "matrices": "every 2-D linear with >= 64 outputs and inputs % 64 == 0, except the released router",
-   "quantiser": "mlx_affine",
-   "bits": 8,
-   "group": 64,
-   "input_cast": "f16",
-   "scale_dtype": "f16",
-   "keep_exact": [
-    "mlp.gate",
-    "mlp.shared_expert_gate",
-    "block_inject_weight",
-    "linear_attn.in_proj_a",
-    "linear_attn.in_proj_b"
-   ],
-   "embedding": "not copied: one bf16 row per token is read from resident.safetensors (or embeddings.safetensors)"
-  }
- },
- "routers": [
-  {
-   "id": "mlp_k4",
-   "path": "routers_k4.npz",
-   "default": true,
-   "form": "mlp",
-   "lag": 4,
-   "hidden": null,
-   "index": "layer",
-   "targets": 48,
-   "features": {
-    "inputs": [
-     "emb",
-     "h_prev",
-     "h_lag"
-    ],
-    "layout": "x = [rmsnorm(emb) * emb_norm.weight, h_prev, h_lag]; h_lag absent for targets t < lag",
-    "emb": "the embed_tokens row of the token (bf16 widened to f32)",
-    "h": "the MLP hyper-connection's mixed output (the MoE block input); h_prev at target t for the previous token (zero at position 0), h_lag at target t - lag for this token",
-    "rms_eps": 1.1920929e-07,
-    "activation": "gelu_erf",
-    "output": "z = lin.weight @ x + lin.bias + mlp.2.weight @ gelu(mlp.0.weight @ x + mlp.0.bias) + mlp.2.bias; the top m of z name the experts of target t"
-   },
-   "dtypes": "f32 (the trainer's npz); the hidden width is read from the npz when the engine derives its file",
-   "training": {
-    "run": "flash_router3"
-   }
-  }
- ],
- "extras": {
-  "ngram": {
-   "required": true,
-   "files": "ngram/part_{P:02d}.bin",
-   "parts": 16,
-   "rows": 320001536,
-   "rows_per_part": 20000096,
-   "dim": 160,
-   "bytes_per_row": 162,
-   "precision": "int8_row_ngram",
-   "layout": "per row: f16 scale (2 B) | int8 codes [dim]; x = code * scale",
-   "row_of": "qwen4_exp n-gram hash of the token and its two predecessors: shard-concatenated row id (ngram/meta.json source)",
-   "rows_per_token": 16,
-   "layer": 1,
-   "hash_constants": "in resident.safetensors (.ple.ple_embedding. tensors); the engine recomputes them and compares",
-   "meta": "ngram/meta.json"
-  },
-  "draft_head": null,
-  "vision": null
- },
- "derived": [
-  {
-   "id": "resident_q8",
-   "from": [
-    "resident.safetensors"
-   ],
-   "engine_format": "dmres1",
-   "sha256": "c8c593fb2f2919756458fed8474826d3067a4f88d63f7dc3e57c43398e9fe9ce",
-   "path": "derived/resident_q8.dmres1.b53e7aa2212f.bin",
-   "bytes": 4674699264
-  },
-  {
-   "id": "router.mlp_k4.q8",
-   "from": [
-    "routers_k4.npz"
-   ],
-   "engine_format": "dmr1",
-   "sha256": "99fcd282f1dee42ee7e8e91a1bd06633f966b4401c7dc242f27fe71128e73b6c",
-   "path": "derived/router.mlp_k4.q8.dmr1.f8be3d8aa914.bin",
-   "bytes": 615776256
-  },
-  {
-   "id": "embeddings",
-   "from": [
-    "resident.safetensors"
-   ],
-   "engine_format": "safetensors",
-   "path": "embeddings.safetensors",
-   "bytes": 1271398904,
-   "sha256": "a1af823089d6de654878ac7601179f790f0200b811619c47efae48a9870ecfad",
-   "made_by": "the embed_tokens table of resident.safetensors as its own safetensors file (the same bytes)"
-  }
- ],
- "legacy": [
-  "check.py",
-  "ref_released.json"
- ],
- "prefill": {
-  "chunk": 256,
-  "span": 32768,
-  "whole_from": 2048,
-  "join": 0.25,
-  "gpu_min": 64,
-  "short_names": "router",
-  "scratch_mb": 768,
-  "fast": 1,
-  "drop_upto": 64,
-  "apart": 1,
-  "lend": 1,
-  "waves": true,
-  "gpu_min_wave": 128,
-  "pack_min": 1,
-  "dn_rows": 64,
-  "notes": "the batched prompt path (dmeng/prefill.h): sub-chunks of 256 (at most a quarter of the scratch bound), spans as long as the 768 MB scratch bound allows after the sub-chunk and MoE-block buffers (a span reads each needed expert once: one span up to about 9,000 positions), the next layer named whole from 2,048 positions, else the next layer's router picks on this layer's MoE inputs; the GPU's exact share from sub-chunks of 64; fast mode: the products and the experts on the GPU in half precision (fast: 1; exact mode never), checked by teacher forcing after a 7,610-token prompt (200 positions: top-1 agreement 0.985 with exact prefill + the same fast decode, NLL -0.026 +- 0.033); fast mode: a prompt of at most 64 positions (drop_upto) keeps the decode's leave-out rule: measured through the server on the recorded OpenCode session (3.0 GB): tool results of 20-59 new tokens 3.0-6.0 s to the first token against 3.7-7.4 s, a new thread's first message (22 new tokens) 3.8 s against 4.5 s (10.4-11.4 GB read against 13.1-14.1); the 600 decode positions after a 71-token prompt under the rule: top-1 agreement with exact 0.967 and NLL +0.013 against 0.964 and +0.016 after the lossless prompt; the exact path's experts in waves as they land (a wave on the GPU from 128 rows), every routed expert and the shared expert through the packed kernels from one user (the shared expert on the GPU's share too), down projections in 64-row jobs, as the 35B"
- },
- "drafting": {
-  "cost_prior": null,
-  "note": "no measured pass costs declared: the draft controller starts from the neutral prior (a pass of n positions costs n steps) until a session's measured costs (DIR/.dmeng/draft_cost.txt) replace it",
-  "default_note": "profiles.<p>.drafts = {lookup, head}: drafting by default (lookup: the lookup and tool-call drafts; head: none (this family has no draft head: a profile declaring head fails at open)), resolved once for dmeng, dmserve and the C API (the C API through dm_step_n); --drafts 0|1 and --draft none|lookup|fixed|head|both override it; off on every profile (not measured on the real model); this family has no multi-position verify pass, so a profile declaring either source fails at open"
- },
- "modes": {
-  "exact": {
-   "definition": "Generated tokens never depend on the cache, the routers or timing: the model's own router picks 10 experts per layer and the engine waits for every one.",
-   "engine": "lossless"
-  },
-  "fast": {
-   "definition": "Paper-2 Babel-verified fast preset: sticky reuse, dynamic expert selection (dynk), and two-plane execution where configured; measured loss strictly below W3_g64 on the verification workload. Profile overrides still apply; this is not lossless.",
-   "engine": "approx:drop:w=0.12:mass=0.13:late=-1:beta=0.35:depth=1:unbiasw=1:dynk=0.72",
-   "read_if": {
-    "missing_routing_weight_over": 0.13,
-    "order": "heaviest missing pick first"
-   },
-   "otherwise": "left out",
-   "substitute": false,
-   "renormalise": false,
-   "calibration": {
-    "measured": "base M4 16 GB, 3.0 GB cache, routers top 4, 4 readers; exact mode's own 600-token answers to two prompts (the reference prompt, an explanation; a code-review agent prompt, bench/flash_audit/results/code.ids) fed back (teacher forcing): per setting the MB read per token, the top choice's agreement with exact mode and the NLL change against exact's (nats), per text (+-0.0075 agreement per text, +-0.004 pooled over the 1,200 positions); tok/s per text in the same runs, with the other processes' CPU, which moved it by up to 30%",
-    "default": {
-     "rule": "drop",
-     "eps": 0.13,
-     "names": 4,
-     "run_ahead": true,
-     "reason": "the fewest bytes per token among the settings at >= 0.97 pooled agreement"
-    },
-    "rows": [
-     {
-      "setting": "drop eps 0.10",
-      "mb_per_token": [
-       498,
-       518
-      ],
-      "top1_agree": [
-       0.967,
-       0.995
-      ],
-      "nll_delta": [
-       0.011,
-       0.006
-      ],
-      "pooled_agree": 0.981
-     },
-     {
-      "setting": "drop eps 0.13 (default)",
-      "mb_per_token": [
-       453,
-       465
-      ],
-      "top1_agree": [
-       0.964,
-       0.992
-      ],
-      "nll_delta": [
-       0.016,
-       0.008
-      ],
-      "pooled_agree": 0.978,
-      "tok_s": [
-       5.71,
-       6.13
-      ],
-      "note": "a third text (a chat answer on why the sky is blue), three runs: agreement 0.963-0.965; tok/s at other processes' 63% / 109% CPU"
-     },
-     {
-      "setting": "drop eps 0.18",
-      "mb_per_token": [
-       379,
-       388
-      ],
-      "top1_agree": [
-       0.95,
-       0.988
-      ],
-      "nll_delta": [
-       0.027,
-       0.012
-      ],
-      "pooled_agree": 0.969,
-      "tok_s": [
-       6.98,
-       6.75
-      ]
-     },
-     {
-      "setting": "drop eps 0.13, waiting for named picks in flight (late=1000)",
-      "mb_per_token": [
-       452,
-       465
-      ],
-      "top1_agree": [
-       0.963,
-       0.993
-      ],
-      "pooled_agree": 0.978
-     },
-     {
-      "setting": "drop eps 0.13, run-ahead off",
-      "mb_per_token": [
-       445,
-       456
-      ],
-      "top1_agree": [
-       0.968,
-       0.992
-      ],
-      "pooled_agree": 0.98,
-      "note": "speed: run-ahead measured +4.6 to +10.5% by token-alternating A/B in one process; kept"
-     },
-     {
-      "setting": "drop eps 0.13, names top 6",
-      "mb_per_token": [
-       487,
-       null
-      ],
-      "top1_agree": [
-       0.97,
-       null
-      ]
-     },
-     {
-      "setting": "drop eps 0.13, names top 10",
-      "mb_per_token": [
-       696,
-       null
-      ],
-      "top1_agree": [
-       0.967,
-       null
-      ],
-      "note": "about 73 named reads per token evicted unused at this cache"
-     },
-     {
-      "setting": "drop eps 0.13, names top 10, run-ahead off",
-      "mb_per_token": [
-       684,
-       740
-      ],
-      "top1_agree": [
-       0.973,
-       0.992
-      ],
-      "pooled_agree": 0.9825
-     },
-     {
-      "setting": "drop eps 0.13, 6 readers at user-interactive priority",
-      "mb_per_token": [
-       455,
-       null
-      ],
-      "top1_agree": [
-       0.968,
-       null
-      ],
-      "note": "two ABAB pairs against the default: wait for reads 58.1 / 57.0 ms per token against 55.9 / 58.0; no gain on the drive (the tok/s difference followed the other processes' CPU)"
-     },
-     {
-      "setting": "replace on a miss, never read on the spot, names top 10, no run-ahead, no background reads",
-      "mb_per_token": [
-       612,
-       null
-      ],
-      "top1_agree": [
-       0.96,
-       null
-      ],
-      "nll_delta": [
-       0.016,
-       null
-      ],
-      "note": "the replace rule also sends every prompt through single steps in this engine"
-     },
-     {
-      "setting": "exact",
-      "mb_per_token": [
-       643,
-       674
-      ],
-      "tok_s": [
-       4.69,
-       null
-      ]
-     }
-    ],
-    "texts": [
-     "the reference prompt (an explanation)",
-     "code.ids (a code-review agent prompt)"
-    ],
-    "single_text": "3.2 GB cache, one 160-token text (+-0.02): eps 0.05 / 0.13 / 0.25 / 0.50: 628 / 462 / 315 / 214 MB, agreement 0.963 / 0.950 / 0.919 / 0.856; replace never-read 492 MB 0.938"
-   }
-  }
- },
- "profiles": {
-  "mac": {
-   "when": "macOS",
-   "mode": "exact",
-   "drafts": {
-    "lookup": false,
-    "head": false
-   },
-   "resident": "resident_q8",
-   "precision": "8-bit",
-   "precision_detail": "8-bit affine, groups of 64",
-   "names": {
-    "rule": "top",
-    "m": 4
-   },
-   "cache": "auto",
-   "cache_rule": "locked; the start keeps the kernel's free level at 14% once everything is in (cache_start), the ceiling physical memory - 5.5 GB - the process's other memory, never more than the system will lock; shrinks 1 GB per check under memory pressure and grows back",
-   "cache_start": {
-    "rule": "free_level",
-    "floor_pct": 14,
-    "measured": "base M4 16 GB, this model only: from a 42-44% free level at start, a 3.5 GB cache (9.8 GB in all) ran with no swap growth; 4.5 GB (10.8 GB) let the level fall to ~9% and compute slowed 13-55%; 5.75 GB could not be locked. The built-in headroom rule (what the 35B and Inkling use) is not measured on this model"
-   },
-   "prefill_gpu": {
-    "projections": 0.4,
-    "experts": 0.4
-   },
-   "run_ahead": {
-    "picks": 10,
-    "depth": 1
-   },
-   "parts": [
-    {
-     "path": "LICENSE",
-     "bytes": 3235,
-     "sha256": "a0dc422560841fd68e06d974907f8b4c709bca44a67daad2b528437bdf676c08"
-    },
-    {
-     "path": "chat_template.jinja",
-     "bytes": 9004,
-     "sha256": "af16f654968d47d09a6c604e00370b12dbc21f76456f59c9e98b82e84d9f6375"
-    },
-    {
-     "path": "config.json",
-     "bytes": 4745,
-     "sha256": "889658f2508e8c61d409b02e70e0d78d8d4452ec65aaafbe129805d213d2e74b"
-    },
-    {
-     "path": "generation_config.json",
-     "bytes": 202,
-     "sha256": "e70c136c1b78ddc1fb0905bac8e733a4dc448d4f852a5dd75143fffc70be550e"
-    },
-    {
-     "path": "tokenizer.json",
-     "bytes": 12809320,
-     "sha256": "0997f410c57a1f4e53b09e4be8f4a172d90edd9564368fb0847030937229b9f3"
-    },
-    {
-     "path": "tokenizer_config.json",
-     "bytes": 9984,
-     "sha256": "207c03c41a06a9c3b0cc527d8a56115159c1eac6b59a4ffae85b646e773d074e"
-    },
-    {
-     "path": "store/meta.json",
-     "bytes": 865,
-     "sha256": "84f4213c3236ebc013ee8654f6b9a974ec43ba96c56a796e5fa5034c8edd946b"
-    },
-    {
-     "path": "ngram/meta.json",
-     "bytes": 1057,
-     "sha256": "557a2986f7113e7218ae22a6b6f082a267f8bac7282ba167cb4869bb688fd572"
-    },
-    {
-     "path": "store/layer_00.bin",
-     "bytes": 1417674752,
-     "sha256": "4593dc925d64cfdb27aeb6a3a0277e8dfff9ab6b6af457e957bd027baf7674ca"
-    },
-    {
-     "path": "store/layer_01.bin",
-     "bytes": 1417674752,
-     "sha256": "c8766dc38d038b735ce5f98be6226c4e1170ee24ad1190e0fae976c800e4ff71"
-    },
-    {
-     "path": "store/layer_02.bin",
-     "bytes": 1417674752,
-     "sha256": "d9361e29a71dafe3128195141e47db3560da6bc45b88e27806cf1fd58cc27589"
-    },
-    {
-     "path": "store/layer_03.bin",
-     "bytes": 1417674752,
-     "sha256": "b47010fc11a83816700b3a41d889efb061d5772dd69b193095e33f4024e68d1f"
-    },
-    {
-     "path": "store/layer_04.bin",
-     "bytes": 1417674752,
-     "sha256": "15c0da65da1696e1db81125a46d2f9e94ddaf3e37e2469ba0fe2b55b7ad8671a"
-    },
-    {
-     "path": "store/layer_05.bin",
-     "bytes": 1417674752,
-     "sha256": "45f38a6edcaa35e4910fed78e411b73cc16ab7cb0b1887c135da3b39d31416af"
-    },
-    {
-     "path": "store/layer_06.bin",
-     "bytes": 1417674752,
-     "sha256": "4881a9f0fa047909d7b7216169f72298ac8b3d8f73a5b17bfa980a57c5f983c9"
-    },
-    {
-     "path": "store/layer_07.bin",
-     "bytes": 1417674752,
-     "sha256": "d254a5ef6f87529d00999642ede40778e667cfc839a066c7c4ec7e7891bcfaab"
-    },
-    {
-     "path": "store/layer_08.bin",
-     "bytes": 1417674752,
-     "sha256": "88917339188af1c134dfc6ef451f72f70993903794e396a599c6273271838e46"
-    },
-    {
-     "path": "store/layer_09.bin",
-     "bytes": 1417674752,
-     "sha256": "08e8596fe5579a337bd6e709cab9b38791ffc4c534f3a383d34194270b0294e7"
-    },
-    {
-     "path": "store/layer_10.bin",
-     "bytes": 1417674752,
-     "sha256": "a54c38dd9656bc3c5fa07f92ebe7c211f525bd13e481a494d48cc106ff75f63e"
-    },
-    {
-     "path": "store/layer_11.bin",
-     "bytes": 1417674752,
-     "sha256": "556707350ed67f66f2f8315d155e59d1158f75433f4b4ffc8e62d8c837701715"
-    },
-    {
-     "path": "store/layer_12.bin",
-     "bytes": 1417674752,
-     "sha256": "44ba6ff92f0dcebdffc62afba9fc30d8638edeae1cfb2ba19fda0c4b5ed49a7f"
-    },
-    {
-     "path": "store/layer_13.bin",
-     "bytes": 1417674752,
-     "sha256": "34bc71dc813a2588b268655c41ea3f9543311400d2f5c0cb169a7b6e9ab47288"
-    },
-    {
-     "path": "store/layer_14.bin",
-     "bytes": 1417674752,
-     "sha256": "58fed869542a5bead89c2cf2ce282eb8ba911770a7dca62158271c7ed5027252"
-    },
-    {
-     "path": "store/layer_15.bin",
-     "bytes": 1417674752,
-     "sha256": "42bbd30b91a20081aed69f0f57f6c2aa4f71522b3b7b2de2cc35ac859310becd"
-    },
-    {
-     "path": "store/layer_16.bin",
-     "bytes": 1417674752,
-     "sha256": "e4e4fd25760a8f408982124883350cc81b9f8e228a9c565277f3c66c5ce04dcf"
-    },
-    {
-     "path": "store/layer_17.bin",
-     "bytes": 1417674752,
-     "sha256": "f52bd7b1c35c819fa2dac08bb767638fd773254990f0092394206cbb6fe18e0d"
-    },
-    {
-     "path": "store/layer_18.bin",
-     "bytes": 1417674752,
-     "sha256": "0dd44168bb508a655aace820031c7725030be8e74209a074ebabf914f5b5c502"
-    },
-    {
-     "path": "store/layer_19.bin",
-     "bytes": 1417674752,
-     "sha256": "71476507b762afe268fedd58c13ddbb765a938c86bb8860ab9b548ec052f85f0"
-    },
-    {
-     "path": "store/layer_20.bin",
-     "bytes": 1417674752,
-     "sha256": "5b17281cd5f6a5ec93c99cae1e81b52ad529fc3485af2cd52b6fbd480de4fbfe"
-    },
-    {
-     "path": "store/layer_21.bin",
-     "bytes": 1417674752,
-     "sha256": "2eb76fa0b3b1cb0a766647d9e9c55d63c393ff312338c88b9a2039e27cd6462e"
-    },
-    {
-     "path": "store/layer_22.bin",
-     "bytes": 1417674752,
-     "sha256": "4ba15b13ac499348b72543075add64a731f60fe1ee17793b8887998f8b097f49"
-    },
-    {
-     "path": "store/layer_23.bin",
-     "bytes": 1417674752,
-     "sha256": "9769a3951d0c1b001d8ddedd7fe60a1e0181546b8e958137dd692855127a149a"
-    },
-    {
-     "path": "store/layer_24.bin",
-     "bytes": 1417674752,
-     "sha256": "138d93e0b82900d84c2388bec714f3ad23e0f84f6edeb3db1d41108aff7f4087"
-    },
-    {
-     "path": "store/layer_25.bin",
-     "bytes": 1417674752,
-     "sha256": "44b37c5e82cd49e98d693f16963454ce818b4a3bd1fd8ed9bb6429152b81a7e8"
-    },
-    {
-     "path": "store/layer_26.bin",
-     "bytes": 1417674752,
-     "sha256": "300754fd6054c09c160d73356dbc8de2997dbced891444090f16c9ffeebb0a99"
-    },
-    {
-     "path": "store/layer_27.bin",
-     "bytes": 1417674752,
-     "sha256": "c8b1ea4b7239da626e0a981da8d6b1dbd1bb06cd515bcdbf5c9750c03cd8e268"
-    },
-    {
-     "path": "store/layer_28.bin",
-     "bytes": 1417674752,
-     "sha256": "23e3eab8642d51e1022ad7a3d2e110ce34c85440fcbb6e5e66d6b9babbcc2fcf"
-    },
-    {
-     "path": "store/layer_29.bin",
-     "bytes": 1417674752,
-     "sha256": "7ae77b581d6411eabd813c6e6a7f96245bc6a86ec5ef660a552826bb18768d2d"
-    },
-    {
-     "path": "store/layer_30.bin",
-     "bytes": 1417674752,
-     "sha256": "979d33afac672f7a479776a4192a326f8d2c8261d570007ee53e4712ea95623c"
-    },
-    {
-     "path": "store/layer_31.bin",
-     "bytes": 1417674752,
-     "sha256": "11ed165ea54ba2fe5af3abf2a8d1b0e8ee7f3fb35c665f85584920a7cc73cd7b"
-    },
-    {
-     "path": "store/layer_32.bin",
-     "bytes": 1417674752,
-     "sha256": "b048c7e69541a44849b961329168fa7ddcaa4d051755c15f84b5e0edefa4cdee"
-    },
-    {
-     "path": "store/layer_33.bin",
-     "bytes": 1417674752,
-     "sha256": "ddb8adf0cde7c5b385dee5daddd8d7185260587eb55c5d18c140bf52ae965086"
-    },
-    {
-     "path": "store/layer_34.bin",
-     "bytes": 1417674752,
-     "sha256": "7176fc033e8dabc465c7b3d9f7ef0012f097220e16710b803bdefc7d8c19d135"
-    },
-    {
-     "path": "store/layer_35.bin",
-     "bytes": 1417674752,
-     "sha256": "3a8893382190ac916ae982acc3f5a3525cef1a6f16ba8684a29d64dc8b92e639"
-    },
-    {
-     "path": "store/layer_36.bin",
-     "bytes": 1417674752,
-     "sha256": "c8cf40f7bb20ba0f567ec8c593101396ff6c908f9edba05756450cb3be3a3a9b"
-    },
-    {
-     "path": "store/layer_37.bin",
-     "bytes": 1417674752,
-     "sha256": "df048e2c3e8a4f590bbd6a933d6fbe5872598599e38e1091193f0f984f9694c3"
-    },
-    {
-     "path": "store/layer_38.bin",
-     "bytes": 1417674752,
-     "sha256": "e4dd528dafe675b58b5b5b766961f5cf2fe5c72538c5449b368bf6c34715f0f6"
-    },
-    {
-     "path": "store/layer_39.bin",
-     "bytes": 1417674752,
-     "sha256": "f0a83c778c57e7729ed26a79653976f72ff8563cd83e9dad322b2d781c58f177"
-    },
-    {
-     "path": "store/layer_40.bin",
-     "bytes": 1417674752,
-     "sha256": "2f44c135d679b5235880f4ce931f31a8e8ea15ff1a0e1be4bf780243cfc24443"
-    },
-    {
-     "path": "store/layer_41.bin",
-     "bytes": 1417674752,
-     "sha256": "3921484189c7863358226015637a4feb2deb2ae09377ebe3d10fd5bf14062807"
-    },
-    {
-     "path": "store/layer_42.bin",
-     "bytes": 1417674752,
-     "sha256": "c2009e107955599d581603e966d2d7591251220d62fe7bdb4c5875b1da09cc39"
-    },
+  "complete": true,
+  "parts": [
+    {
+      "path": "LICENSE",
+      "bytes": 3235,
+      "sha256": "a0dc422560841fd68e06d974907f8b4c709bca44a67daad2b528437bdf676c08",
+      "role": "license",
+      "precision": "text"
+    },
+    {
+      "path": "chat_template.jinja",
+      "bytes": 9004,
+      "sha256": "af16f654968d47d09a6c604e00370b12dbc21f76456f59c9e98b82e84d9f6375",
+      "role": "chat_template",
+      "precision": "text"
+    },
+    {
+      "path": "config.json",
+      "bytes": 4745,
+      "sha256": "889658f2508e8c61d409b02e70e0d78d8d4452ec65aaafbe129805d213d2e74b",
+      "role": "config",
+      "precision": "text"
+    },
+    {
+      "path": "generation_config.json",
+      "bytes": 202,
+      "sha256": "e70c136c1b78ddc1fb0905bac8e733a4dc448d4f852a5dd75143fffc70be550e",
+      "role": "config",
+      "precision": "text"
+    },
+    {
+      "path": "merges.txt",
+      "bytes": 3353259,
+      "sha256": "a9d356d7bdf1ef4949e3e748e95b8e10ad9d4e2e838eddc38a0a7b6b94d1db8d",
+      "role": "tokenizer",
+      "precision": "text"
+    },
+    {
+      "path": "tokenizer.json",
+      "bytes": 12809320,
+      "sha256": "0997f410c57a1f4e53b09e4be8f4a172d90edd9564368fb0847030937229b9f3",
+      "role": "tokenizer",
+      "precision": "text"
+    },
+    {
+      "path": "tokenizer_config.json",
+      "bytes": 9984,
+      "sha256": "207c03c41a06a9c3b0cc527d8a56115159c1eac6b59a4ffae85b646e773d074e",
+      "role": "tokenizer",
+      "precision": "text"
+    },
+    {
+      "path": "vocab.json",
+      "bytes": 6722759,
+      "sha256": "ce99b4cb2983d118806ce0a8b777a35b093e2000a503ebde25853284c9dfa003",
+      "role": "tokenizer",
+      "precision": "text"
+    },
+    {
+      "path": "store/meta.json",
+      "bytes": 865,
+      "sha256": "84f4213c3236ebc013ee8654f6b9a974ec43ba96c56a796e5fa5034c8edd946b",
+      "role": "meta",
+      "precision": "text"
+    },
+    {
+      "path": "ngram/meta.json",
+      "bytes": 1057,
+      "sha256": "557a2986f7113e7218ae22a6b6f082a267f8bac7282ba167cb4869bb688fd572",
+      "role": "meta",
+      "precision": "text"
+    },
+    {
+      "path": "resident.safetensors",
+      "bytes": 9895548368,
+      "sha256": "b53e7aa2212fc59e93ac2de001daa146a4940d625128159fc028e6d72be5909d",
+      "role": "resident",
+      "precision": "bf16"
+    },
+    {
+      "path": "routers_k4.npz",
+      "bytes": 2303645492,
+      "sha256": "f8be3d8aa91441524690cb73e6839cb8527d5c1128fad913a97f9e077f633a42",
+      "role": "router",
+      "precision": "f32",
+      "note": "the lag-4 router set as the trainer exported it (flash_router3; keys L.emb_norm.weight, L.lin.weight, L.lin.bias, L.mlp.0.weight, L.mlp.0.bias, L.mlp.2.weight, L.mlp.2.bias, __lag__); the engine derives its 8-bit file from it in place"
+    },
+    {
+      "path": "store/layer_00.bin",
+      "bytes": 1417674752,
+      "sha256": "4593dc925d64cfdb27aeb6a3a0277e8dfff9ab6b6af457e957bd027baf7674ca",
+      "role": "experts",
+      "precision": "aff4_g64"
+    },
+    {
+      "path": "store/layer_01.bin",
+      "bytes": 1417674752,
+      "sha256": "c8766dc38d038b735ce5f98be6226c4e1170ee24ad1190e0fae976c800e4ff71",
+      "role": "experts",
+      "precision": "aff4_g64"
+    },
+    {
+      "path": "store/layer_02.bin",
+      "bytes": 1417674752,
+      "sha256": "d9361e29a71dafe3128195141e47db3560da6bc45b88e27806cf1fd58cc27589",
+      "role": "experts",
+      "precision": "aff4_g64"
+    },
+    {
+      "path": "store/layer_03.bin",
+      "bytes": 1417674752,
+      "sha256": "b47010fc11a83816700b3a41d889efb061d5772dd69b193095e33f4024e68d1f",
+      "role": "experts",
+      "precision": "aff4_g64"
+    },
+    {
+      "path": "store/layer_04.bin",
+      "bytes": 1417674752,
+      "sha256": "15c0da65da1696e1db81125a46d2f9e94ddaf3e37e2469ba0fe2b55b7ad8671a",
+      "role": "experts",
+      "precision": "aff4_g64"
+    },
+    {
+      "path": "store/layer_05.bin",
+      "bytes": 1417674752,
+      "sha256": "45f38a6edcaa35e4910fed78e411b73cc16ab7cb0b1887c135da3b39d31416af",
+      "role": "experts",
+      "precision": "aff4_g64"
+    },
+    {
+      "path": "store/layer_06.bin",
+      "bytes": 1417674752,
+      "sha256": "4881a9f0fa047909d7b7216169f72298ac8b3d8f73a5b17bfa980a57c5f983c9",
+      "role": "experts",
+      "precision": "aff4_g64"
+    },
+    {
+      "path": "store/layer_07.bin",
+      "bytes": 1417674752,
+      "sha256": "d254a5ef6f87529d00999642ede40778e667cfc839a066c7c4ec7e7891bcfaab",
+      "role": "experts",
+      "precision": "aff4_g64"
+    },
+    {
+      "path": "store/layer_08.bin",
+      "bytes": 1417674752,
+      "sha256": "88917339188af1c134dfc6ef451f72f70993903794e396a599c6273271838e46",
+      "role": "experts",
+      "precision": "aff4_g64"
+    },
+    {
+      "path": "store/layer_09.bin",
+      "bytes": 1417674752,
+      "sha256": "08e8596fe5579a337bd6e709cab9b38791ffc4c534f3a383d34194270b0294e7",
+      "role": "experts",
+      "precision": "aff4_g64"
+    },
+    {
+      "path": "store/layer_10.bin",
+      "bytes": 1417674752,
+      "sha256": "a54c38dd9656bc3c5fa07f92ebe7c211f525bd13e481a494d48cc106ff75f63e",
+      "role": "experts",
+      "precision": "aff4_g64"
+    },
+    {
+      "path": "store/layer_11.bin",
+      "bytes": 1417674752,
+      "sha256": "556707350ed67f66f2f8315d155e59d1158f75433f4b4ffc8e62d8c837701715",
+      "role": "experts",
+      "precision": "aff4_g64"
+    },
+    {
+      "path": "store/layer_12.bin",
+      "bytes": 1417674752,
+      "sha256": "44ba6ff92f0dcebdffc62afba9fc30d8638edeae1cfb2ba19fda0c4b5ed49a7f",
+      "role": "experts",
+      "precision": "aff4_g64"
+    },
+    {
+      "path": "store/layer_13.bin",
+      "bytes": 1417674752,
+      "sha256": "34bc71dc813a2588b268655c41ea3f9543311400d2f5c0cb169a7b6e9ab47288",
+      "role": "experts",
+      "precision": "aff4_g64"
+    },
+    {
+      "path": "store/layer_14.bin",
+      "bytes": 1417674752,
+      "sha256": "58fed869542a5bead89c2cf2ce282eb8ba911770a7dca62158271c7ed5027252",
+      "role": "experts",
+      "precision": "aff4_g64"
+    },
+    {
+      "path": "store/layer_15.bin",
+      "bytes": 1417674752,
+      "sha256": "42bbd30b91a20081aed69f0f57f6c2aa4f71522b3b7b2de2cc35ac859310becd",
+      "role": "experts",
+      "precision": "aff4_g64"
+    },
+    {
+      "path": "store/layer_16.bin",
+      "bytes": 1417674752,
+      "sha256": "e4e4fd25760a8f408982124883350cc81b9f8e228a9c565277f3c66c5ce04dcf",
+      "role": "experts",
+      "precision": "aff4_g64"
+    },
+    {
+      "path": "store/layer_17.bin",
+      "bytes": 1417674752,
+      "sha256": "f52bd7b1c35c819fa2dac08bb767638fd773254990f0092394206cbb6fe18e0d",
+      "role": "experts",
+      "precision": "aff4_g64"
+    },
+    {
+      "path": "store/layer_18.bin",
+      "bytes": 1417674752,
+      "sha256": "0dd44168bb508a655aace820031c7725030be8e74209a074ebabf914f5b5c502",
+      "role": "experts",
+      "precision": "aff4_g64"
+    },
+    {
+      "path": "store/layer_19.bin",
+      "bytes": 1417674752,
+      "sha256": "71476507b762afe268fedd58c13ddbb765a938c86bb8860ab9b548ec052f85f0",
+      "role": "experts",
+      "precision": "aff4_g64"
+    },
+    {
+      "path": "store/layer_20.bin",
+      "bytes": 1417674752,
+      "sha256": "5b17281cd5f6a5ec93c99cae1e81b52ad529fc3485af2cd52b6fbd480de4fbfe",
+      "role": "experts",
+      "precision": "aff4_g64"
+    },
+    {
+      "path": "store/layer_21.bin",
+      "bytes": 1417674752,
+      "sha256": "2eb76fa0b3b1cb0a766647d9e9c55d63c393ff312338c88b9a2039e27cd6462e",
+      "role": "experts",
+      "precision": "aff4_g64"
+    },
+    {
+      "path": "store/layer_22.bin",
+      "bytes": 1417674752,
+      "sha256": "4ba15b13ac499348b72543075add64a731f60fe1ee17793b8887998f8b097f49",
+      "role": "experts",
+      "precision": "aff4_g64"
+    },
+    {
+      "path": "store/layer_23.bin",
+      "bytes": 1417674752,
+      "sha256": "9769a3951d0c1b001d8ddedd7fe60a1e0181546b8e958137dd692855127a149a",
+      "role": "experts",
+      "precision": "aff4_g64"
+    },
+    {
+      "path": "store/layer_24.bin",
+      "bytes": 1417674752,
+      "sha256": "138d93e0b82900d84c2388bec714f3ad23e0f84f6edeb3db1d41108aff7f4087",
+      "role": "experts",
+      "precision": "aff4_g64"
+    },
+    {
+      "path": "store/layer_25.bin",
+      "bytes": 1417674752,
+      "sha256": "44b37c5e82cd49e98d693f16963454ce818b4a3bd1fd8ed9bb6429152b81a7e8",
+      "role": "experts",
+      "precision": "aff4_g64"
+    },
+    {
+      "path": "store/layer_26.bin",
+      "bytes": 1417674752,
+      "sha256": "300754fd6054c09c160d73356dbc8de2997dbced891444090f16c9ffeebb0a99",
+      "role": "experts",
+      "precision": "aff4_g64"
+    },
+    {
+      "path": "store/layer_27.bin",
+      "bytes": 1417674752,
+      "sha256": "c8b1ea4b7239da626e0a981da8d6b1dbd1bb06cd515bcdbf5c9750c03cd8e268",
+      "role": "experts",
+      "precision": "aff4_g64"
+    },
+    {
+      "path": "store/layer_28.bin",
+      "bytes": 1417674752,
+      "sha256": "23e3eab8642d51e1022ad7a3d2e110ce34c85440fcbb6e5e66d6b9babbcc2fcf",
+      "role": "experts",
+      "precision": "aff4_g64"
+    },
+    {
+      "path": "store/layer_29.bin",
+      "bytes": 1417674752,
+      "sha256": "7ae77b581d6411eabd813c6e6a7f96245bc6a86ec5ef660a552826bb18768d2d",
+      "role": "experts",
+      "precision": "aff4_g64"
+    },
+    {
+      "path": "store/layer_30.bin",
+      "bytes": 1417674752,
+      "sha256": "979d33afac672f7a479776a4192a326f8d2c8261d570007ee53e4712ea95623c",
+      "role": "experts",
+      "precision": "aff4_g64"
+    },
+    {
+      "path": "store/layer_31.bin",
+      "bytes": 1417674752,
+      "sha256": "11ed165ea54ba2fe5af3abf2a8d1b0e8ee7f3fb35c665f85584920a7cc73cd7b",
+      "role": "experts",
+      "precision": "aff4_g64"
+    },
+    {
+      "path": "store/layer_32.bin",
+      "bytes": 1417674752,
+      "sha256": "b048c7e69541a44849b961329168fa7ddcaa4d051755c15f84b5e0edefa4cdee",
+      "role": "experts",
+      "precision": "aff4_g64"
+    },
+    {
+      "path": "store/layer_33.bin",
+      "bytes": 1417674752,
+      "sha256": "ddb8adf0cde7c5b385dee5daddd8d7185260587eb55c5d18c140bf52ae965086",
+      "role": "experts",
+      "precision": "aff4_g64"
+    },
+    {
+      "path": "store/layer_34.bin",
+      "bytes": 1417674752,
+      "sha256": "7176fc033e8dabc465c7b3d9f7ef0012f097220e16710b803bdefc7d8c19d135",
+      "role": "experts",
+      "precision": "aff4_g64"
+    },
+    {
+      "path": "store/layer_35.bin",
+      "bytes": 1417674752,
+      "sha256": "3a8893382190ac916ae982acc3f5a3525cef1a6f16ba8684a29d64dc8b92e639",
+      "role": "experts",
+      "precision": "aff4_g64"
+    },
+    {
+      "path": "store/layer_36.bin",
+      "bytes": 1417674752,
+      "sha256": "c8cf40f7bb20ba0f567ec8c593101396ff6c908f9edba05756450cb3be3a3a9b",
+      "role": "experts",
+      "precision": "aff4_g64"
+    },
+    {
+      "path": "store/layer_37.bin",
+      "bytes": 1417674752,
+      "sha256": "df048e2c3e8a4f590bbd6a933d6fbe5872598599e38e1091193f0f984f9694c3",
+      "role": "experts",
+      "precision": "aff4_g64"
+    },
+    {
+      "path": "store/layer_38.bin",
+      "bytes": 1417674752,
+      "sha256": "e4dd528dafe675b58b5b5b766961f5cf2fe5c72538c5449b368bf6c34715f0f6",
+      "role": "experts",
+      "precision": "aff4_g64"
+    },
+    {
+      "path": "store/layer_39.bin",
+      "bytes": 1417674752,
+      "sha256": "f0a83c778c57e7729ed26a79653976f72ff8563cd83e9dad322b2d781c58f177",
+      "role": "experts",
+      "precision": "aff4_g64"
+    },
+    {
+      "path": "store/layer_40.bin",
+      "bytes": 1417674752,
+      "sha256": "2f44c135d679b5235880f4ce931f31a8e8ea15ff1a0e1be4bf780243cfc24443",
+      "role": "experts",
+      "precision": "aff4_g64"
+    },
+    {
+      "path": "store/layer_41.bin",
+      "bytes": 1417674752,
+      "sha256": "3921484189c7863358226015637a4feb2deb2ae09377ebe3d10fd5bf14062807",
+      "role": "experts",
+      "precision": "aff4_g64"
+    },
+    {
+      "path": "store/layer_42.bin",
+      "bytes": 1417674752,
+      "sha256": "c2009e107955599d581603e966d2d7591251220d62fe7bdb4c5875b1da09cc39",
+      "role": "experts",
+      "precision": "aff4_g64"
+    },
+    {
+      "path": "store/layer_43.bin",
+      "bytes": 1417674752,
+      "sha256": "0ad22d1057c794d1d3bd19cd7839c4073a9906d0fd53772c67a5e99d3b6c34dd",
+      "role": "experts",
+      "precision": "aff4_g64"
+    },
+    {
+      "path": "store/layer_44.bin",
+      "bytes": 1417674752,
+      "sha256": "06aabe04659725b0205c32d75e54be92c625010f62fcc472cb30c911b68c53ec",
+      "role": "experts",
+      "precision": "aff4_g64"
+    },
     {
-     "path": "store/layer_43.bin",
-     "bytes": 1417674752,
-     "sha256": "0ad22d1057c794d1d3bd19cd7839c4073a9906d0fd53772c67a5e99d3b6c34dd"
+      "path": "store/layer_45.bin",
+      "bytes": 1417674752,
+      "sha256": "6d59edc9c18a7a2fbc4d596b4659dbd70fc5a04be8ee18ea2ddab10c0615e506",
+      "role": "experts",
+      "precision": "aff4_g64"
     },
     {
-     "path": "store/layer_44.bin",
-     "bytes": 1417674752,
-     "sha256": "06aabe04659725b0205c32d75e54be92c625010f62fcc472cb30c911b68c53ec"
+      "path": "store/layer_46.bin",
+      "bytes": 1417674752,
+      "sha256": "1a0be37cdee48dd02025bdfbaf26cd0e2b6945e7159d76d29b384d838feab180",
+      "role": "experts",
+      "precision": "aff4_g64"
     },
     {
-     "path": "store/layer_45.bin",
-     "bytes": 1417674752,
-     "sha256": "6d59edc9c18a7a2fbc4d596b4659dbd70fc5a04be8ee18ea2ddab10c0615e506"
+      "path": "store/layer_47.bin",
+      "bytes": 1417674752,
+      "sha256": "1d23591afcf2136a1027a134b8a19b87f9d671a1e04456fe7fd75d1649bc10bf",
+      "role": "experts",
+      "precision": "aff4_g64"
     },
     {
-     "path": "store/layer_46.bin",
-     "bytes": 1417674752,
-     "sha256": "1a0be37cdee48dd02025bdfbaf26cd0e2b6945e7159d76d29b384d838feab180"
+      "path": "ngram/part_00.bin",
+      "bytes": 3240015552,
+      "sha256": "e0b141a114818f8427a4071663df4bde11023c8943aac1a658d225d228570275",
+      "role": "extra",
+      "precision": "int8_row_ngram"
     },
     {
-     "path": "store/layer_47.bin",
-     "bytes": 1417674752,
-     "sha256": "1d23591afcf2136a1027a134b8a19b87f9d671a1e04456fe7fd75d1649bc10bf"
+      "path": "ngram/part_01.bin",
+      "bytes": 3240015552,
+      "sha256": "1031a02e7200aa5812da1a9e7f04cdc76aee655c144e91a3c9e4d045eac4fc33",
+      "role": "extra",
+      "precision": "int8_row_ngram"
     },
     {
-     "path": "ngram/part_00.bin",
-     "bytes": 3240015552,
-     "sha256": "e0b141a114818f8427a4071663df4bde11023c8943aac1a658d225d228570275"
+      "path": "ngram/part_02.bin",
+      "bytes": 3240015552,
+      "sha256": "0c353f541de270fc11925b1e5498d2194bc452c3a7b6a6012694236092e48512",
+      "role": "extra",
+      "precision": "int8_row_ngram"
     },
     {
-     "path": "ngram/part_01.bin",
-     "bytes": 3240015552,
-     "sha256": "1031a02e7200aa5812da1a9e7f04cdc76aee655c144e91a3c9e4d045eac4fc33"
+      "path": "ngram/part_03.bin",
+      "bytes": 3240015552,
+      "sha256": "ba44480ba84f4368a7b4cdb817266a0c40359ac44545a0a0c824674c71e346f9",
+      "role": "extra",
+      "precision": "int8_row_ngram"
     },
     {
-     "path": "ngram/part_02.bin",
-     "bytes": 3240015552,
-     "sha256": "0c353f541de270fc11925b1e5498d2194bc452c3a7b6a6012694236092e48512"
+      "path": "ngram/part_04.bin",
+      "bytes": 3240015552,
+      "sha256": "6b76692a2d7c39cbbd13fc9452f1f4f07d6d306bcb86fc6f090962919cc2be93",
+      "role": "extra",
+      "precision": "int8_row_ngram"
     },
     {
-     "path": "ngram/part_03.bin",
-     "bytes": 3240015552,
-     "sha256": "ba44480ba84f4368a7b4cdb817266a0c40359ac44545a0a0c824674c71e346f9"
+      "path": "ngram/part_05.bin",
+      "bytes": 3240015552,
+      "sha256": "91988d6113e384e64a1911901e90d7d930d01f6e5c84c69aede7f20a55b63f15",
+      "role": "extra",
+      "precision": "int8_row_ngram"
     },
     {
-     "path": "ngram/part_04.bin",
-     "bytes": 3240015552,
-     "sha256": "6b76692a2d7c39cbbd13fc9452f1f4f07d6d306bcb86fc6f090962919cc2be93"
+      "path": "ngram/part_06.bin",
+      "bytes": 3240015552,
+      "sha256": "2d64522b57c3bed71ef05a3f16bc90451f1526543a1ffd30b27854bef35fd4d3",
+      "role": "extra",
+      "precision": "int8_row_ngram"
     },
     {
-     "path": "ngram/part_05.bin",
-     "bytes": 3240015552,
-     "sha256": "91988d6113e384e64a1911901e90d7d930d01f6e5c84c69aede7f20a55b63f15"
+      "path": "ngram/part_07.bin",
+      "bytes": 3240015552,
+      "sha256": "f1eb958b8b39d7d9c66d24f1169e767d6822a4f4674dea8b9cb39daace70a083",
+      "role": "extra",
+      "precision": "int8_row_ngram"
     },
     {
-     "path": "ngram/part_06.bin",
-     "bytes": 3240015552,
-     "sha256": "2d64522b57c3bed71ef05a3f16bc90451f1526543a1ffd30b27854bef35fd4d3"
+      "path": "ngram/part_08.bin",
+      "bytes": 3240015552,
+      "sha256": "f3ce68c5b06c1ec671c231df381f425805a22256a98cc6aaf90333901ac8f914",
+      "role": "extra",
+      "precision": "int8_row_ngram"
     },
     {
-     "path": "ngram/part_07.bin",
-     "bytes": 3240015552,
-     "sha256": "f1eb958b8b39d7d9c66d24f1169e767d6822a4f4674dea8b9cb39daace70a083"
+      "path": "ngram/part_09.bin",
+      "bytes": 3240015552,
+      "sha256": "e8d7724e45be504d8c4c4511d25811a604928de6e40ba68b9c9f339a627c36e4",
+      "role": "extra",
+      "precision": "int8_row_ngram"
     },
     {
-     "path": "ngram/part_08.bin",
-     "bytes": 3240015552,
-     "sha256": "f3ce68c5b06c1ec671c231df381f425805a22256a98cc6aaf90333901ac8f914"
+      "path": "ngram/part_10.bin",
+      "bytes": 3240015552,
+      "sha256": "384573328039b89e909d866bcbf05860899c6e7e07ba1782ee7f12440371a2e3",
+      "role": "extra",
+      "precision": "int8_row_ngram"
     },
     {
-     "path": "ngram/part_09.bin",
-     "bytes": 3240015552,
-     "sha256": "e8d7724e45be504d8c4c4511d25811a604928de6e40ba68b9c9f339a627c36e4"
+      "path": "ngram/part_11.bin",
+      "bytes": 3240015552,
+      "sha256": "7e8a9cdde07ceebfb14ffbc1d7282b5873603d794e3447928051bb2caba1e622",
+      "role": "extra",
+      "precision": "int8_row_ngram"
     },
     {
-     "path": "ngram/part_10.bin",
-     "bytes": 3240015552,
-     "sha256": "384573328039b89e909d866bcbf05860899c6e7e07ba1782ee7f12440371a2e3"
+      "path": "ngram/part_12.bin",
+      "bytes": 3240015552,
+      "sha256": "46145d5e22eba61ad1e88fe483fbe429d89aa992bb1d854b24434342cc6ee44f",
+      "role": "extra",
+      "precision": "int8_row_ngram"
     },
     {
-     "path": "ngram/part_11.bin",
-     "bytes": 3240015552,
-     "sha256": "7e8a9cdde07ceebfb14ffbc1d7282b5873603d794e3447928051bb2caba1e622"
+      "path": "ngram/part_13.bin",
+      "bytes": 3240015552,
+      "sha256": "f10163b219557163ba58c105a05e06db290b1a06c617e420ddf459c148b5595f",
+      "role": "extra",
+      "precision": "int8_row_ngram"
     },
     {
-     "path": "ngram/part_12.bin",
-     "bytes": 3240015552,
-     "sha256": "46145d5e22eba61ad1e88fe483fbe429d89aa992bb1d854b24434342cc6ee44f"
+      "path": "ngram/part_14.bin",
+      "bytes": 3240015552,
+      "sha256": "60ad218b18690c1b4f07bacb42abcd53ca0c8edb1cb85919ccdfba40f11ee840",
+      "role": "extra",
+      "precision": "int8_row_ngram"
     },
     {
-     "path": "ngram/part_13.bin",
-     "bytes": 3240015552,
-     "sha256": "f10163b219557163ba58c105a05e06db290b1a06c617e420ddf459c148b5595f"
+      "path": "ngram/part_15.bin",
+      "bytes": 3240015552,
+      "sha256": "f7c07febcbc6394bf13f4feb66272ce14325c5abba667cc543a537ad51a0dd11",
+      "role": "extra",
+      "precision": "int8_row_ngram"
     },
     {
-     "path": "ngram/part_14.bin",
-     "bytes": 3240015552,
-     "sha256": "60ad218b18690c1b4f07bacb42abcd53ca0c8edb1cb85919ccdfba40f11ee840"
+      "path": "check.py",
+      "bytes": 7217,
+      "sha256": "9826fd2f18f99b8dbc87d832b6acbbd8a239f0f07d510681f7ef70bb179d1ac4",
+      "role": "legacy",
+      "precision": "text",
+      "optional": true
     },
     {
-     "path": "ngram/part_15.bin",
-     "bytes": 3240015552,
-     "sha256": "f7c07febcbc6394bf13f4feb66272ce14325c5abba667cc543a537ad51a0dd11"
+      "path": "ref_released.json",
+      "bytes": 7804,
+      "sha256": "aedb9ee68e02050bb328f1e6041725f0daadb52e07fd6556e8eeeecb34acd5fc",
+      "role": "legacy",
+      "precision": "text",
+      "optional": true
     },
     {
-     "path": "derived/resident_q8.dmres1.b53e7aa2212f.bin",
-     "bytes": 4674699264,
-     "sha256": "c8c593fb2f2919756458fed8474826d3067a4f88d63f7dc3e57c43398e9fe9ce"
+      "path": "derived/resident_q8.dmres1.b53e7aa2212f.bin",
+      "bytes": 4674699264,
+      "sha256": "c8c593fb2f2919756458fed8474826d3067a4f88d63f7dc3e57c43398e9fe9ce",
+      "role": "derived",
+      "precision": "dmres1",
+      "optional": true,
+      "derived_id": "resident_q8"
     },
     {
-     "path": "derived/router.mlp_k4.q8.dmr1.f8be3d8aa914.bin",
-     "bytes": 615776256,
-     "sha256": "99fcd282f1dee42ee7e8e91a1bd06633f966b4401c7dc242f27fe71128e73b6c"
+      "path": "derived/router.mlp_k4.q8.dmr1.f8be3d8aa914.bin",
+      "bytes": 615776256,
+      "sha256": "99fcd282f1dee42ee7e8e91a1bd06633f966b4401c7dc242f27fe71128e73b6c",
+      "role": "derived",
+      "precision": "dmr1",
+      "optional": true,
+      "derived_id": "router.mlp_k4.q8"
     },
     {
-     "path": "embeddings.safetensors",
-     "bytes": 1271398904,
-     "sha256": "a1af823089d6de654878ac7601179f790f0200b811619c47efae48a9870ecfad"
+      "path": "embeddings.safetensors",
+      "bytes": 1271398904,
+      "sha256": "a1af823089d6de654878ac7601179f790f0200b811619c47efae48a9870ecfad",
+      "role": "embedding",
+      "precision": "bf16",
+      "optional": true,
+      "tensor": "model.language_model.embed_tokens.weight",
+      "check": "its data region equals the bytes of model.language_model.embed_tokens.weight in resident.safetensors"
     }
-   ],
-   "bytes": 126463349764,
-   "bytes_rule": "sum of the listed parts' bytes; moved-store.json is fetched first and is not listed"
-  }
- },
- "defaults": {
-  "routers": [
-   "mlp_k4"
   ],
-  "names": {
-   "rule": "top",
-   "m": 4
+  "model": {
+    "hidden": 2560,
+    "vocab": 248320,
+    "physical_layers": 48,
+    "steps": 48,
+    "step_layer": null,
+    "step_pass": null,
+    "layer_types": "LLLQLLLQLLLQLLLQLLLQLLLQLLLQLLLQLLLQLLLQLLLQLLLQ",
+    "layer_type_letters": {
+      "L": "Gated DeltaNet (linear attention)",
+      "Q": "sparse attention (QSA: dense up to the indexer budget, then the indexer's blocks)"
+    },
+    "hyper_connections": 4,
+    "embedding": {
+      "file": "resident.safetensors",
+      "tensor": "model.language_model.embed_tokens.weight",
+      "dtype": "bf16"
+    }
   },
-  "cross_token": null,
-  "eviction": "auto",
-  "layer_caps": "none",
-  "priority_reads": true
- },
- "layout": {
-  "derived_dir": "derived/",
-  "engine_cache_dir": ".dmeng/",
-  "rule": "engine-ready files are in derived/ under the engine's own names (<id>.<engine_format>.<first 12 hex of the source part's sha256>.bin); the engine looks for them in DIR/derived/ as well as DIR/.dmeng/ and derives what is missing into DIR/.dmeng/"
- }
+  "experts": {
+    "layer_file": "store/layer_{L:02d}.bin",
+    "experts_per_layer": 512,
+    "top_k": 10,
+    "router": "softmax_topk_renorm",
+    "route_scale": 1.0,
+    "shared_expert": true,
+    "activation": "swiglu",
+    "page": 16384,
+    "layer_format": "aff4_g64",
+    "formats": {
+      "aff4_g64": {
+        "kind": "affine",
+        "bits": 4,
+        "group": 64,
+        "record_bytes": 2768896,
+        "record_bytes_used": 2768896,
+        "matrices": [
+          {
+            "name": "gate",
+            "shape": [
+              640,
+              2560
+            ],
+            "codes": 0,
+            "scales": 819200,
+            "biases": 870400
+          },
+          {
+            "name": "up",
+            "shape": [
+              640,
+              2560
+            ],
+            "codes": 921600,
+            "scales": 1740800,
+            "biases": 1792000
+          },
+          {
+            "name": "down",
+            "shape": [
+              2560,
+              640
+            ],
+            "codes": 1843200,
+            "scales": 2662400,
+            "biases": 2713600
+          }
+        ],
+        "code_packing": "two per byte, element 2j in the low nibble of byte j",
+        "scale_dtype": "f16",
+        "bias_dtype": "f16",
+        "dequant": "w = code * scale + bias per group of 64 along the input"
+      }
+    }
+  },
+  "resident": {
+    "file": "resident.safetensors",
+    "precision": "bf16",
+    "q8_rule": {
+      "matrices": "every 2-D linear with >= 64 outputs and inputs % 64 == 0, except the released router",
+      "quantiser": "mlx_affine",
+      "bits": 8,
+      "group": 64,
+      "input_cast": "f16",
+      "scale_dtype": "f16",
+      "keep_exact": [
+        "mlp.gate",
+        "mlp.shared_expert_gate",
+        "block_inject_weight",
+        "linear_attn.in_proj_a",
+        "linear_attn.in_proj_b"
+      ],
+      "embedding": "not copied: one bf16 row per token is read from resident.safetensors (or embeddings.safetensors)"
+    }
+  },
+  "routers": [
+    {
+      "id": "mlp_k4",
+      "path": "routers_k4.npz",
+      "default": true,
+      "form": "mlp",
+      "lag": 4,
+      "hidden": null,
+      "index": "layer",
+      "targets": 48,
+      "features": {
+        "inputs": [
+          "emb",
+          "h_prev",
+          "h_lag"
+        ],
+        "layout": "x = [rmsnorm(emb) * emb_norm.weight, h_prev, h_lag]; h_lag absent for targets t < lag",
+        "emb": "the embed_tokens row of the token (bf16 widened to f32)",
+        "h": "the MLP hyper-connection's mixed output (the MoE block input); h_prev at target t for the previous token (zero at position 0), h_lag at target t - lag for this token",
+        "rms_eps": 1.1920929e-07,
+        "activation": "gelu_erf",
+        "output": "z = lin.weight @ x + lin.bias + mlp.2.weight @ gelu(mlp.0.weight @ x + mlp.0.bias) + mlp.2.bias; the top m of z name the experts of target t"
+      },
+      "dtypes": "f32 (the trainer's npz); the hidden width is read from the npz when the engine derives its file",
+      "training": {
+        "run": "flash_router3"
+      }
+    }
+  ],
+  "extras": {
+    "ngram": {
+      "required": true,
+      "files": "ngram/part_{P:02d}.bin",
+      "parts": 16,
+      "rows": 320001536,
+      "rows_per_part": 20000096,
+      "dim": 160,
+      "bytes_per_row": 162,
+      "precision": "int8_row_ngram",
+      "layout": "per row: f16 scale (2 B) | int8 codes [dim]; x = code * scale",
+      "row_of": "qwen4_exp n-gram hash of the token and its two predecessors: shard-concatenated row id (ngram/meta.json source)",
+      "rows_per_token": 16,
+      "layer": 1,
+      "hash_constants": "in resident.safetensors (.ple.ple_embedding. tensors); the engine recomputes them and compares",
+      "meta": "ngram/meta.json"
+    },
+    "draft_head": null,
+    "vision": null
+  },
+  "derived": [
+    {
+      "id": "resident_q8",
+      "from": [
+        "resident.safetensors"
+      ],
+      "engine_format": "dmres1",
+      "sha256": "c8c593fb2f2919756458fed8474826d3067a4f88d63f7dc3e57c43398e9fe9ce",
+      "path": "derived/resident_q8.dmres1.b53e7aa2212f.bin",
+      "bytes": 4674699264
+    },
+    {
+      "id": "router.mlp_k4.q8",
+      "from": [
+        "routers_k4.npz"
+      ],
+      "engine_format": "dmr1",
+      "sha256": "99fcd282f1dee42ee7e8e91a1bd06633f966b4401c7dc242f27fe71128e73b6c",
+      "path": "derived/router.mlp_k4.q8.dmr1.f8be3d8aa914.bin",
+      "bytes": 615776256
+    },
+    {
+      "id": "embeddings",
+      "from": [
+        "resident.safetensors"
+      ],
+      "engine_format": "safetensors",
+      "path": "embeddings.safetensors",
+      "bytes": 1271398904,
+      "sha256": "a1af823089d6de654878ac7601179f790f0200b811619c47efae48a9870ecfad",
+      "made_by": "the embed_tokens table of resident.safetensors as its own safetensors file (the same bytes)"
+    }
+  ],
+  "legacy": [
+    "check.py",
+    "ref_released.json"
+  ],
+  "prefill": {
+    "chunk": 256,
+    "span": 32768,
+    "whole_from": 2048,
+    "join": 0.25,
+    "gpu_min": 64,
+    "short_names": "router",
+    "scratch_mb": 768,
+    "fast": 1,
+    "drop_upto": 64,
+    "apart": 1,
+    "lend": 1,
+    "waves": true,
+    "gpu_min_wave": 128,
+    "pack_min": 1,
+    "dn_rows": 64,
+    "notes": "the batched prompt path (dmeng/prefill.h): sub-chunks of 256 (at most a quarter of the scratch bound), spans as long as the 768 MB scratch bound allows after the sub-chunk and MoE-block buffers (a span reads each needed expert once: one span up to about 9,000 positions), the next layer named whole from 2,048 positions, else the next layer's router picks on this layer's MoE inputs; the GPU's exact share from sub-chunks of 64; fast mode: the products and the experts on the GPU in half precision (fast: 1; exact mode never), checked by teacher forcing after a 7,610-token prompt (200 positions: top-1 agreement 0.985 with exact prefill + the same fast decode, NLL -0.026 +- 0.033); fast mode: a prompt of at most 64 positions (drop_upto) keeps the decode's leave-out rule: measured through the server on the recorded OpenCode session (3.0 GB): tool results of 20-59 new tokens 3.0-6.0 s to the first token against 3.7-7.4 s, a new thread's first message (22 new tokens) 3.8 s against 4.5 s (10.4-11.4 GB read against 13.1-14.1); the 600 decode positions after a 71-token prompt under the rule: top-1 agreement with exact 0.967 and NLL +0.013 against 0.964 and +0.016 after the lossless prompt; the exact path's experts in waves as they land (a wave on the GPU from 128 rows), every routed expert and the shared expert through the packed kernels from one user (the shared expert on the GPU's share too), down projections in 64-row jobs, as the 35B"
+  },
+  "drafting": {
+    "cost_prior": {
+      "pass_ms_over_step_ms": [
+        0,
+        1.0,
+        1.27,
+        1.61,
+        1.84,
+        2.16,
+        2.48,
+        2.79,
+        3.09
+      ],
+      "measured": "Base M4 16GB verify-bench calibrated for qwen4_exp (results/mac_180b_510b_calibrated_2026-12-20.json)"
+    },
+    "note": "Multi-position verify/commit (VER_PACK=9 + Prec::I8 fast verify) is implemented; cost_prior uses Base M4 verify-bench ratios.",
+    "default_note": "profiles.<p>.drafts = {lookup, head}: drafting by default (lookup: lookup and tool-call drafts; head: none unless a DFlash/MTP head is attached), resolved once for dmeng, dmserve and the C API; --drafts 0|1 and --draft none|lookup|fixed|head|both|comp override it."
+  },
+  "modes": {
+    "exact": {
+      "definition": "Generated tokens never depend on the cache, the routers or timing: the model's own router picks 10 experts per layer and the engine waits for every one.",
+      "engine": "lossless"
+    },
+    "fast": {
+      "definition": "Paper-2 Babel-verified fast preset: sticky reuse, dynamic expert selection (dynk), and two-plane execution where configured; measured loss strictly below W3_g64 on the verification workload. Profile overrides still apply; this is not lossless.",
+      "engine": "approx:drop:w=0.12:mass=0.13:late=-1:beta=0.15:depth=1:unbiasw=1:dynk=0.80",
+      "read_if": {
+        "missing_routing_weight_over": 0.13,
+        "order": "heaviest missing pick first"
+      },
+      "otherwise": "left out",
+      "substitute": false,
+      "renormalise": false,
+      "calibration": {
+        "measured": "base M4 16 GB, 3.0 GB cache, routers top 4, 4 readers; exact mode's own 600-token answers to two prompts (the reference prompt, an explanation; a code-review agent prompt, bench/flash_audit/results/code.ids) fed back (teacher forcing): per setting the MB read per token, the top choice's agreement with exact mode and the NLL change against exact's (nats), per text (+-0.0075 agreement per text, +-0.004 pooled over the 1,200 positions); tok/s per text in the same runs, with the other processes' CPU, which moved it by up to 30%",
+        "default": {
+          "rule": "drop",
+          "eps": 0.13,
+          "names": 4,
+          "run_ahead": true,
+          "reason": "the fewest bytes per token among the settings at >= 0.97 pooled agreement"
+        },
+        "rows": [
+          {
+            "setting": "drop eps 0.10",
+            "mb_per_token": [
+              498,
+              518
+            ],
+            "top1_agree": [
+              0.967,
+              0.995
+            ],
+            "nll_delta": [
+              0.011,
+              0.006
+            ],
+            "pooled_agree": 0.981
+          },
+          {
+            "setting": "drop eps 0.13 (default)",
+            "mb_per_token": [
+              453,
+              465
+            ],
+            "top1_agree": [
+              0.964,
+              0.992
+            ],
+            "nll_delta": [
+              0.016,
+              0.008
+            ],
+            "pooled_agree": 0.978,
+            "tok_s": [
+              5.71,
+              6.13
+            ],
+            "note": "a third text (a chat answer on why the sky is blue), three runs: agreement 0.963-0.965; tok/s at other processes' 63% / 109% CPU"
+          },
+          {
+            "setting": "drop eps 0.18",
+            "mb_per_token": [
+              379,
+              388
+            ],
+            "top1_agree": [
+              0.95,
+              0.988
+            ],
+            "nll_delta": [
+              0.027,
+              0.012
+            ],
+            "pooled_agree": 0.969,
+            "tok_s": [
+              6.98,
+              6.75
+            ]
+          },
+          {
+            "setting": "drop eps 0.13, waiting for named picks in flight (late=1000)",
+            "mb_per_token": [
+              452,
+              465
+            ],
+            "top1_agree": [
+              0.963,
+              0.993
+            ],
+            "pooled_agree": 0.978
+          },
+          {
+            "setting": "drop eps 0.13, run-ahead off",
+            "mb_per_token": [
+              445,
+              456
+            ],
+            "top1_agree": [
+              0.968,
+              0.992
+            ],
+            "pooled_agree": 0.98,
+            "note": "speed: run-ahead measured +4.6 to +10.5% by token-alternating A/B in one process; kept"
+          },
+          {
+            "setting": "drop eps 0.13, names top 6",
+            "mb_per_token": [
+              487,
+              null
+            ],
+            "top1_agree": [
+              0.97,
+              null
+            ]
+          },
+          {
+            "setting": "drop eps 0.13, names top 10",
+            "mb_per_token": [
+              696,
+              null
+            ],
+            "top1_agree": [
+              0.967,
+              null
+            ],
+            "note": "about 73 named reads per token evicted unused at this cache"
+          },
+          {
+            "setting": "drop eps 0.13, names top 10, run-ahead off",
+            "mb_per_token": [
+              684,
+              740
+            ],
+            "top1_agree": [
+              0.973,
+              0.992
+            ],
+            "pooled_agree": 0.9825
+          },
+          {
+            "setting": "drop eps 0.13, 6 readers at user-interactive priority",
+            "mb_per_token": [
+              455,
+              null
+            ],
+            "top1_agree": [
+              0.968,
+              null
+            ],
+            "note": "two ABAB pairs against the default: wait for reads 58.1 / 57.0 ms per token against 55.9 / 58.0; no gain on the drive (the tok/s difference followed the other processes' CPU)"
+          },
+          {
+            "setting": "replace on a miss, never read on the spot, names top 10, no run-ahead, no background reads",
+            "mb_per_token": [
+              612,
+              null
+            ],
+            "top1_agree": [
+              0.96,
+              null
+            ],
+            "nll_delta": [
+              0.016,
+              null
+            ],
+            "note": "the replace rule also sends every prompt through single steps in this engine"
+          },
+          {
+            "setting": "exact",
+            "mb_per_token": [
+              643,
+              674
+            ],
+            "tok_s": [
+              4.69,
+              null
+            ]
+          }
+        ],
+        "texts": [
+          "the reference prompt (an explanation)",
+          "code.ids (a code-review agent prompt)"
+        ],
+        "single_text": "3.2 GB cache, one 160-token text (+-0.02): eps 0.05 / 0.13 / 0.25 / 0.50: 628 / 462 / 315 / 214 MB, agreement 0.963 / 0.950 / 0.919 / 0.856; replace never-read 492 MB 0.938"
+      }
+    }
+  },
+  "profiles": {
+    "mac": {
+      "when": "macOS",
+      "mode": "exact",
+      "drafts": {
+        "lookup": false,
+        "head": false
+      },
+      "resident": "resident_q8",
+      "precision": "8-bit",
+      "precision_detail": "8-bit affine, groups of 64",
+      "names": {
+        "rule": "top",
+        "m": 4
+      },
+      "cache": "auto",
+      "cache_rule": "locked; the start keeps the kernel's free level at 14% once everything is in (cache_start), the ceiling physical memory - 5.5 GB - the process's other memory, never more than the system will lock; shrinks 1 GB per check under memory pressure and grows back",
+      "cache_start": {
+        "rule": "free_level",
+        "floor_pct": 14,
+        "measured": "base M4 16 GB, this model only: from a 42-44% free level at start, a 3.5 GB cache (9.8 GB in all) ran with no swap growth; 4.5 GB (10.8 GB) let the level fall to ~9% and compute slowed 13-55%; 5.75 GB could not be locked. The built-in headroom rule (what the 35B and Inkling use) is not measured on this model"
+      },
+      "prefill_gpu": {
+        "projections": 0.4,
+        "experts": 0.4
+      },
+      "run_ahead": {
+        "picks": 10,
+        "depth": 1
+      },
+      "parts": [
+        {
+          "path": "LICENSE",
+          "bytes": 3235,
+          "sha256": "a0dc422560841fd68e06d974907f8b4c709bca44a67daad2b528437bdf676c08"
+        },
+        {
+          "path": "chat_template.jinja",
+          "bytes": 9004,
+          "sha256": "af16f654968d47d09a6c604e00370b12dbc21f76456f59c9e98b82e84d9f6375"
+        },
+        {
+          "path": "config.json",
+          "bytes": 4745,
+          "sha256": "889658f2508e8c61d409b02e70e0d78d8d4452ec65aaafbe129805d213d2e74b"
+        },
+        {
+          "path": "generation_config.json",
+          "bytes": 202,
+          "sha256": "e70c136c1b78ddc1fb0905bac8e733a4dc448d4f852a5dd75143fffc70be550e"
+        },
+        {
+          "path": "tokenizer.json",
+          "bytes": 12809320,
+          "sha256": "0997f410c57a1f4e53b09e4be8f4a172d90edd9564368fb0847030937229b9f3"
+        },
+        {
+          "path": "tokenizer_config.json",
+          "bytes": 9984,
+          "sha256": "207c03c41a06a9c3b0cc527d8a56115159c1eac6b59a4ffae85b646e773d074e"
+        },
+        {
+          "path": "store/meta.json",
+          "bytes": 865,
+          "sha256": "84f4213c3236ebc013ee8654f6b9a974ec43ba96c56a796e5fa5034c8edd946b"
+        },
+        {
+          "path": "ngram/meta.json",
+          "bytes": 1057,
+          "sha256": "557a2986f7113e7218ae22a6b6f082a267f8bac7282ba167cb4869bb688fd572"
+        },
+        {
+          "path": "store/layer_00.bin",
+          "bytes": 1417674752,
+          "sha256": "4593dc925d64cfdb27aeb6a3a0277e8dfff9ab6b6af457e957bd027baf7674ca"
+        },
+        {
+          "path": "store/layer_01.bin",
+          "bytes": 1417674752,
+          "sha256": "c8766dc38d038b735ce5f98be6226c4e1170ee24ad1190e0fae976c800e4ff71"
+        },
+        {
+          "path": "store/layer_02.bin",
+          "bytes": 1417674752,
+          "sha256": "d9361e29a71dafe3128195141e47db3560da6bc45b88e27806cf1fd58cc27589"
+        },
+        {
+          "path": "store/layer_03.bin",
+          "bytes": 1417674752,
+          "sha256": "b47010fc11a83816700b3a41d889efb061d5772dd69b193095e33f4024e68d1f"
+        },
+        {
+          "path": "store/layer_04.bin",
+          "bytes": 1417674752,
+          "sha256": "15c0da65da1696e1db81125a46d2f9e94ddaf3e37e2469ba0fe2b55b7ad8671a"
+        },
+        {
+          "path": "store/layer_05.bin",
+          "bytes": 1417674752,
+          "sha256": "45f38a6edcaa35e4910fed78e411b73cc16ab7cb0b1887c135da3b39d31416af"
+        },
+        {
+          "path": "store/layer_06.bin",
+          "bytes": 1417674752,
+          "sha256": "4881a9f0fa047909d7b7216169f72298ac8b3d8f73a5b17bfa980a57c5f983c9"
+        },
+        {
+          "path": "store/layer_07.bin",
+          "bytes": 1417674752,
+          "sha256": "d254a5ef6f87529d00999642ede40778e667cfc839a066c7c4ec7e7891bcfaab"
+        },
+        {
+          "path": "store/layer_08.bin",
+          "bytes": 1417674752,
+          "sha256": "88917339188af1c134dfc6ef451f72f70993903794e396a599c6273271838e46"
+        },
+        {
+          "path": "store/layer_09.bin",
+          "bytes": 1417674752,
+          "sha256": "08e8596fe5579a337bd6e709cab9b38791ffc4c534f3a383d34194270b0294e7"
+        },
+        {
+          "path": "store/layer_10.bin",
+          "bytes": 1417674752,
+          "sha256": "a54c38dd9656bc3c5fa07f92ebe7c211f525bd13e481a494d48cc106ff75f63e"
+        },
+        {
+          "path": "store/layer_11.bin",
+          "bytes": 1417674752,
+          "sha256": "556707350ed67f66f2f8315d155e59d1158f75433f4b4ffc8e62d8c837701715"
+        },
+        {
+          "path": "store/layer_12.bin",
+          "bytes": 1417674752,
+          "sha256": "44ba6ff92f0dcebdffc62afba9fc30d8638edeae1cfb2ba19fda0c4b5ed49a7f"
+        },
+        {
+          "path": "store/layer_13.bin",
+          "bytes": 1417674752,
+          "sha256": "34bc71dc813a2588b268655c41ea3f9543311400d2f5c0cb169a7b6e9ab47288"
+        },
+        {
+          "path": "store/layer_14.bin",
+          "bytes": 1417674752,
+          "sha256": "58fed869542a5bead89c2cf2ce282eb8ba911770a7dca62158271c7ed5027252"
+        },
+        {
+          "path": "store/layer_15.bin",
+          "bytes": 1417674752,
+          "sha256": "42bbd30b91a20081aed69f0f57f6c2aa4f71522b3b7b2de2cc35ac859310becd"
+        },
+        {
+          "path": "store/layer_16.bin",
+          "bytes": 1417674752,
+          "sha256": "e4e4fd25760a8f408982124883350cc81b9f8e228a9c565277f3c66c5ce04dcf"
+        },
+        {
+          "path": "store/layer_17.bin",
+          "bytes": 1417674752,
+          "sha256": "f52bd7b1c35c819fa2dac08bb767638fd773254990f0092394206cbb6fe18e0d"
+        },
+        {
+          "path": "store/layer_18.bin",
+          "bytes": 1417674752,
+          "sha256": "0dd44168bb508a655aace820031c7725030be8e74209a074ebabf914f5b5c502"
+        },
+        {
+          "path": "store/layer_19.bin",
+          "bytes": 1417674752,
+          "sha256": "71476507b762afe268fedd58c13ddbb765a938c86bb8860ab9b548ec052f85f0"
+        },
+        {
+          "path": "store/layer_20.bin",
+          "bytes": 1417674752,
+          "sha256": "5b17281cd5f6a5ec93c99cae1e81b52ad529fc3485af2cd52b6fbd480de4fbfe"
+        },
+        {
+          "path": "store/layer_21.bin",
+          "bytes": 1417674752,
+          "sha256": "2eb76fa0b3b1cb0a766647d9e9c55d63c393ff312338c88b9a2039e27cd6462e"
+        },
+        {
+          "path": "store/layer_22.bin",
+          "bytes": 1417674752,
+          "sha256": "4ba15b13ac499348b72543075add64a731f60fe1ee17793b8887998f8b097f49"
+        },
+        {
+          "path": "store/layer_23.bin",
+          "bytes": 1417674752,
+          "sha256": "9769a3951d0c1b001d8ddedd7fe60a1e0181546b8e958137dd692855127a149a"
+        },
+        {
+          "path": "store/layer_24.bin",
+          "bytes": 1417674752,
+          "sha256": "138d93e0b82900d84c2388bec714f3ad23e0f84f6edeb3db1d41108aff7f4087"
+        },
+        {
+          "path": "store/layer_25.bin",
+          "bytes": 1417674752,
+          "sha256": "44b37c5e82cd49e98d693f16963454ce818b4a3bd1fd8ed9bb6429152b81a7e8"
+        },
+        {
+          "path": "store/layer_26.bin",
+          "bytes": 1417674752,
+          "sha256": "300754fd6054c09c160d73356dbc8de2997dbced891444090f16c9ffeebb0a99"
+        },
+        {
+          "path": "store/layer_27.bin",
+          "bytes": 1417674752,
+          "sha256": "c8b1ea4b7239da626e0a981da8d6b1dbd1bb06cd515bcdbf5c9750c03cd8e268"
+        },
+        {
+          "path": "store/layer_28.bin",
+          "bytes": 1417674752,
+          "sha256": "23e3eab8642d51e1022ad7a3d2e110ce34c85440fcbb6e5e66d6b9babbcc2fcf"
+        },
+        {
+          "path": "store/layer_29.bin",
+          "bytes": 1417674752,
+          "sha256": "7ae77b581d6411eabd813c6e6a7f96245bc6a86ec5ef660a552826bb18768d2d"
+        },
+        {
+          "path": "store/layer_30.bin",
+          "bytes": 1417674752,
+          "sha256": "979d33afac672f7a479776a4192a326f8d2c8261d570007ee53e4712ea95623c"
+        },
+        {
+          "path": "store/layer_31.bin",
+          "bytes": 1417674752,
+          "sha256": "11ed165ea54ba2fe5af3abf2a8d1b0e8ee7f3fb35c665f85584920a7cc73cd7b"
+        },
+        {
+          "path": "store/layer_32.bin",
+          "bytes": 1417674752,
+          "sha256": "b048c7e69541a44849b961329168fa7ddcaa4d051755c15f84b5e0edefa4cdee"
+        },
+        {
+          "path": "store/layer_33.bin",
+          "bytes": 1417674752,
+          "sha256": "ddb8adf0cde7c5b385dee5daddd8d7185260587eb55c5d18c140bf52ae965086"
+        },
+        {
+          "path": "store/layer_34.bin",
+          "bytes": 1417674752,
+          "sha256": "7176fc033e8dabc465c7b3d9f7ef0012f097220e16710b803bdefc7d8c19d135"
+        },
+        {
+          "path": "store/layer_35.bin",
+          "bytes": 1417674752,
+          "sha256": "3a8893382190ac916ae982acc3f5a3525cef1a6f16ba8684a29d64dc8b92e639"
+        },
+        {
+          "path": "store/layer_36.bin",
+          "bytes": 1417674752,
+          "sha256": "c8cf40f7bb20ba0f567ec8c593101396ff6c908f9edba05756450cb3be3a3a9b"
+        },
+        {
+          "path": "store/layer_37.bin",
+          "bytes": 1417674752,
+          "sha256": "df048e2c3e8a4f590bbd6a933d6fbe5872598599e38e1091193f0f984f9694c3"
+        },
+        {
+          "path": "store/layer_38.bin",
+          "bytes": 1417674752,
+          "sha256": "e4dd528dafe675b58b5b5b766961f5cf2fe5c72538c5449b368bf6c34715f0f6"
+        },
+        {
+          "path": "store/layer_39.bin",
+          "bytes": 1417674752,
+          "sha256": "f0a83c778c57e7729ed26a79653976f72ff8563cd83e9dad322b2d781c58f177"
+        },
+        {
+          "path": "store/layer_40.bin",
+          "bytes": 1417674752,
+          "sha256": "2f44c135d679b5235880f4ce931f31a8e8ea15ff1a0e1be4bf780243cfc24443"
+        },
+        {
+          "path": "store/layer_41.bin",
+          "bytes": 1417674752,
+          "sha256": "3921484189c7863358226015637a4feb2deb2ae09377ebe3d10fd5bf14062807"
+        },
+        {
+          "path": "store/layer_42.bin",
+          "bytes": 1417674752,
+          "sha256": "c2009e107955599d581603e966d2d7591251220d62fe7bdb4c5875b1da09cc39"
+        },
+        {
+          "path": "store/layer_43.bin",
+          "bytes": 1417674752,
+          "sha256": "0ad22d1057c794d1d3bd19cd7839c4073a9906d0fd53772c67a5e99d3b6c34dd"
+        },
+        {
+          "path": "store/layer_44.bin",
+          "bytes": 1417674752,
+          "sha256": "06aabe04659725b0205c32d75e54be92c625010f62fcc472cb30c911b68c53ec"
+        },
+        {
+          "path": "store/layer_45.bin",
+          "bytes": 1417674752,
+          "sha256": "6d59edc9c18a7a2fbc4d596b4659dbd70fc5a04be8ee18ea2ddab10c0615e506"
+        },
+        {
+          "path": "store/layer_46.bin",
+          "bytes": 1417674752,
+          "sha256": "1a0be37cdee48dd02025bdfbaf26cd0e2b6945e7159d76d29b384d838feab180"
+        },
+        {
+          "path": "store/layer_47.bin",
+          "bytes": 1417674752,
+          "sha256": "1d23591afcf2136a1027a134b8a19b87f9d671a1e04456fe7fd75d1649bc10bf"
+        },
+        {
+          "path": "ngram/part_00.bin",
+          "bytes": 3240015552,
+          "sha256": "e0b141a114818f8427a4071663df4bde11023c8943aac1a658d225d228570275"
+        },
+        {
+          "path": "ngram/part_01.bin",
+          "bytes": 3240015552,
+          "sha256": "1031a02e7200aa5812da1a9e7f04cdc76aee655c144e91a3c9e4d045eac4fc33"
+        },
+        {
+          "path": "ngram/part_02.bin",
+          "bytes": 3240015552,
+          "sha256": "0c353f541de270fc11925b1e5498d2194bc452c3a7b6a6012694236092e48512"
+        },
+        {
+          "path": "ngram/part_03.bin",
+          "bytes": 3240015552,
+          "sha256": "ba44480ba84f4368a7b4cdb817266a0c40359ac44545a0a0c824674c71e346f9"
+        },
+        {
+          "path": "ngram/part_04.bin",
+          "bytes": 3240015552,
+          "sha256": "6b76692a2d7c39cbbd13fc9452f1f4f07d6d306bcb86fc6f090962919cc2be93"
+        },
+        {
+          "path": "ngram/part_05.bin",
+          "bytes": 3240015552,
+          "sha256": "91988d6113e384e64a1911901e90d7d930d01f6e5c84c69aede7f20a55b63f15"
+        },
+        {
+          "path": "ngram/part_06.bin",
+          "bytes": 3240015552,
+          "sha256": "2d64522b57c3bed71ef05a3f16bc90451f1526543a1ffd30b27854bef35fd4d3"
+        },
+        {
+          "path": "ngram/part_07.bin",
+          "bytes": 3240015552,
+          "sha256": "f1eb958b8b39d7d9c66d24f1169e767d6822a4f4674dea8b9cb39daace70a083"
+        },
+        {
+          "path": "ngram/part_08.bin",
+          "bytes": 3240015552,
+          "sha256": "f3ce68c5b06c1ec671c231df381f425805a22256a98cc6aaf90333901ac8f914"
+        },
+        {
+          "path": "ngram/part_09.bin",
+          "bytes": 3240015552,
+          "sha256": "e8d7724e45be504d8c4c4511d25811a604928de6e40ba68b9c9f339a627c36e4"
+        },
+        {
+          "path": "ngram/part_10.bin",
+          "bytes": 3240015552,
+          "sha256": "384573328039b89e909d866bcbf05860899c6e7e07ba1782ee7f12440371a2e3"
+        },
+        {
+          "path": "ngram/part_11.bin",
+          "bytes": 3240015552,
+          "sha256": "7e8a9cdde07ceebfb14ffbc1d7282b5873603d794e3447928051bb2caba1e622"
+        },
+        {
+          "path": "ngram/part_12.bin",
+          "bytes": 3240015552,
+          "sha256": "46145d5e22eba61ad1e88fe483fbe429d89aa992bb1d854b24434342cc6ee44f"
+        },
+        {
+          "path": "ngram/part_13.bin",
+          "bytes": 3240015552,
+          "sha256": "f10163b219557163ba58c105a05e06db290b1a06c617e420ddf459c148b5595f"
+        },
+        {
+          "path": "ngram/part_14.bin",
+          "bytes": 3240015552,
+          "sha256": "60ad218b18690c1b4f07bacb42abcd53ca0c8edb1cb85919ccdfba40f11ee840"
+        },
+        {
+          "path": "ngram/part_15.bin",
+          "bytes": 3240015552,
+          "sha256": "f7c07febcbc6394bf13f4feb66272ce14325c5abba667cc543a537ad51a0dd11"
+        },
+        {
+          "path": "derived/resident_q8.dmres1.b53e7aa2212f.bin",
+          "bytes": 4674699264,
+          "sha256": "c8c593fb2f2919756458fed8474826d3067a4f88d63f7dc3e57c43398e9fe9ce"
+        },
+        {
+          "path": "derived/router.mlp_k4.q8.dmr1.f8be3d8aa914.bin",
+          "bytes": 615776256,
+          "sha256": "99fcd282f1dee42ee7e8e91a1bd06633f966b4401c7dc242f27fe71128e73b6c"
+        },
+        {
+          "path": "embeddings.safetensors",
+          "bytes": 1271398904,
+          "sha256": "a1af823089d6de654878ac7601179f790f0200b811619c47efae48a9870ecfad"
+        }
+      ],
+      "bytes": 126463349764,
+      "bytes_rule": "sum of the listed parts' bytes; moved-store.json is fetched first and is not listed"
+    }
+  },
+  "defaults": {
+    "routers": [
+      "mlp_k4"
+    ],
+    "names": {
+      "rule": "top",
+      "m": 4
+    },
+    "cross_token": null,
+    "eviction": "auto",
+    "layer_caps": "none",
+    "priority_reads": true
+  },
+  "layout": {
+    "derived_dir": "derived/",
+    "engine_cache_dir": ".dmeng/",
+    "rule": "engine-ready files are in derived/ under the engine's own names (<id>.<engine_format>.<first 12 hex of the source part's sha256>.bin); the engine looks for them in DIR/derived/ as well as DIR/.dmeng/ and derives what is missing into DIR/.dmeng/"
+  }
 }

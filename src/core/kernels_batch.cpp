@@ -429,8 +429,141 @@ void mv_aff8_multi(const uint8_t* codes, const _Float16* scales, const _Float16*
   }
 }
 
-// ------------------------------------------------------------------------------------------------ NVFP4, I16
+// ------------------------------------------------------------------------------------------------ AFF4 / AFF4_MSB2, I16 & I8
+template <bool MSB2, bool I16>
+static void mv_aff4_multi_impl(const uint8_t* codes, const _Float16* scales, const _Float16* biases, int K, int r0, int r1,
+                               const XQ* const* xs, int n, float* const* ys) {
+  const int NG = K / XB, rb = K / 2;
+  const uint8x16_t m_lo = vdupq_n_u8(MSB2 ? 0x0C : 0x0F), m_hi = vdupq_n_u8(MSB2 ? 0xC0 : 0xF0);
+  const float32x4_t v15 = vdupq_n_f32(1.5f);
+  for (int r = r0; r < r1; r++) {
+    const uint8_t* c = codes + (size_t)r * rb;
+    const _Float16* s = scales + (size_t)r * NG;
+    const _Float16* bi = biases + (size_t)r * NG;
+    float32x4_t acc[8];
+    for (int i = 0; i < n; i++) acc[i] = vdupq_n_f32(0);
+    int g = 0;
+    for (; g + 4 <= NG; g += 4) {
+      int8x16_t nb[4][4];
+      for (int q = 0; q < 4; q++) {
+        const uint8_t* cq = c + 32 * (g + q);
+        const uint8x16_t v0 = vld1q_u8(cq), v1 = vld1q_u8(cq + 16);
+        nb[q][0] = vreinterpretq_s8_u8(vandq_u8(v0, m_lo));
+        nb[q][1] = vreinterpretq_s8_u8(vshrq_n_u8(vandq_u8(v0, m_hi), 4));
+        nb[q][2] = vreinterpretq_s8_u8(vandq_u8(v1, m_lo));
+        nb[q][3] = vreinterpretq_s8_u8(vshrq_n_u8(vandq_u8(v1, m_hi), 4));
+      }
+      const float32x4_t sv = mvm_f16x4(s + g), bv = mvm_f16x4(bi + g);
+      const float32x4_t bterm = MSB2 ? vfmaq_f32(bv, sv, v15) : bv;
+      for (int i = 0; i < n; i++) {
+        const XQ& x = *xs[i];
+        int32x4_t a[4];
+        for (int q = 0; q < 4; q++) {
+          const int8_t* xh = x.hp + XB * (g + q);
+          int32x4_t hi = vdupq_n_s32(0);
+          for (int k = 0; k < 4; k++) hi = vdotq_s32(hi, nb[q][k], vld1q_s8(xh + 16 * k));
+          if constexpr (I16) {
+            const int8_t* xl = x.lp + XB * (g + q);
+            int32x4_t lo = vdupq_n_s32(0);
+            for (int k = 0; k < 4; k++) lo = vdotq_s32(lo, nb[q][k], vld1q_s8(xl + 16 * k));
+            a[q] = vaddq_s32(vshlq_n_s32(hi, 8), lo);
+          } else {
+            a[q] = hi;
+          }
+        }
+        float32x4_t dots = vcvtq_f32_s32(vpaddq_s32(vpaddq_s32(a[0], a[1]), vpaddq_s32(a[2], a[3])));
+        acc[i] = vfmaq_f32(acc[i], dots, vmulq_f32(sv, vld1q_f32(x.d + g)));
+        acc[i] = vfmaq_f32(acc[i], bterm, vld1q_f32(x.gsum + g));
+      }
+    }
+    for (int i = 0; i < n; i++) {
+      const XQ& x = *xs[i];
+      float t = vaddvq_f32(acc[i]);
+      for (int gg = g; gg < NG; gg++) {
+        const uint8_t* cg = c + 32 * gg;
+        const uint8x16_t v0 = vld1q_u8(cg), v1 = vld1q_u8(cg + 16);
+        const int8x16_t n0 = vreinterpretq_s8_u8(vandq_u8(v0, m_lo)), n1 = vreinterpretq_s8_u8(vshrq_n_u8(vandq_u8(v0, m_hi), 4));
+        const int8x16_t n2 = vreinterpretq_s8_u8(vandq_u8(v1, m_lo)), n3 = vreinterpretq_s8_u8(vshrq_n_u8(vandq_u8(v1, m_hi), 4));
+        const int8_t* xh = x.hp + XB * gg;
+        int32x4_t hi = vdotq_s32(vdotq_s32(vdupq_n_s32(0), n0, vld1q_s8(xh)), n1, vld1q_s8(xh + 16));
+        hi = vdotq_s32(vdotq_s32(hi, n2, vld1q_s8(xh + 32)), n3, vld1q_s8(xh + 48));
+        int32_t dot;
+        if constexpr (I16) {
+          const int8_t* xl = x.lp + XB * gg;
+          int32x4_t lo = vdotq_s32(vdotq_s32(vdupq_n_s32(0), n0, vld1q_s8(xl)), n1, vld1q_s8(xl + 16));
+          lo = vdotq_s32(vdotq_s32(lo, n2, vld1q_s8(xl + 32)), n3, vld1q_s8(xl + 48));
+          dot = vaddvq_s32(vaddq_s32(vshlq_n_s32(hi, 8), lo));
+        } else {
+          dot = vaddvq_s32(hi);
+        }
+        const float sc = (float)s[gg];
+        t += (float)dot * sc * x.d[gg] + ((MSB2 ? 1.5f * sc : 0.f) + (float)bi[gg]) * x.gsum[gg];
+      }
+      ys[i][r - r0] = t;
+    }
+  }
+}
+
+void mv_aff4_multi(const uint8_t* codes, const _Float16* scales, const _Float16* biases, int K, int r0, int r1, const XQ* const* xs,
+                   int n, float* const* ys) {
+  mv_aff4_multi_impl<false, true>(codes, scales, biases, K, r0, r1, xs, n, ys);
+}
+void mv_aff4_msb2_multi(const uint8_t* codes, const _Float16* scales, const _Float16* biases, int K, int r0, int r1, const XQ* const* xs,
+                        int n, float* const* ys) {
+  mv_aff4_multi_impl<true, true>(codes, scales, biases, K, r0, r1, xs, n, ys);
+}
+void mv_aff4_multi_i8(const uint8_t* codes, const _Float16* scales, const _Float16* biases, int K, int r0, int r1, const XQ* const* xs,
+                      int n, float* const* ys) {
+  mv_aff4_multi_impl<false, false>(codes, scales, biases, K, r0, r1, xs, n, ys);
+}
+void mv_aff4_msb2_multi_i8(const uint8_t* codes, const _Float16* scales, const _Float16* biases, int K, int r0, int r1, const XQ* const* xs,
+                           int n, float* const* ys) {
+  mv_aff4_multi_impl<true, false>(codes, scales, biases, K, r0, r1, xs, n, ys);
+}
+
+void mv_aff8_multi_i8(const uint8_t* codes, const _Float16* scales, const _Float16* biases, int K, int r0, int r1, const XQ* const* xs,
+                      int n, float* const* ys) {
+  const int NG = K / XB;
+  for (int r = r0; r < r1; r++) {
+    const uint8_t* c = codes + (size_t)r * K;
+    const _Float16* s = scales + (size_t)r * NG;
+    const _Float16* bi = biases + (size_t)r * NG;
+    float32x4_t acc[8];
+    for (int i = 0; i < n; i++) acc[i] = vdupq_n_f32(0);
+    int g = 0;
+    for (; g + 4 <= NG; g += 4) {
+      uint8x16_t v[4][4];
+      for (int q = 0; q < 4; q++)
+        for (int k = 0; k < 4; k++) v[q][k] = vld1q_u8(c + 64 * (g + q) + 16 * k);
+      const float32x4_t sv = mvm_f16x4(s + g), bv = mvm_f16x4(bi + g);
+      for (int i = 0; i < n; i++) {
+        const XQ& x = *xs[i];
+        int32x4_t a[4];
+        for (int q = 0; q < 4; q++) {
+          const int8_t* xh = x.hn + XB * (g + q);
+          int32x4_t hi = vdupq_n_s32(0);
+          for (int k = 0; k < 4; k++) hi = vusdotq_s32(hi, v[q][k], vld1q_s8(xh + 16 * k));
+          a[q] = hi;
+        }
+        float32x4_t dots = vcvtq_f32_s32(vpaddq_s32(vpaddq_s32(a[0], a[1]), vpaddq_s32(a[2], a[3])));
+        acc[i] = vfmaq_f32(acc[i], dots, vmulq_f32(sv, vld1q_f32(x.d + g)));
+        acc[i] = vfmaq_f32(acc[i], bv, vld1q_f32(x.gsum + g));
+      }
+    }
+    for (int i = 0; i < n; i++) {
+      const XQ& x = *xs[i];
+      float t = vaddvq_f32(acc[i]);
+      for (int gg = g; gg < NG; gg++) {
+        int32x4_t hi = vdupq_n_s32(0);
+        for (int k = 0; k < 4; k++) hi = vusdotq_s32(hi, vld1q_u8(c + 64 * gg + 16 * k), vld1q_s8(x.hn + XB * gg + 16 * k));
+        t += (float)vaddvq_s32(hi) * (float)s[gg] * x.d[gg] + (float)bi[gg] * x.gsum[gg];
+      }
+      ys[i][r - r0] = t;
+    }
+  }
+}
 static const int8_t MVM_E2M1X2[16] = {0, 1, 2, 3, 4, 6, 8, 12, 0, -1, -2, -3, -4, -6, -8, -12};
+static const int8_t MVM_E2M1X2_MSB2[16] = {2, 2, 2, 2, 8, 8, 8, 8, -2, -2, -2, -2, -8, -8, -8, -8};
 static inline float32x4_t mvm_e4m3x4(const uint8_t* p) {
   uint32_t w;
   std::memcpy(&w, p, 4);
@@ -459,21 +592,25 @@ static inline MvmNvBlk mvm_nv_decode(const uint8_t* c, int8x16_t lut) {
   return {vqtbl1q_s8(lut, vandq_u8(v0, m)), vqtbl1q_s8(lut, vshrq_n_u8(v0, 4)), vqtbl1q_s8(lut, vandq_u8(v1, m)),
           vqtbl1q_s8(lut, vshrq_n_u8(v1, 4))};
 }
-static inline int32x4_t mvm_nv_dot(const MvmNvBlk& q, const int8_t* xh, const int8_t* xl) {  // = nv_block_int<true>
+template <bool I16>
+static inline int32x4_t mvm_nv_dot(const MvmNvBlk& q, const int8_t* xh, const int8_t* xl) {  // = nv_block_int<I16>
   int32x4_t a = vdotq_s32(vdotq_s32(vdupq_n_s32(0), q.l0, vld1q_s8(xh)), q.h0, vld1q_s8(xh + 16));
   int32x4_t b = vdotq_s32(vdotq_s32(vdupq_n_s32(0), q.l1, vld1q_s8(xh + 32)), q.h1, vld1q_s8(xh + 48));
-  int32x4_t al = vdotq_s32(vdotq_s32(vdupq_n_s32(0), q.l0, vld1q_s8(xl)), q.h0, vld1q_s8(xl + 16));
-  int32x4_t bl = vdotq_s32(vdotq_s32(vdupq_n_s32(0), q.l1, vld1q_s8(xl + 32)), q.h1, vld1q_s8(xl + 48));
-  a = vaddq_s32(vshlq_n_s32(a, 8), al);
-  b = vaddq_s32(vshlq_n_s32(b, 8), bl);
+  if constexpr (I16) {
+    int32x4_t al = vdotq_s32(vdotq_s32(vdupq_n_s32(0), q.l0, vld1q_s8(xl)), q.h0, vld1q_s8(xl + 16));
+    int32x4_t bl = vdotq_s32(vdotq_s32(vdupq_n_s32(0), q.l1, vld1q_s8(xl + 32)), q.h1, vld1q_s8(xl + 48));
+    a = vaddq_s32(vshlq_n_s32(a, 8), al);
+    b = vaddq_s32(vshlq_n_s32(b, 8), bl);
+  }
   return vpaddq_s32(a, b);
 }
 
-void mv_nvfp4_multi(const uint8_t* codes, const uint8_t* sc, float gmul, int K, int r0, int r1, const XQ* const* xs, int n,
-                float* const* ys) {
+template <bool MSB2, bool I16>
+static void mv_nvfp4_multi_impl(const uint8_t* codes, const uint8_t* sc, float gmul, int K, int r0, int r1, const XQ* const* xs,
+                                int n, float* const* ys) {
   const float post = gmul * 128.f;
   const int NB = K / XB, rb = K / 2, rs = K / 16;
-  const int8x16_t lut = vld1q_s8(MVM_E2M1X2);
+  const int8x16_t lut = vld1q_s8(MSB2 ? MVM_E2M1X2_MSB2 : MVM_E2M1X2);
   for (int r = r0; r < r1; r++) {
     const uint8_t* c = codes + (size_t)r * rb;
     const uint8_t* s = sc + (size_t)r * rs;
@@ -481,7 +618,7 @@ void mv_nvfp4_multi(const uint8_t* codes, const uint8_t* sc, float gmul, int K, 
     for (int i = 0; i < n; i++) acc0[i] = acc1[i] = vdupq_n_f32(0);
     auto blk = [&](int i, const MvmNvBlk& q, int bb, float32x4_t scale) {
       const XQ& x = *xs[i];
-      int32x4_t d = mvm_nv_dot(q, x.hp + XB * bb, x.lp + XB * bb);
+      int32x4_t d = mvm_nv_dot<I16>(q, x.hp + XB * bb, x.lp + XB * bb);
       return vmulq_f32(vcvtq_f32_s32(d), vmulq_n_f32(scale, x.d[bb]));
     };
     int b = 0;
@@ -504,6 +641,62 @@ void mv_nvfp4_multi(const uint8_t* codes, const uint8_t* sc, float gmul, int K, 
     }
     for (int i = 0; i < n; i++) ys[i][r - r0] = vaddvq_f32(vaddq_f32(acc0[i], acc1[i])) * post;
   }
+}
+
+void mv_nvfp4_multi(const uint8_t* codes, const uint8_t* sc, float gmul, int K, int r0, int r1, const XQ* const* xs, int n,
+                    float* const* ys) {
+  mv_nvfp4_multi_impl<false, true>(codes, sc, gmul, K, r0, r1, xs, n, ys);
+}
+void mv_nvfp4_multi_i8(const uint8_t* codes, const uint8_t* sc, float gmul, int K, int r0, int r1, const XQ* const* xs, int n,
+                       float* const* ys) {
+  mv_nvfp4_multi_impl<false, false>(codes, sc, gmul, K, r0, r1, xs, n, ys);
+}
+void mv_nvfp4_msb2_multi(const uint8_t* codes, const uint8_t* sc, float gmul, int K, int r0, int r1, const XQ* const* xs, int n,
+                         float* const* ys) {
+  mv_nvfp4_multi_impl<true, true>(codes, sc, gmul, K, r0, r1, xs, n, ys);
+}
+void mv_nvfp4_msb2_multi_i8(const uint8_t* codes, const uint8_t* sc, float gmul, int K, int r0, int r1, const XQ* const* xs, int n,
+                            float* const* ys) {
+  mv_nvfp4_multi_impl<true, false>(codes, sc, gmul, K, r0, r1, xs, n, ys);
+}
+
+// ------------------------------------------------------------------------------------------------ MXFP4 / MXFP4_MSB2, I16 & I8
+template <bool MSB2, bool I16>
+static void mv_mxfp4_multi_impl(const uint8_t* codes, const uint8_t* sc, int K, int r0, int r1, const XQ* const* xs, int n,
+                                float* const* ys) {
+  const int NB = K / XB, rb = K / 2, rs = K / 32;
+  const int8x16_t lut = vld1q_s8(MSB2 ? MVM_E2M1X2_MSB2 : MVM_E2M1X2);
+  auto mx4_s = [](uint8_t e) { return e < 255 ? std::ldexp(1.f, (int)e - 127) : 0.f; };
+  for (int r = r0; r < r1; r++) {
+    const uint8_t* c = codes + (size_t)r * rb;
+    const uint8_t* s = sc + (size_t)r * rs;
+    float sum[8] = {};
+    for (int b = 0; b < NB; b++) {
+      const MvmNvBlk q = mvm_nv_decode(c + 32 * b, lut);
+      const float s0 = mx4_s(s[2 * b]), s1 = mx4_s(s[2 * b + 1]);
+      for (int i = 0; i < n; i++) {
+        const XQ& x = *xs[i];
+        const float32x4_t dots = vcvtq_f32_s32(mvm_nv_dot<I16>(q, x.hp + XB * b, x.lp + XB * b));
+        const float32x2_t groups = vmul_n_f32(vpadd_f32(vget_low_f32(dots), vget_high_f32(dots)), 0.5f * x.d[b]);
+        sum[i] += vget_lane_f32(groups, 0) * s0;
+        sum[i] += vget_lane_f32(groups, 1) * s1;
+      }
+    }
+    for (int i = 0; i < n; i++) ys[i][r - r0] = sum[i];
+  }
+}
+
+void mv_mxfp4_multi(const uint8_t* codes, const uint8_t* sc, int K, int r0, int r1, const XQ* const* xs, int n, float* const* ys) {
+  mv_mxfp4_multi_impl<false, true>(codes, sc, K, r0, r1, xs, n, ys);
+}
+void mv_mxfp4_multi_i8(const uint8_t* codes, const uint8_t* sc, int K, int r0, int r1, const XQ* const* xs, int n, float* const* ys) {
+  mv_mxfp4_multi_impl<false, false>(codes, sc, K, r0, r1, xs, n, ys);
+}
+void mv_mxfp4_msb2_multi(const uint8_t* codes, const uint8_t* sc, int K, int r0, int r1, const XQ* const* xs, int n, float* const* ys) {
+  mv_mxfp4_multi_impl<true, true>(codes, sc, K, r0, r1, xs, n, ys);
+}
+void mv_mxfp4_msb2_multi_i8(const uint8_t* codes, const uint8_t* sc, int K, int r0, int r1, const XQ* const* xs, int n, float* const* ys) {
+  mv_mxfp4_multi_impl<true, false>(codes, sc, K, r0, r1, xs, n, ys);
 }
 
 // ------------------------------------------------------------------------------------------------ MXFP8 (fp16 plane)

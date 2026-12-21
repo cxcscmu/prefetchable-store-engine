@@ -14,7 +14,7 @@ written), int4 experts (int8 with EXPERT_BITS=8).
 From the FP8 release (store/meta.json format fp8_b128): 1. instead requires expert E's record to hold the release's bytes
 (codes and block scales, bf16 or fp32 as released, saved during conversion) exactly, every code finite under this file's own
 E4M3 table, a neighbouring record decoding to a different matrix, padding zero, first and last records populated
-(python/convert/qwen3_5_moe/check.py's FP8 check). The FP8 n-gram table (ngram/meta.json precision fp8_e4m3_rows): 2.
+(python/convert/qwen4_moe/check.py's FP8 check). The FP8 n-gram table (ngram/meta.json precision fp8_e4m3_rows): 2.
 instead requires the rows to be the release's bytes exactly, the table's one bf16 scale recorded, every row finite.
 3. The 4-bit n-gram rows (ngram4/meta.json, NGRAM4=1 in convert.py): the same 1,000 rows of ngram4/part_00.bin (fp16
    scale | fp16 bias | 4-bit codes) against an independent re-quantisation of the bf16 rows (min/max per row, round half

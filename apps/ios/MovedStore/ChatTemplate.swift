@@ -1,4 +1,4 @@
-// The chat prompt and the thinking segment for Qwen3.6-35B-A3B.
+// The chat prompt and the thinking segment for Qwen4-35B-A3B.
 //
 // Prompt: the release's own chat template (chat_template.jinja in the model folder), rendered by swift-transformers'
 // Jinja with add_generation_prompt = true and enable_thinking passed as given (nil: not passed, the template's default =
@@ -7,7 +7,7 @@
 // Tools: `ToolPrompt.systemContent` renders the template's tools system turn into a plain system message's content, which
 // is how the app declares its web_search tool.
 //
-// Thinking segment, by token id (`<think>` and `</think>` are single added tokens that also decode as text): Qwen3.6's
+// Thinking segment, by token id (`<think>` and `</think>` are single added tokens that also decode as text): Qwen4's
 // generation prompt already opens the block, so with thinking on the reply starts INSIDE it. ThinkingTracker starts
 // inside when the prompt's last assistant header is followed by an unclosed `<think>`, marks each generated token open /
 // thinking / close / answer, and, with a budget, forces the template's close (`\n</think>\n\n`, or `</think>\n\n` after
@@ -55,7 +55,7 @@ public enum ToolPrompt {
     /// by the app but not declared: declaring it costs 19 more system-turn tokens (272 -> 291 with a one-line system prompt).
     public static let webSearchJSON = #"{"function": {"description": "Search the web.", "name": "web_search", "parameters": {"properties": {"query": {"type": "string"}}, "required": ["query"], "type": "object"}}, "type": "function"}"#
 
-    /// The tool call tags (single added tokens 248058 / 248059 in Qwen3.6's vocabulary, special = false: they decode as text).
+    /// The tool call tags (single added tokens 248058 / 248059 in Qwen4's vocabulary, special = false: they decode as text).
     public static let callOpen = "<tool_call>", callClose = "</tool_call>"
 }
 
@@ -100,7 +100,7 @@ public struct ThinkingTracker: Sendable {
     public let tokens: ThinkTokens
     /// Tokens inside the block (the open/close tags excluded) after which the close is forced; nil: no budget.
     public let budget: Int?
-    /// The prompt ends inside a think block (Qwen3.6's generation prompt with thinking on: `<|im_start|>assistant\n<think>\n`).
+    /// The prompt ends inside a think block (Qwen4's generation prompt with thinking on: `<|im_start|>assistant\n<think>\n`).
     public let startedInside: Bool
     public private(set) var inside: Bool
     public private(set) var thinkingTokens = 0

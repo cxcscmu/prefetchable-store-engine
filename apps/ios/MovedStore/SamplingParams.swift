@@ -22,9 +22,9 @@ public struct SamplingParams: Sendable, Equatable, Codable {
 
     /// Argmax.
     public static let greedy = SamplingParams(temperature: 0)
-    /// The release's generation_config.json (Qwen3.6-35B-A3B): do_sample, temperature 1.0, top_k 20, top_p 0.95.
+    /// The release's generation_config.json (Qwen4-35B-A3B): do_sample, temperature 1.0, top_k 20, top_p 0.95.
     public static let modelDefault = SamplingParams(temperature: 1.0, topK: 20, topP: 0.95)
-    /// The Qwen3.6-35B-A3B model card's presets ("We recommend using the following set of sampling parameters"):
+    /// The Qwen model card's presets ("We recommend using the following set of sampling parameters"):
     /// thinking mode, general tasks: temperature 1.0, top_p 0.95, top_k 20, min_p 0, presence_penalty 1.5, repetition 1.0.
     public static let qwenThinking = SamplingParams(temperature: 1.0, topK: 20, topP: 0.95, presencePenalty: 1.5)
     /// thinking mode, precise coding tasks: temperature 0.6, top_p 0.95, top_k 20, min_p 0, presence_penalty 0.

@@ -106,7 +106,7 @@ class Model {
   // A run of positions for the serving layer (lm.h's contract): the same state bits and logits as n single steps.
   // capture: positions relative to s.pos, in (0, n], whose fixed state goes to sink as (absolute position, byte offset
   // in the fixed blob, data, bytes), every byte once. The default runs single steps; a model with a batched path
-  // (Qwen3.6: layer-major, each expert read once per span) overrides it. False if *cancel was set (s.pos says where).
+  // (Qwen4: layer-major, each expert read once per span) overrides it. False if *cancel was set (s.pos says where).
   virtual bool prefill(State& s, const int32_t* ids, int n, bool want_logits, const std::vector<int>& capture,
                        const LM::StateSink& sink, PrefillStats* st, const std::atomic<bool>* cancel);
   // EXTENSION (multi-position verify of drafted tokens): n <= 8 given positions in one pass, each one's logits kept
@@ -154,6 +154,10 @@ class Model {
   // [hidden]. The argmax of the model's own output head over hn (the screened greedy head when the model has one), and
   // the top-1 softmax probability into *conf.
   virtual const float* final_hidden(int i) const { return nullptr; }
+  virtual void set_dflash_taps(const std::vector<int>& tap_ids) { (void)tap_ids; }
+  virtual const float* dflash_tap(int i = -1) const { return final_hidden(i); }
+  virtual int dflash_prefill_count() const { return 0; }
+  virtual const float* dflash_prefill_tap(int i) const { (void)i; return nullptr; }
   virtual bool embed_row(int32_t tok, float* out) const { return false; }
   virtual int head_argmax(const float* hn, float* conf) { return -1; }
 

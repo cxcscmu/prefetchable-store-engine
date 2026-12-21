@@ -69,13 +69,12 @@ if a.derived_sha:
             known[os.path.basename(p[1])] = p[0]
 
 # ---------------------------------------------------------------- geometry: config.json and store/meta.json
-if fam in ("qwen3_5_moe", "qwen4_exp", "qwen4_moe"):
-    letter = "F" if fam == "qwen3_5_moe" else "Q"
-    types = "".join("L" if t == "linear_attention" else letter for t in tc["layer_types"])
+if fam in ("qwen4_exp", "qwen4_moe"):
+    types = "".join("L" if t == "linear_attention" else "Q" for t in tc["layer_types"])
     m["model"].update({"hidden": tc["hidden_size"], "vocab": tc["vocab_size"], "physical_layers": NL, "steps": NL, "step_layer": None,
                        "step_pass": None, "layer_types": types})
     off, soff, boff, shp = meta["offsets"], meta["scale_offsets"], meta["bias_offsets"], meta["shapes"]
-    bits = meta.get("bits", 4)  # the converter's EXPERT_BITS (qwen3_5_moe, qwen4_exp / qwen4_moe): 8 = one code per byte, format aff8_g64
+    bits = meta.get("bits", 4)  # the converter's EXPERT_BITS (qwen4_exp / qwen4_moe): 8 = one code per byte, format aff8_g64
     fid = f"aff{bits}_g64"
     f = dict(m["experts"]["formats"]["aff4_g64"])
     if meta.get("format") == "fp8_b128":  # the FP8 release's bytes (convert.py on a quantization_config fp8 release)
@@ -95,7 +94,7 @@ if fam in ("qwen3_5_moe", "qwen4_exp", "qwen4_moe"):
         if p["role"] == "experts":
             p["precision"] = fid
     lp = os.path.join(D, "store_lite", "meta.json")
-    if os.path.exists(lp):  # light copies (python/convert/qwen3_5_moe/lite.py: fast mode's mix rule)
+    if os.path.exists(lp):  # light copies (python/convert/qwen4_moe/lite.py: fast mode's mix rule)
         lm = json.load(open(lp))
         lf = dict(json.load(open(os.path.join(REPO, "python", "convert", fam, "moved-store.json")))["experts"]["formats"]["aff4_g64"])
         lf.update({"record_bytes": lm["record_bytes"], "record_bytes_used": lm["record_bytes_used"],

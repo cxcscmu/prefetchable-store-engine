@@ -72,7 +72,7 @@ constexpr double SPARE_GB_DEFAULT = 6.0;
 // One record layout (FORMAT.md section 2.3): the offsets of its fields and the kernels that read them.
 struct ExpertFormat {
   Fmt fmt = Fmt::AFF4;      // AFF4 | AFF8 | NVFP4 | MXFP8 | FP8B | MXFP4
-  bool scale_f32 = false;   // FP8B: fp32 block scales (else bf16, as Qwen3.6-35B-A3B-FP8 stores them)
+  bool scale_f32 = false;   // FP8B: fp32 block scales (else bf16, as Qwen4-35B-A3B-FP8 stores them)
   size_t rec = 0;           // record bytes
   int H = 0, I = 0;         // hidden size, expert intermediate size
   bool fused = false;       // one gate_up matrix [2I, H], row 2j = gate j, row 2j + 1 = up j

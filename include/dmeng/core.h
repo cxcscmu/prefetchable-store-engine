@@ -15,6 +15,7 @@
 #include <functional>
 
 #include "dmeng/expert_step.h"
+#include "dmeng/pagevec.h"
 #include <memory>
 #include <string>
 #include <vector>
@@ -221,7 +222,7 @@ class Core {
   std::vector<const MoeView*> views;  // [steps] the model's MoE views (set by the model at bind), for hooks that need them
   // released picks by position, [position][steps][K] (null: not kept; -1: not run). moe_step and moe_chunk write the
   // picks of the positions they ran, so a position rolled back by a verify is overwritten when it runs again (a model's
-  // own batched prefill, Qwen3.6's, does not write here).
+  // own batched prefill, Qwen4's, does not write here).
   std::vector<int16_t>* pick_log = nullptr;
   // RUN-AHEAD: when a lossless step is about to wait for a pick's read, the model continues one step
   // ahead from an approximate state (this step's output from the experts in memory only: ypart) and returns the next
@@ -339,6 +340,16 @@ class Core {
   // span run application by application (Inkling's span prefill): position i's clock is then tok_clock + off + i.
   void moe_chunk(int step, int n, const float* const* x, float* const* y, const MoeView& v, int32_t* pk = nullptr, float* w = nullptr,
                  int off = 0);
+  // GPU-fused verify helpers (moe_chunk.cpp): prepare routes/pins/waits experts from precomputed router logits; finish updates cache/counters.
+  struct MoeGpuExp {
+    const Weight *gate = nullptr, *up = nullptr, *down = nullptr;
+    std::vector<int> pos, row;
+  };
+  bool moe_chunk_gpu_prepare(int step, int n, const float* router_lg, const float* const* x, const MoeView& v,
+                             std::vector<MoeGpuExp>& ex_out, std::vector<float>& pw_out, std::vector<float>& shw_out,
+                             float* bias_out, bool& has_bias, int off = 0);
+  void moe_chunk_gpu_finish(int step, int n, const MoeView& v, int off = 0);
+  bool moe_chunk_gpu_run(GpuHalf& gh, int step, int n, const float* const* x, float* const* y, const MoeView& v, int off = 0);
   // a span run application by application: no loop holds (a layer's next pass comes after every other looped layer of the
   // span, so holding its experts would only pin the pool; outputs never depend on it)
   bool span_mode = false;
@@ -391,6 +402,10 @@ class Core {
   long n_union_batches = 0; // chunk applications whose union did not fit and ran in batches (Core::moe_chunk; phone sizes)
   struct Chunk;                // the chunk step's buffers (moe_chunk.cpp)
   std::shared_ptr<Chunk> ch_;
+  void moe_chunk_route_pin(int step, int n, const MoeView& v, const float* const* x, int off, long now_s,
+                           Hook* nh, uint8_t*& keep_out, int& deferred_out);
+  void moe_chunk_finish_book(int step, int n, const MoeView& v, int off, Hook* nh, const uint8_t* keep,
+                             double wait0, clk::time_point t2);
   long now(int step) const { return tok_clock * steps + step; }
   long next_abs(int step) const;      // the next occurrence of this step index after the step running now
   long next_use(int step) const;      // the next application of the step's physical layer after this one
@@ -401,7 +416,7 @@ class Core {
   struct ResComp {
     bool loaded = false;
     int nl = 0, d = 0, inter = 0;
-    std::vector<_Float16> w;  // [nl] layers of: gate [inter, d], up [inter, d], down [d, inter]
+    PageVec<_Float16> w;  // [nl] layers of: gate [inter, d], up [inter, d], down [d, inter]
     bool load(const std::string& path, int expect_nl, int expect_d);
     void add(int L, const float* x, float* y) const;
   } comp;

@@ -1166,10 +1166,10 @@ int Drafter::step(DraftTarget& T, const std::vector<int32_t>& hist, int vocab, i
     rd_steps[k] += 1;
     rd_pos[k] += n;
     rd_tok[k] += 1 + acc;
-    rd_miss[k] += (double)(S.n_miss - r0[0]);
-    rd_late[k] += (double)(S.n_late - r0[1]);
-    rd_urg[k] += (double)(S.bytes_urgent - r0[2]);
-    rd_pf[k] += (double)(S.bytes_pf - r0[3]);
+    rd_miss[k] += S.n_miss > r0[0] ? (double)(S.n_miss - r0[0]) : 0.0;
+    rd_late[k] += S.n_late > r0[1] ? (double)(S.n_late - r0[1]) : 0.0;
+    rd_urg[k] += S.bytes_urgent > r0[2] ? (double)(S.bytes_urgent - r0[2]) : 0.0;
+    rd_pf[k] += S.bytes_pf > r0[3] ? (double)(S.bytes_pf - r0[3]) : 0.0;
   }
   ms_steps += ms;
   steps++;

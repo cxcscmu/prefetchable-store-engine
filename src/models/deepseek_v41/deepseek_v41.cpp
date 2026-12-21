@@ -292,7 +292,45 @@ ModelMem Flash::mem(const State& st) const {
 // n matrices over one input x (K values) in one fork-join on the core's pool. Each row is mv's, computed by one thread
 // start to finish: the same bits as the serial products, whatever the thread count. Quantised inputs are prepared
 // inside the fork-join (run_rows_q) when K is whole activation blocks, else once before it.
+GpuHalf* Flash::dec_gpu(int n) {
+  (void)n;
+  if (ref || gpu_decode == 0) return nullptr;
+  if (gpu_decode < 0 && (H < 512 || !GpuHalf::device_is_high_bw())) return nullptr;
+  if (!gpu.half() && !gpu_dec_tried) {
+    gpu_dec_tried = true;
+    bool handled = false;
+    std::string e;
+    prefill_option("prefill_fast", "1", po, gpu, R.base, R.size, core, handled, e);
+  }
+  GpuHalf* gh = gpu.half();
+  return (gh && gh->dec_ready()) ? gh : nullptr;
+}
+
 void Flash::rows(const Job* jb,int n,int chunk,const float* x,int K) {
+  if (step_gh && n <= 16) {
+    GpuHalf::DecMatJob dj[16];
+    uint8_t done[16]{};
+    for (int i = 0; i < n; i++) dj[i] = {jb[i].w, jb[i].w->rows, &jb[i].xf, &jb[i].out};
+    if (step_gh->dec_mats_run(1, dj, n, done)) return;
+    Job rem[16];
+    int nr = 0;
+    for (int i = 0; i < n; i++)
+      if (!done[i]) rem[nr++] = jb[i];
+    if (nr == 0) return;
+    bool qz = false;
+    for (int i = 0; i < nr; ++i) qz |= rem[i].w->quantised();
+    double* bytes = &core->t.bytes_res;
+    if (qz && K % XB == 0) {
+      XBuf* qs[1] = {&xb};
+      const float* xs[1] = {x};
+      const int ks[1] = {K};
+      run_rows_q(*core->pool, rem, nr, chunk, ref, bytes, qs, xs, ks, 1);
+      return;
+    }
+    if (qz) xb.prep(x, K);
+    run_rows(*core->pool, rem, nr, chunk, ref, bytes);
+    return;
+  }
   bool qz=false;
   for (int i=0;i<n;++i) qz|=jb[i].w->quantised();
   double* bytes=&core->t.bytes_res;
@@ -503,12 +541,36 @@ template <class T> void Flash::attention(Sequence& s,int l) {
 // the output head of a step on its final normed input x: the screened head under GREEDY / TOPK with fast_head (the
 // exact top k, -inf for the other rows), else every logit
 void Flash::head_out(const float* x,Want want) {
+  head_in.assign(x, x + H);
   if(fast_head && (want==Want::GREEDY || (want==Want::TOPK && head_topk>0))) {
     xb.prep(x,H);
     greedy_=sh.run(*core->pool,xb.q,want==Want::GREEDY?1:head_topk,output.data());
   } else {
     product(head,x,output.data(),64);
   }
+}
+const float* Flash::final_hidden(int i) const {
+  if(i<0) return head_in.size()==(size_t)H ? head_in.data() : nullptr;
+  return ver.fx.size()>=size_t(i+1)*H ? ver.fx.data()+size_t(i)*H : nullptr;
+}
+const float* Flash::dflash_tap(int i) const {
+  if(df_taps.empty()) return final_hidden(i);
+  if(i<0) return df_tap_step.size()==df_taps.size()*H ? df_tap_step.data() : nullptr;
+  return ver.df_tap.size()>=size_t(i+1)*df_taps.size()*H ? ver.df_tap.data()+size_t(i)*df_taps.size()*H : nullptr;
+}
+bool Flash::embed_row(int32_t tok, float* out) const {
+  if(tok<0 || tok>=mi.vocab) return false;
+  const_cast<EmbedRows&>(embeddings).row(tok, out);
+  return true;
+}
+int Flash::head_argmax(const float* x, float* conf) {
+  product(head, x, output.data(), 64);
+  int id=0;
+  for(int r=1; r<mi.vocab; ++r) if(output[r]>output[id]) id=r;
+  double zs=0;
+  for(int r=0; r<mi.vocab; ++r) zs += std::exp((double)(output[r]-output[id]));
+  if(conf) *conf = (float)(1.0/zs);
+  return id;
 }
 void Flash::step(State& st,int32_t tok,Want want) {
   auto& s=static_cast<Sequence&>(st);
@@ -521,6 +583,8 @@ void Flash::step(State& st,int32_t tok,Want want) {
   // the selection and candidate blocks are this position's own
   s.cur.sel=s.sel.get(); s.cur.blk=s.blk.data(); s.cur.nsel=s.cur.ncand=s.cur.nblk=0; s.cand_of=nullptr;
   rope_at(s.pos,rope.data(),ropei.data());
+  GpuHalf* const GH = (!(core->force && s.pos < core->force_n)) ? dec_gpu(1) : nullptr;
+  step_gh = GH;
   for(int l=0;l<NL;++l) {
     const Layer& w=layers[l];
     if(w.table) { engram_rows(w,tok,s.history.data(),erows.data()); product(w.ekv,erows.data(),ekvv.data()); engram_gate(w,h.data(),ekvv.data()); }
@@ -532,14 +596,24 @@ void Flash::step(State& st,int32_t tok,Want want) {
         std::memcpy(ra_post,post,sizeof(ra_post));
         std::memcpy(ra_comb,comb,sizeof(ra_comb));
         std::memcpy(ra_next,next,sizeof(ra_next));
-        core->moe_step(l,xv.data(),yv.data(),views[l]);
+        const float* xp = xv.data();
+        float* yp = yv.data();
+        if (!GH || !core->moe_chunk_gpu_run(*GH, l, 1, &xp, &yp, views[l], 0)) core->moe_step(l,xv.data(),yv.data(),views[l]);
       } else if(f16) attention<_Float16>(s,l);
       else attention<float>(s,l);
       hc_post(h.data(),yv.data(),post,comb,hn.data()); h.swap(hn); std::copy(next,next+4,pre);
     }
+    for(size_t ti=0;ti<df_taps.size();++ti)
+      if(df_taps[ti]==l && l<NL-1) std::memcpy(df_tap_step.data()+ti*H, h.data(), size_t(H)*4);
   }
+  step_gh = nullptr;
   ra_hist=nullptr;
-  if(want!=Want::NONE) { hc_pre(h.data(),pre,xv.data()); rms(xv.data(),norm,H,eps); head_out(xv.data(),want); }
+  if(want!=Want::NONE || !df_taps.empty()) {
+    hc_pre(h.data(),pre,xv.data()); rms(xv.data(),norm,H,eps);
+    for(size_t ti=0;ti<df_taps.size();++ti)
+      if(df_taps[ti]<0 || df_taps[ti]==NL-1) std::memcpy(df_tap_step.data()+ti*H, xv.data(), size_t(H)*4);
+    if(want!=Want::NONE) head_out(xv.data(),want);
+  }
   for(int j=ng-2;j>0;--j) s.history[j]=s.history[j-1];
   if(ng>1) s.history[0]=token_map?token_map[tok]:tok;
   ++s.pos; core->token_end();
@@ -598,7 +672,40 @@ void Flash::span_alloc(int n,int sub) {
 // input's rows are mv's on that input alone (run_rows_n / split / half), so a chunk's products are the single steps'
 void Flash::rows_n(JobN* jb,int nj,int chunk,const float* base,size_t stride_,int K,int m,bool packed) {
   Span& P=*sp;
-  GpuHalf* const GH=pf_fast?gpu.half():nullptr;
+  GpuHalf* const GH_dec = (pf_verify && !(core->force && core->pos < core->force_n)) ? dec_gpu(m) : nullptr;
+  if (GH_dec && nj <= 8) {
+    const float* xf[TMAX];
+    for (int i = 0; i < m; i++) xf[i] = base + (size_t)i * stride_;
+    GpuHalf::DecMatJob dj[8];
+    uint8_t done[8]{};
+    bool ok = true;
+    for (int k = 0; k < nj; k++) {
+      if (jb[k].r0 != 0 || jb[k].r1 != 0) ok = false;
+      dj[k] = {jb[k].w, jb[k].w->rows, xf, jb[k].out};
+    }
+    if (ok && GH_dec->dec_mats_run(m, dj, nj, done)) return;
+    if (ok) {
+      JobN rem[8];
+      int nr = 0;
+      for (int k = 0; k < nj; k++)
+        if (!done[k]) {
+          rem[nr] = jb[k];
+          rem[nr].n = m;
+          rem[nr].xf = xf;
+          nr++;
+        }
+      if (nr == 0) return;
+      bool qz = false;
+      for (int k = 0; k < nr; k++) qz |= rem[k].w->quantised();
+      const XQ* xq[TMAX];
+      if (qz) parallel_for(*core->pool, m, [&](int i) { P.xa[i].prep(xf[i], K); });
+      for (int i = 0; i < m; i++) xq[i] = &P.xa[i].q;
+      for (int k = 0; k < nr; k++) { rem[k].xq = xq; rem[k].xb = nullptr; }
+      run_rows_n(*core->pool, rem, nr, chunk, ref, &core->t.bytes_res);
+      return;
+    }
+  }
+  GpuHalf* const GH=pf_fast && !pf_verify?gpu.half():nullptr;
   if(GH) {
     bool qz=false;
     for(int k=0;k<nj;++k) qz|=jb[k].w->quantised() && !GH->holds(*jb[k].w);
@@ -715,7 +822,11 @@ template <class T> void Flash::layer_chunk(Sequence& s,int l,int i0,int m,const 
         core->span_next=l+1;
         core->span_next_router=names==2;
       }
-      core->moe_chunk(l,m,xs.data(),ys.data(),views[l],nullptr,nullptr,i0);
+      GpuHalf* const GH_dec = (pf_verify && !(core->force && core->pos < core->force_n)) ? dec_gpu(m) : nullptr;
+      core->moe_half=pf_fast && !pf_verify?gpu.half():nullptr;
+      if (!GH_dec || !core->moe_chunk_gpu_run(*GH_dec, l, m, xs.data(), ys.data(), views[l], i0))
+        core->moe_chunk(l,m,xs.data(),ys.data(),views[l],nullptr,nullptr,i0);
+      core->moe_half=nullptr;
       pf_ms_moe+=ms_since(t0); t0=clk::now();
     }
     parallel_for(pool,m,[&](int i) {  // the block's output into the streams; the next block's pre
@@ -769,10 +880,19 @@ bool Flash::span_run(Sequence& s,const int32_t* ids,int n,int sub,bool want_last
   Cache::ChunkClock span_clock(core->cache,core->tok_clock+n-1);  // the whole span is one token to the policy
   const int names=po.names_for(n,multi);
   MoePass moe_pass(*core,po);
+  const Prec sp_prec=(verify && !ref && core->ns.on && n>=2)?Prec::I8:prec;
+  struct PrecGuard {
+    Core* c; Prec p; std::vector<XBuf>& xa; Prec orig;
+    ~PrecGuard() { c->o.prec=p; for(auto& x:xa) x.q.prec=orig; }
+  } prec_guard{core,core->o.prec,P.xa,prec};
+  core->o.prec=sp_prec;
+  if(!ref) for(auto& x:P.xa) x.q.prec=sp_prec;
+  const int df_pf_k=(!verify && !df_taps.empty())?std::min(64,n):0, df_pf_s0=n-df_pf_k;
+  if(df_pf_k>0) { df_pf_tap.assign(size_t(df_pf_k)*df_taps.size()*H, 0.f); df_pf_n=df_pf_k; }
   // a verify pass (n <= 8) is bound by the weights' bytes: the multi-vector kernels up to VER_PACK - 1 positions, the
   // packed ones from VER_PACK (the same bits either way), in the projections and in the experts
   if(verify) core->chunk_pack_affine=core->chunk_pack_shared=VER_PACK;
-  const bool packed_ok=!ref && prec==Prec::I16;
+  const bool packed_ok=!ref && sp_prec==Prec::I16;
   pf_verify=verify;
   if(gpu) gpu->set_kernel(po.gpu_kernel);
   for(int l=0;l<NL;++l) {
@@ -784,6 +904,20 @@ bool Flash::span_run(Sequence& s,const int32_t* ids,int n,int sub,bool want_last
       else layer_chunk<float>(s,l,i0,m,ids,packed,names);
     }
     core->span_unname(l);  // its union pins and its names
+    if(!df_taps.empty() && l<NL-1) {
+      if(verify) {
+        if(ver.df_tap.size()<size_t(n)*df_taps.size()*H) ver.df_tap.assign(size_t(n)*df_taps.size()*H, 0.f);
+        for(size_t ti=0;ti<df_taps.size();++ti)
+          if(df_taps[ti]==l)
+            for(int i=0;i<n;++i)
+              std::memcpy(ver.df_tap.data()+(size_t(i)*df_taps.size()+ti)*H, P.hs.data()+size_t(i)*4*H, size_t(H)*4);
+      } else if(df_pf_k>0) {
+        for(size_t ti=0;ti<df_taps.size();++ti)
+          if(df_taps[ti]==l)
+            for(int i=df_pf_s0;i<n;++i)
+              std::memcpy(df_pf_tap.data()+(size_t(i-df_pf_s0)*df_taps.size()+ti)*H, P.hs.data()+size_t(i)*4*H, size_t(H)*4);
+      }
+    }
     if(multi && progress && *progress) (*progress)(prog_base+int((long)n*(l+1)/NL),prog_total,0.0);
     if(cancel && multi && cancel->load() && l+1<NL) {  // stop: pos and the history were not moved (the slots past pos are unread)
       core->span_unname(l+1);
@@ -795,9 +929,14 @@ bool Flash::span_run(Sequence& s,const int32_t* ids,int n,int sub,bool want_last
   auto th=clk::now();
   if(verify) {  // every position's logits, as step() computes them under the pass's Want
     const XQ* xq[TMAX]; const float* xf[TMAX]; float* lo[TMAX];
+    ver.fx.resize(size_t(n)*H);
     for(int i=0;i<n;++i) {
       float* x=P.xv.data()+size_t(i)*H;
       hc_pre(P.hs.data()+size_t(i)*4*H,P.pre.data()+size_t(i)*4,x); rms(x,norm,H,eps);
+      std::memcpy(ver.fx.data()+size_t(i)*H, x, size_t(H)*sizeof(float));
+      for(size_t ti=0;ti<df_taps.size();++ti)
+        if(df_taps[ti]<0 || df_taps[ti]==NL-1)
+          std::memcpy(ver.df_tap.data()+(size_t(i)*df_taps.size()+ti)*H, x, size_t(H)*4);
       P.xa[i].prep(x,H);
       xq[i]=&P.xa[i].q; xf[i]=x; lo[i]=ver.lg.data()+size_t(i)*mi.vocab;
     }
@@ -807,7 +946,7 @@ bool Flash::span_run(Sequence& s,const int32_t* ids,int n,int sub,bool want_last
       ver.head_bytes+=sh.bytes-hb0;
       ver.hb_last=0;  // (the screen's bytes are not in bytes_res)
     } else {
-      const bool pk=packed_ok && n>=2 && H%256==0 && (head.kind==Weight::AFF8 || head.kind==Weight::AFF8S);
+      const bool pk=packed_ok && n>=(verify?VER_PACK:2) && H%256==0 && (head.kind==Weight::AFF8 || head.kind==Weight::AFF8S);
       if(pk) {
         P.qb.reserve(H,n);
         for(int i=0;i<n;++i) xqb_set_from(P.qb,i,*xq[i]);
@@ -821,7 +960,22 @@ bool Flash::span_run(Sequence& s,const int32_t* ids,int n,int sub,bool want_last
     }
   } else if(want_last) {  // the last position's logits, as step() computes them under Want::LAST
     float* x=P.xv.data();
-    hc_pre(P.hs.data()+size_t(n-1)*4*H,P.pre.data()+size_t(n-1)*4,x); rms(x,norm,H,eps);
+    if(df_pf_k>0) {
+      bool need_fin=false;
+      for(int tid:df_taps) if(tid<0 || tid==NL-1) need_fin=true;
+      for(int p=0;p<df_pf_k;++p) {
+        if(need_fin || p+1==df_pf_k) {
+          hc_pre(P.hs.data()+size_t(df_pf_s0+p)*4*H,P.pre.data()+size_t(df_pf_s0+p)*4,x); rms(x,norm,H,eps);
+        }
+        if(need_fin)
+          for(size_t ti=0;ti<df_taps.size();++ti)
+            if(df_taps[ti]<0 || df_taps[ti]==NL-1)
+              std::memcpy(df_pf_tap.data()+(size_t(p)*df_taps.size()+ti)*H, x, size_t(H)*4);
+      }
+      std::memcpy(df_tap_step.data(), df_pf_tap.data()+size_t(df_pf_k-1)*df_taps.size()*H, df_taps.size()*H*4);
+    } else {
+      hc_pre(P.hs.data()+size_t(n-1)*4*H,P.pre.data()+size_t(n-1)*4,x); rms(x,norm,H,eps);
+    }
     head_out(x,Want::LAST);
   }
   pf_ms_dense+=ms_since(th);
@@ -985,6 +1139,7 @@ bool Flash::set_option(const std::string& name,const std::string& value,std::str
     core->run_ahead=[this](int step,const float* yp,int32_t* pk,int maxk) { return run_ahead_step(step,yp,pk,maxk); };
     return true;
   }
+  if(name=="gpu_decode") return (gpu_decode=std::stoi(value)!=0?1:0),true;
   if((name=="prefill_batched_always" && std::stoi(value)==0) || (name=="prefill_record" && value.empty())) return true;  // off
   if(name=="prefill_batched_always" || name=="prefill_record")  // refused, not ignored
     return (err=name+": not implemented for deepseek_v41's prefill"),false;

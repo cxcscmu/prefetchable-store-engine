@@ -236,7 +236,7 @@ print(f"{OUT}: {len(index)} tensors in {len(shards)} shards, {total / 2**20:.1f}
 if os.environ.get("TINY_FP8_OUT"):  # the same model as the official FP8 release ships it (Qwen/Qwen4-35B-A3B-FP8)
     import shutil
     F8, B = os.environ["TINY_FP8_OUT"], 128
-    S32 = os.environ.get("FP8_SCALE", "f32") == "f32"  # the block scales' dtype (f32 as Qwen4-35B-A3B-FP8; bf16 as Qwen3.6's)
+    S32 = os.environ.get("FP8_SCALE", "f32") == "f32"  # the block scales' dtype (f32 as Qwen4-35B-A3B-FP8; bf16 as Qwen4's)
     os.makedirs(F8, exist_ok=True)
     assert H % B == 0 and I % B == 0, "the FP8 release's 128 x 128 blocks need hidden and expert sizes that are multiples of 128"
 

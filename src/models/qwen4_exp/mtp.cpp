@@ -325,10 +325,30 @@ int Flash::mtp_head(const float* xf, int k, float* lg, float* prob) {
       }
     }
   } else {
-    Job jh = {&head, &M.xh.q, xf, lg};
+    if (!ref && k >= 1 && M.vocab > 0 && M.vocab < VO) rows = M.vocab;
+    Weight hsub = head;
+    hsub.rows = rows;
+    Job jh = {&hsub, &M.xh.q, xf, lg};
     run_rows(*core->pool, &jh, 1, 64, ref, &T->bytes_res);
-    for (int r = 1; r < VO; r++)
+    for (int r = 1; r < rows; r++)
       if (lg[r] > lg[best]) best = r;
+    const int nx = rows < VO ? (int)M.extra.size() : 0;
+    if (nx) {
+      M.xv.resize(nx);
+      auto one = [&](int i) { mv(head, M.extra[i], M.extra[i] + 1, &M.xh.q, xf, &M.xv[i], ref); };
+      if (nx <= 256) {
+        for (int i = 0; i < nx; i++) one(i);
+      } else {
+        parallel_for(*core->pool, (nx + 127) / 128, [&](int ch) {
+          for (int i = ch * 128; i < std::min(nx, ch * 128 + 128); i++) one(i);
+        });
+      }
+      for (int i = 0; i < nx; i++) {
+        const int r = M.extra[i];
+        lg[r] = M.xv[i];
+        if (lg[r] > lg[best] || (lg[r] == lg[best] && r < best)) best = r;
+      }
+    }
   }
   double zs = 0;
   for (int r = 0; r < rows; r++)

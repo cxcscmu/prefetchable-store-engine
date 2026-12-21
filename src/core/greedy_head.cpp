@@ -1,4 +1,4 @@
-// The exact greedy head (moved from the Qwen3.6 model so every family has it): the argmax of an 8-bit head's logits
+// The exact greedy head (moved from the Qwen4 model so every family has it): the argmax of an 8-bit head's logits
 // without computing every row. A 4-bit copy derived at load (MLX 4-bit of the same codes' top nibbles) gives coarse logits
 // of every row; a per-row bound |exact - coarse| (the copy's error norms times the input's, the bias difference, float
 // slack) leaves the rows that can still be the maximum; those are computed exactly with the full head's own row kernel and

@@ -15,6 +15,7 @@
 #include <cstring>
 #include <sstream>
 
+#include "../../core/gpu_half.h"
 #include "../../format/files.h"
 #include "dmeng/kernels_batch.h"
 
@@ -240,7 +241,8 @@ bool InkDraft::load(const InkDraftOpts& o, Pool* pool, std::string& err) {
   q8_ = o.q8 && !o.exact;
   if (q8_ && !layout_q8(err)) return false;
   if (!read_all(err)) return false;
-  if (o.exact) {  // the released bf16 unembedding, mapped
+  struct stat sb_res;
+  if (o.exact && stat(o.resident.c_str(), &sb_res) == 0) {  // the released bf16 unembedding, mapped
     ms::SafeTensors st;
     if (!st.open(o.resident, err)) return false;
     const ms::StTensor* t = st.find("model.llm.unembed.weight");
@@ -272,6 +274,11 @@ bool InkDraft::load(const InkDraftOpts& o, Pool* pool, std::string& err) {
   hl_.resize((size_t)7 * VU_);
   lg_.resize(VU_);
   last_.assign((size_t)4 * H_, 0.f);
+  if (o_.gpu) {
+    if (q8_ && qreg_) o_.gpu->wrap(qreg_, qreg_bytes_);
+    else if (wreg_) o_.gpu->wrap(wreg_, wreg_bytes_);
+    if (freg_) o_.gpu->wrap(freg_, freg_bytes_);
+  }
   return true;
 }
 
@@ -383,8 +390,13 @@ bool InkDraft::read_all(std::string& err) {
 // tensors with fp32 sums, kept in o.fold (magic, VU, rank, the two source sizes, F, c)
 bool InkDraft::make_fold(std::string& err) {
   struct stat s1, s2;
-  if (stat(o_.mtp.c_str(), &s1) || stat(o_.resident.c_str(), &s2)) return (err = "stat mtp / resident"), false;
-  const uint64_t key[4] = {0x31444c4f464b4e49ull /* INKFOLD1 */, ((uint64_t)VU_ << 32) | (uint64_t)MR_, (uint64_t)s1.st_size, (uint64_t)s2.st_size};
+  if (stat(o_.mtp.c_str(), &s1)) return (err = "stat mtp"), false;
+  const bool has_res = (stat(o_.resident.c_str(), &s2) == 0);
+  if (!has_res && (!o_.head || o_.head->rows < VU_ || o_.head->cols != H_))
+    return (err = "stat mtp / resident (and no compatible loaded head)"), false;
+  const uint64_t rtag = has_res ? (uint64_t)s2.st_size
+                                : (((uint64_t)o_.head->kind << 48) | ((uint64_t)o_.head->rows << 24) | (uint64_t)o_.head->cols);
+  const uint64_t key[4] = {0x31444c4f464b4e49ull /* INKFOLD1 */, ((uint64_t)VU_ << 32) | (uint64_t)MR_, (uint64_t)s1.st_size, rtag};
   const size_t fb = (size_t)VU_ * MR_ * 2;
   const int RB = 8192;  // rows per pass
   std::vector<uint16_t> fblk;  // q8: one block of F's bf16 rows
@@ -410,52 +422,83 @@ bool InkDraft::make_fold(std::string& err) {
     fclose(f);
   }
   if (!have) {
-    ms::SafeTensors st;
-    if (!st.open(o_.resident, err)) return false;
-    const ms::StTensor* t = st.find("model.llm.unembed.weight");
-    if (!t || t->dtype != "BF16" || t->shape.size() != 2 || t->shape[1] != H_) return (err = "resident.safetensors: no bf16 unembedding"), false;
-    const int fd = open(o_.resident.c_str(), O_RDONLY);
-    struct stat sb;
-    fstat(fd, &sb);
-    void* map = mmap(nullptr, sb.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
-    close(fd);
-    if (map == MAP_FAILED) return (err = "mmap " + o_.resident), false;
-    const uint16_t* U = (const uint16_t*)((const uint8_t*)map + st.data_offset(*t));
-    // inputs: the 256 columns of hidden_out.W and its bias, as bf16 rows of H
     const int n = MR_ + 1;
-    std::vector<uint16_t> X((size_t)n * H_);
-    for (int m = 0; m < MR_; m++)
-      for (int h = 0; h < H_; h++) X[(size_t)m * H_ + h] = ho_w_[(size_t)h * MR_ + m];
-    for (int h = 0; h < H_; h++) X[(size_t)MR_ * H_ + h] = f2bf(ho_b_[h]);
-    std::vector<uint16_t> P(packed_elems(n, H_));
-    pack_pairs(X.data(), n, H_, P.data());
     std::vector<float> Yb((size_t)n * RB);
-    std::vector<float*> Y(n);
     uint16_t* F = (uint16_t*)freg_;
     const std::string tmp = o_.fold + ".tmp";
     FILE* f = fopen(tmp.c_str(), "wb");
     bool ok = f && fwrite(key, 8, 4, f) == 4;
-    for (int r0 = 0; r0 < VU_; r0 += RB) {
-      const int nr = std::min(RB, VU_ - r0), nr4 = (nr + 3) / 4 * 4;
-      for (int i = 0; i < n; i++) Y[i] = Yb.data() + (size_t)i * RB;
-      std::vector<uint16_t> tail;
-      const uint16_t* Wb = U + (size_t)r0 * H_;
-      if (nr4 != nr) {  // the last block padded to 4 rows
-        tail.assign((size_t)nr4 * H_, 0);
-        std::memcpy(tail.data(), Wb, (size_t)nr * H_ * 2);
-        Wb = tail.data();
+    if (has_res) {
+      ms::SafeTensors st;
+      if (!st.open(o_.resident, err)) return false;
+      const ms::StTensor* t = st.find("model.llm.unembed.weight");
+      if (!t || t->dtype != "BF16" || t->shape.size() != 2 || t->shape[1] != H_) return (err = "resident.safetensors: no bf16 unembedding"), false;
+      const int fd = open(o_.resident.c_str(), O_RDONLY);
+      struct stat sb;
+      fstat(fd, &sb);
+      void* map = mmap(nullptr, sb.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+      close(fd);
+      if (map == MAP_FAILED) return (err = "mmap " + o_.resident), false;
+      const uint16_t* U = (const uint16_t*)((const uint8_t*)map + st.data_offset(*t));
+      std::vector<uint16_t> X((size_t)n * H_);
+      for (int m = 0; m < MR_; m++)
+        for (int h = 0; h < H_; h++) X[(size_t)m * H_ + h] = ho_w_[(size_t)h * MR_ + m];
+      for (int h = 0; h < H_; h++) X[(size_t)MR_ * H_ + h] = f2bf(ho_b_[h]);
+      std::vector<uint16_t> P(packed_elems(n, H_));
+      pack_pairs(X.data(), n, H_, P.data());
+      std::vector<float*> Y(n);
+      for (int r0 = 0; r0 < VU_; r0 += RB) {
+        const int nr = std::min(RB, VU_ - r0), nr4 = (nr + 3) / 4 * 4;
+        for (int i = 0; i < n; i++) Y[i] = Yb.data() + (size_t)i * RB;
+        std::vector<uint16_t> tail;
+        const uint16_t* Wb = U + (size_t)r0 * H_;
+        if (nr4 != nr) {
+          tail.assign((size_t)nr4 * H_, 0);
+          std::memcpy(tail.data(), Wb, (size_t)nr * H_ * 2);
+          Wb = tail.data();
+        }
+        GJob j{Wb, nr4, H_, n, P.data(), Y.data()};
+        run_gemm(*pool_, &j, 1, 16);
+        uint16_t* Fo = q8_ ? fblk.data() : F + (size_t)r0 * MR_;
+        for (int r = 0; r < nr; r++) {
+          for (int m = 0; m < MR_; m++) Fo[(size_t)r * MR_ + m] = f2bf(Yb[(size_t)m * RB + r]);
+          fc_[r0 + r] = Yb[(size_t)MR_ * RB + r];
+        }
+        if (q8_) quant_rows(*pool_, F_, fblk.data(), r0, nr);
+        ok = ok && fwrite(Fo, 2, (size_t)nr * MR_, f) == (size_t)nr * MR_;
       }
-      GJob j{Wb, nr4, H_, n, P.data(), Y.data()};
-      run_gemm(*pool_, &j, 1, 16);
-      uint16_t* Fo = q8_ ? fblk.data() : F + (size_t)r0 * MR_;
-      for (int r = 0; r < nr; r++) {
-        for (int m = 0; m < MR_; m++) Fo[(size_t)r * MR_ + m] = f2bf(Yb[(size_t)m * RB + r]);
-        fc_[r0 + r] = Yb[(size_t)MR_ * RB + r];
+      munmap(map, sb.st_size);
+    } else {
+      std::vector<float> fx((size_t)n * H_);
+      for (int m = 0; m < MR_; m++)
+        for (int h = 0; h < H_; h++) fx[(size_t)m * H_ + h] = bf16_to_f32(ho_w_[(size_t)h * MR_ + m]);
+      for (int h = 0; h < H_; h++) fx[(size_t)MR_ * H_ + h] = ho_b_[h];
+      std::vector<XBuf> xb(n);
+      std::vector<const XQ*> xq(n);
+      std::vector<const float*> xf(n);
+      for (int i = 0; i < n; i++) {
+        xb[i].init(H_, Prec::I8);
+        xb[i].prep(fx.data() + (size_t)i * H_, H_);
+        xq[i] = &xb[i].q;
+        xf[i] = fx.data() + (size_t)i * H_;
       }
-      if (q8_) quant_rows(*pool_, F_, fblk.data(), r0, nr);
-      ok = ok && fwrite(Fo, 2, (size_t)nr * MR_, f) == (size_t)nr * MR_;
+      for (int r0 = 0; r0 < VU_; r0 += RB) {
+        const int nr = std::min(RB, VU_ - r0);
+        parallel_for(*pool_, (nr + 31) / 32, [&](int bi) {
+          const int a = r0 + bi * 32, b = std::min(r0 + nr, a + 32);
+          std::vector<float*> ys(n);
+          for (int i = 0; i < n; i++) ys[i] = Yb.data() + (size_t)i * RB + (a - r0);
+          mv_multi(*o_.head, a, b, xq.data(), xf.data(), n, ys.data(), false);
+        });
+        uint16_t* Fo = q8_ ? fblk.data() : F + (size_t)r0 * MR_;
+        for (int r = 0; r < nr; r++) {
+          for (int m = 0; m < MR_; m++) Fo[(size_t)r * MR_ + m] = f2bf(Yb[(size_t)m * RB + r]);
+          fc_[r0 + r] = Yb[(size_t)MR_ * RB + r];
+        }
+        if (q8_) quant_rows(*pool_, F_, fblk.data(), r0, nr);
+        ok = ok && fwrite(Fo, 2, (size_t)nr * MR_, f) == (size_t)nr * MR_;
+      }
     }
-    munmap(map, sb.st_size);
     ok = ok && fwrite(fc_.data(), 4, VU_, f) == (size_t)VU_;
     if (f) ok = fclose(f) == 0 && ok;
     if (ok) rename(tmp.c_str(), o_.fold.c_str());
@@ -693,20 +736,33 @@ void InkDraft::block(int p, const float* emb) {
     for (int s = 0; s < B; s++) v[s] = base + (size_t)s * ld;
     return v;
   };
-  std::vector<uint16_t> P1(packed_elems(B, H)), P2(packed_elems(B, std::max(QD, I_)));
+  auto c_ptrs = [&](const float* base, int ld) {
+    std::vector<const float*> v(B);
+    for (int s = 0; s < B; s++) v[s] = base + (size_t)s * ld;
+    return v;
+  };
+  const bool gpu_blk = o_.gpu && q8_ && o_.gpu->dec_ready();
+  std::vector<uint16_t> P1(gpu_blk ? 0 : packed_elems(B, H)), P2(gpu_blk ? 0 : packed_elems(B, std::max(QD, I_)));
   for (int li = 0; li < 3; li++) {
     const Layer& W = L_[li];
     if (li == 0) resid_ = x_;
     else
       for (size_t i = 0; i < resid_.size(); i++) resid_[i] = bfr(resid_[i] + x_[i]);
     for (int s = 0; s < B; s++) rms_bf(resid_.data() + (size_t)s * H, W.ln_in.data(), H, eps_, hn_.data() + (size_t)s * H);
-    packf(hn_.data(), B, H, P1.data());
     {
       auto yq = ptrs(q_.data(), QD), yk = ptrs(k_.data(), KVD), yv = ptrs(v_.data(), KVD);
-      GJob j[3] = {{W.q, QD, H, B, P1.data(), yq.data()}, {W.k, KVD, H, B, P1.data(), yk.data()}, {W.v, KVD, H, B, P1.data(), yv.data()}};
-      if (q8_)
-        for (int m = 0; m < 3; m++) j[m].q = &W.wq[m], j[m].X = hn_.data();
-      run_gemm(*pool_, j, 3);
+      auto xh = c_ptrs(hn_.data(), H);
+      GpuHalf::DecMatJob dj[3] = {{&W.wq[0], QD, xh.data(), yq.data()},
+                                  {&W.wq[1], KVD, xh.data(), yk.data()},
+                                  {&W.wq[2], KVD, xh.data(), yv.data()}};
+      if (!gpu_blk || !o_.gpu->dec_mats_run(B, dj, 3)) {
+        if (P1.empty()) P1.resize(packed_elems(B, H));
+        packf(hn_.data(), B, H, P1.data());
+        GJob j[3] = {{W.q, QD, H, B, P1.data(), yq.data()}, {W.k, KVD, H, B, P1.data(), yk.data()}, {W.v, KVD, H, B, P1.data(), yv.data()}};
+        if (q8_)
+          for (int m = 0; m < 3; m++) j[m].q = &W.wq[m], j[m].X = hn_.data();
+        run_gemm(*pool_, j, 3);
+      }
     }
     bfr_n(q_.data(), q_.size());
     bfr_n(k_.data(), k_.size());
@@ -737,32 +793,47 @@ void InkDraft::block(int p, const float* emb) {
       X.sc = &scs;
       pool_->run(phase_attn_b, &X);
     }
-    packf(ao_.data(), B, QD, P2.data());
     {
       auto ya = ptrs(att_.data(), H);
-      GJob j{W.o, H, QD, B, P2.data(), ya.data()};
-      if (q8_) j.q = &W.wq[3], j.X = ao_.data();
-      run_gemm(*pool_, &j, 1);
+      auto xao = c_ptrs(ao_.data(), QD);
+      GpuHalf::DecMatJob dj{&W.wq[3], H, xao.data(), ya.data()};
+      if (!gpu_blk || !o_.gpu->dec_mats_run(B, &dj, 1)) {
+        if (P2.empty()) P2.resize(packed_elems(B, std::max(QD, I_)));
+        packf(ao_.data(), B, QD, P2.data());
+        GJob j{W.o, H, QD, B, P2.data(), ya.data()};
+        if (q8_) j.q = &W.wq[3], j.X = ao_.data();
+        run_gemm(*pool_, &j, 1);
+      }
     }
     for (size_t i = 0; i < resid_.size(); i++) resid_[i] = bfr(resid_[i] + bfr(att_[i]));
     for (int s = 0; s < B; s++) rms_bf(resid_.data() + (size_t)s * H, W.ln_post.data(), H, eps_, hn_.data() + (size_t)s * H);
-    packf(hn_.data(), B, H, P1.data());
     {
       auto yg = ptrs(gg_.data(), I_), yu = ptrs(uu_.data(), I_);
-      GJob j[2] = {{W.g, I_, H, B, P1.data(), yg.data()}, {W.u, I_, H, B, P1.data(), yu.data()}};
-      if (q8_) j[0].q = &W.wq[4], j[1].q = &W.wq[5], j[0].X = j[1].X = hn_.data();
-      run_gemm(*pool_, j, 2);
+      auto xh = c_ptrs(hn_.data(), H);
+      GpuHalf::DecMatJob dj[2] = {{&W.wq[4], I_, xh.data(), yg.data()}, {&W.wq[5], I_, xh.data(), yu.data()}};
+      if (!gpu_blk || !o_.gpu->dec_mats_run(B, dj, 2)) {
+        if (P1.empty()) P1.resize(packed_elems(B, H));
+        packf(hn_.data(), B, H, P1.data());
+        GJob j[2] = {{W.g, I_, H, B, P1.data(), yg.data()}, {W.u, I_, H, B, P1.data(), yu.data()}};
+        if (q8_) j[0].q = &W.wq[4], j[1].q = &W.wq[5], j[0].X = j[1].X = hn_.data();
+        run_gemm(*pool_, j, 2);
+      }
     }
     for (size_t i = 0; i < act_.size(); i++) {
       const float g = bfr(gg_[i]), u = bfr(uu_[i]);
       act_[i] = bfr(g * (1.f / (1.f + std::exp(-g))) * u);
     }
-    packf(act_.data(), B, I_, P2.data());
     {
       auto yx = ptrs(x_.data(), H);
-      GJob j{W.d, H, I_, B, P2.data(), yx.data()};
-      if (q8_) j.q = &W.wq[6], j.X = act_.data();
-      run_gemm(*pool_, &j, 1);
+      auto xac = c_ptrs(act_.data(), I_);
+      GpuHalf::DecMatJob dj{&W.wq[6], H, xac.data(), yx.data()};
+      if (!gpu_blk || !o_.gpu->dec_mats_run(B, &dj, 1)) {
+        if (P2.empty()) P2.resize(packed_elems(B, std::max(QD, I_)));
+        packf(act_.data(), B, I_, P2.data());
+        GJob j{W.d, H, I_, B, P2.data(), yx.data()};
+        if (q8_) j.q = &W.wq[6], j.X = act_.data();
+        run_gemm(*pool_, &j, 1);
+      }
     }
     bfr_n(x_.data(), x_.size());
   }
@@ -904,31 +975,40 @@ int InkDraft::draft(int32_t tok, const float* emb, int max, float thr, int32_t* 
         const int n = j == 1 ? 1 : max - 1;
         Weight hv = *o_.head;
         hv.rows = VU_;
-        std::vector<const XQ*> xq(n);
         std::vector<const float*> xf(n);
         std::vector<float*> y(n);
         for (int i = 0; i < n; i++) {
-          const float* hj = hfin_.data() + (size_t)(j + i) * H_;
-          hx_[i].prep(hj, H_);
-          xq[i] = &hx_[i].q;
-          xf[i] = hj;
+          xf[i] = hfin_.data() + (size_t)(j + i) * H_;
           y[i] = hl_.data() + (size_t)(j - 1 + i) * VU_;
         }
-        const XQB* pb = nullptr;
-        if (n >= 6 && o_.prec == Prec::I16) {
-          hxb_.reserve(H_, n);
-          for (int i = 0; i < n; i++) xqb_set_from(hxb_, i, hx_[i].q);
-          xqb_pad(hxb_);
-          pb = &hxb_;
+        GpuHalf::DecMatJob dhj{&hv, VU_, xf.data(), y.data()};
+        if (!o_.gpu || !o_.gpu->dec_supports(hv) || !o_.gpu->dec_mats_run(n, &dhj, 1)) {
+          std::vector<const XQ*> xq(n);
+          for (int i = 0; i < n; i++) {
+            hx_[i].prep(xf[i], H_);
+            xq[i] = &hx_[i].q;
+          }
+          const XQB* pb = nullptr;
+          if (n >= 6 && o_.prec == Prec::I16) {
+            hxb_.reserve(H_, n);
+            for (int i = 0; i < n; i++) xqb_set_from(hxb_, i, hx_[i].q);
+            xqb_pad(hxb_);
+            pb = &hxb_;
+          }
+          JobN jn{&hv, n, xq.data(), xf.data(), y.data(), pb};
+          run_rows_n(*pool_, &jn, 1, 64);
         }
-        JobN jn{&hv, n, xq.data(), xf.data(), y.data(), pb};
-        run_rows_n(*pool_, &jn, 1, 64);
         nb = j - 1 + n;
         if (n > 1) n_head_batched++;
       }
-      if (q8_) latq_.prep(lat.data(), MR_);
-      Job jf{&F_, qreg_ ? &latq_.q : nullptr, lat.data(), lg};
-      run_rows(*pool_, &jf, 1, 512);
+      const float* lx = lat.data();
+      float* ly = lg;
+      GpuHalf::DecMatJob dfj{&F_, VU_, &lx, &ly};
+      if (!o_.gpu || !o_.gpu->dec_supports(F_) || !o_.gpu->dec_mats_run(1, &dfj, 1)) {
+        if (q8_) latq_.prep(lat.data(), MR_);
+        Job jf{&F_, qreg_ ? &latq_.q : nullptr, lat.data(), lg};
+        run_rows(*pool_, &jf, 1, 512);
+      }
     }
     int32_t id;
     const float pr = o_.exact ? pick(lg, nullptr, lg, nullptr, &id) : pick(lg, hl_.data() + (size_t)(j - 1) * VU_, lg, fc_.data(), &id);

@@ -1,6 +1,6 @@
 """Qwen3.8-Flash-Next's chat format: the generic module (python/serve/generic/chat_format.py: the folder's own tokenizer,
 chat_template.jinja and tokenizer_config.json response_template, nothing model-specific in code), with the release's
-reasoning switches. The template (a Qwen3.6 ChatML template with Qwen3-Coder XML tool calls) takes reasoning_effort
+reasoning switches. The template (a Qwen4 ChatML template with Qwen3-Coder XML tool calls) takes reasoning_effort
 xhigh (its default), medium or low and states it at the start of the system prompt; enable_thinking=false turns thinking
 off. A request's reasoning_effort (or reasoning.effort, what OpenCode sends for a reasoning variant) maps onto those as
 the MLX reference implementation mapped it: high -> xhigh, minimal -> low, none -> thinking

@@ -16,7 +16,20 @@ static const char* PUBLISHED_DEFAULTS = R"JSON({
    ]
   },
   "drafting": {
-   "cost_prior": null
+   "cost_prior": {
+    "measured": "Base M4 calibrated multi-vector verify() curve (results/mac_180b_510b_calibrated_2026-12-20.json)",
+    "pass_ms_over_step_ms": [
+     0,
+     1.0,
+     1.27,
+     1.61,
+     1.84,
+     2.16,
+     2.48,
+     2.79,
+     3.09
+    ]
+   }
   },
   "modes": {
    "exact": {
@@ -92,7 +105,20 @@ static const char* PUBLISHED_DEFAULTS = R"JSON({
    ]
   },
   "drafting": {
-   "cost_prior": null
+   "cost_prior": {
+    "measured": "Base M4 16GB fast mv_nvfp4_multi_i8 verify-bench (results/mac_inkling_unified_v5_2026-12-20.json)",
+    "pass_ms_over_step_ms": [
+     0,
+     1.0,
+     1.6,
+     2.04,
+     2.28,
+     2.76,
+     3.25,
+     3.71,
+     4.18
+    ]
+   }
   },
   "modes": {
    "exact": {
@@ -249,14 +275,27 @@ static const char* PUBLISHED_DEFAULTS = R"JSON({
    ]
   },
   "drafting": {
-   "cost_prior": null
+   "cost_prior": {
+    "measured": "Base M4 16GB verify-bench calibrated for qwen4_exp (results/mac_180b_510b_calibrated_2026-12-20.json)",
+    "pass_ms_over_step_ms": [
+     0,
+     1.0,
+     1.27,
+     1.61,
+     1.84,
+     2.16,
+     2.48,
+     2.79,
+     3.09
+    ]
+   }
   },
   "modes": {
    "exact": {
     "engine": "lossless"
    },
    "fast": {
-    "engine": "approx:drop:w=0.12:mass=0.13:late=-1:beta=0.35:depth=1:unbiasw=1:dynk=0.72"
+    "engine": "approx:drop:w=0.12:mass=0.13:late=-1:beta=0.15:depth=1:unbiasw=1:dynk=0.80"
    }
   },
   "prefill": {
@@ -307,7 +346,6 @@ static const char* PUBLISHED_DEFAULTS = R"JSON({
  },
  "qwen4_moe": {
   "defaults": {
-   "carried": "carried from Qwen3.6-35B-A3B's published manifest (python/convert/qwen3_5_moe/moved-store.json, where its measurements are); not measured on this model",
    "cross_token": null,
    "eviction": "auto",
    "names": {
@@ -323,28 +361,28 @@ static const char* PUBLISHED_DEFAULTS = R"JSON({
   },
   "drafting": {
    "cost_prior": {
-    "measured": "base M4 MacBook Pro 16 GB, exact mode, 6.6 GB expert cache, 200-token greedy runs on a prose, a code and a chat prompt: compute of a verify pass of n positions over a plain step's (dmeng --verify-bench, warm cache: 1.04/1.33/1.72/2.11/2.76 at n = 1..5; 6..8 extrapolated), and a pass's wait for reads over a plain step's (dmeng --draft head --draft-fixed 1, verify names none: 4.9/4.5/4.6 at n = 2, 6.2/5.5/5.9 at n = 3; 4..8 extrapolated)",
+    "measured": "Base M4 16GB Prec::I8 verify-bench (results/mac_q4_verify_v4_2026-12-16.json & mac_q4_unified_v6_2026-12-20.json)",
     "pass_ms_over_step_ms": [
      0,
      1.0,
-     1.33,
-     1.72,
-     2.11,
-     2.6,
-     3.05,
-     3.5,
-     3.95
+     1.27,
+     1.61,
+     1.84,
+     2.16,
+     2.48,
+     2.79,
+     3.09
     ],
     "wait_over_step_wait": [
      0,
      1.0,
-     4.6,
-     5.9,
-     7.2,
-     8.5,
-     9.8,
-     11.1,
-     12.4
+     1.6,
+     2.1,
+     2.5,
+     3.0,
+     3.4,
+     3.8,
+     4.2
     ]
    },
    "head_rule": "cost"
@@ -354,7 +392,7 @@ static const char* PUBLISHED_DEFAULTS = R"JSON({
     "engine": "lossless"
    },
    "fast": {
-    "engine": "approx:drop:w=0.15:beta=0.35:depth=1:unbiasw=1:dynk=0.72"
+    "engine": "approx:drop:w=0.15:beta=0.15:depth=1:unbiasw=1:dynk=0.80"
    }
   },
   "prefill": {
@@ -377,7 +415,6 @@ static const char* PUBLISHED_DEFAULTS = R"JSON({
   "profiles": {
    "mac": {
     "cache": "auto",
-    "carried": "carried from Qwen3.6-35B-A3B's published manifest (python/convert/qwen3_5_moe/moved-store.json, where its measurements are); not measured on this model",
     "drafts": {
      "head": true,
      "lookup": false,
@@ -409,7 +446,6 @@ static const char* PUBLISHED_DEFAULTS = R"JSON({
    },
    "phone": {
     "cache": "slab",
-    "carried": "carried from Qwen3.6-35B-A3B's published manifest (python/convert/qwen3_5_moe/moved-store.json, where its measurements are); not measured on this model",
     "drafts": {
      "head": false,
      "lookup": false
@@ -439,7 +475,6 @@ static const char* PUBLISHED_DEFAULTS = R"JSON({
    },
    "phone-small": {
     "cache": "slab",
-    "carried": "carried from Qwen3.6-35B-A3B's published manifest (python/convert/qwen3_5_moe/moved-store.json, where its measurements are); not measured on this model",
     "ctx": {
      "positions": 16384
     },

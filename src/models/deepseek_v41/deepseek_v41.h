@@ -112,6 +112,10 @@ struct Flash final : Model {
   // chunk are those of single steps.
   PrefillOpts po;
   GpuShare gpu;  // Metal GPU prefill split (GpuGemm exact / GpuHalf fast) for resident projections
+  int gpu_decode = -1;
+  bool gpu_dec_tried = false;
+  GpuHalf* step_gh = nullptr;
+  GpuHalf* dec_gpu(int n = 1);
   GpuSplitAcct gacct;
   bool pf_fast = false, pf_verify = false;
   struct Span;   // the span's per-position arrays and the sub-chunk's scratch (deepseek_v41.cpp)
@@ -119,7 +123,7 @@ struct Flash final : Model {
   long n_chunks = 0;
   double pf_ms_attn = 0, pf_ms_moe = 0, pf_ms_dense = 0;  // the batched pass's wall ms by part (the prefill JSON)
   static constexpr int TMAX = 8;  // a verify pass's positions at most (Model::verify)
-  static constexpr int VER_PACK = 6;  // a verify pass: the packed kernels (projections, experts) from this many positions
+  static constexpr int VER_PACK = 9;  // a verify pass: the packed kernels (projections, experts) from this many positions
   struct Ver {
     bool live = false;
     int n = 0, pos0 = 0;
@@ -127,6 +131,8 @@ struct Flash final : Model {
     std::vector<float> lg;     // [TMAX][vocab] every position's logits
     std::vector<int64_t> hist; // [TMAX + 1][ng - 1] the Engram history before each position (and after the last)
     std::vector<float> embs;   // [TMAX][H] the embedding rows (the routers' `emb` of the last kept position)
+    std::vector<float> fx;     // [TMAX][H] post-final-norm hidden states for DFlash context cache
+    std::vector<float> df_tap; // [TMAX][n_tap][H]
     int best[TMAX] = {-1, -1, -1, -1, -1, -1, -1, -1};  // the screened head's argmax per position (-1: the full head's)
     double passes = 0, positions = 0, rollbacks = 0, res_bytes = 0, head_bytes = 0;
     double hb_last = 0;        // the last pass's full-head bytes (counted in Core::t.bytes_res; 0 when screened)
@@ -151,6 +157,21 @@ struct Flash final : Model {
   const float* logits_at(int i) const override;
   const std::vector<float>& logits() const override { return output; }
   const float* router_emb() const override { return emb.data(); }
+  const float* final_hidden(int i = -1) const override;
+  void set_dflash_taps(const std::vector<int>& tap_ids) override {
+    df_taps = tap_ids;
+    df_tap_step.assign(df_taps.size() * H, 0.f);
+  }
+  const float* dflash_tap(int i = -1) const override;
+  int dflash_prefill_count() const override { return df_pf_n; }
+  const float* dflash_prefill_tap(int i) const override {
+    return i >= 0 && i < df_pf_n && !df_taps.empty() ? df_pf_tap.data() + size_t(i) * df_taps.size() * H : nullptr;
+  }
+  bool embed_row(int32_t tok, float* out) const override;
+  int head_argmax(const float* h, float* conf = nullptr) override;
+  std::vector<float> head_in, df_tap_step, df_pf_tap;
+  std::vector<int> df_taps;
+  int df_pf_n = 0;
   bool set_option(const std::string& name, const std::string& value, std::string& err) override;
   std::string stats_json(int ntok) const override;
   void reset_stats() override;

@@ -17,7 +17,9 @@
 #include <string>
 #include <vector>
 
+#include "dmeng/dflash.h"
 #include "dmeng/draft.h"
+#include "dmeng/model.h"
 #include "dmeng/lm.h"
 
 namespace dm {
@@ -149,13 +151,22 @@ class PrefixCache {
 struct PrefixTarget : DraftTarget {
   PrefixCache& pc;
   LM& lm;
+  DFlashSource* dfp = nullptr;
+  const Model* mp = nullptr;
   PrefixTarget(PrefixCache& p, LM& l) : pc(p), lm(l) {}
   int pos() const override { return lm.pos(); }
-  void step(int id) override { pc.step(id, nullptr); }
+  void step(int id) override {
+    pc.step(id, nullptr);
+    if (dfp && mp) dfp->push_ctx(mp->dflash_tap(-1));
+  }
   const float* logits() const override { return pc.logits(); }
   bool verify(const int* ids, int n) override { return pc.verify(ids, n); }
   const float* logits_at(int i) const override { return pc.logits_at(i); }
-  void commit(int a) override { pc.commit(a); }
+  void commit(int a) override {
+    pc.commit(a);
+    if (dfp && mp)
+      for (int i = 0; i < a; i++) dfp->push_ctx(mp->dflash_tap(i));
+  }
 };
 
 }  // namespace dm

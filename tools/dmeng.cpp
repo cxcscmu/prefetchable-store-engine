@@ -769,14 +769,14 @@ int main(int argc, char** argv) {
     C.force = forced.data();
     C.force_n = hdr[0];
   }
-  // the screened head: on by default (Qwen3.6) where it is exact and nothing needs every logit: greedy decoding without
+  // the screened head: on by default (Qwen4) where it is exact and nothing needs every logit: greedy decoding without
   // drafting or the verify check, or top-k sampling with k <= 64; --fast-head 0 = the full head, 1 / 2 asked explicitly
   // (2 also checks every token against the full head)
   const bool fh_auto = a.fast_head < 0;
   if (fh_auto) a.fast_head = 1;  // every family's own set_option says whether it can (a model without one keeps the full head)
   // (drafting too: plain steps and verify passes then screen the same way; the verify check compares the full logits
   // unless --fast-head is given, then the screened ones)
-  const bool fh_greedy_ok = a.temp <= 0 && a.draft_check.empty() && (a.verify_check <= 0 || !fh_auto);
+  const bool fh_greedy_ok = a.temp <= 0 && a.draft_check.empty() && (a.dump_logits.empty() || !fh_auto) && (a.verify_check <= 0 || !fh_auto);
   bool head_topk = a.fast_head > 0 && a.temp > 0 && a.top_k > 0 && a.top_k <= 64;
   if (a.fast_head > 0 && (fh_greedy_ok || head_topk) && a.teacher.empty()) {
     std::string e2;
@@ -1306,10 +1306,12 @@ int main(int argc, char** argv) {
     if (!df_file.empty()) {
       std::string e2;
       if (!df.load(df_file, mi.hidden, C.pool.get(), e2)) return die("dflash", e2);
-      df.hidden = [&]() { return M->final_hidden(-1); };
+      M->set_dflash_taps(df.tap_ids);
+      df.hidden = [&]() { return M->dflash_tap(-1); };
       df.embed = [&](int32_t t, float* o) { return M->embed_row(t, o); };
       df.head = [&](const float* z, float* c) { return M->head_argmax(z, c); };
       df.est = [&](int n) { return dr.est_whole(n); };
+      df.prefetch = [&](int l, const int32_t* pk, int k) { for (int i = 0; i < k; i++) C.cache.name(l, pk[i], false, C.ra_reserve); };
       dr.extra.push_back(&df);
       if (dr.o.mode == "none") dr.o.mode = "lookup";
       if (dr.o.max < df.block_len - 1) dr.o.max = std::min(7, df.block_len - 1);
@@ -1386,8 +1388,14 @@ int main(int argc, char** argv) {
         record();
       }
     }
-    if (df_file.empty() == false) {
-      if (const float* hf = M->final_hidden(-1); hf && df.n_tap == 1) df.push_ctx(hf);
+    if (!df_file.empty()) {
+      const int npf = M->dflash_prefill_count();
+      if (npf > 0) {
+        for (int i = 0; i < npf; i++)
+          if (const float* hf = M->dflash_prefill_tap(i); hf) df.push_ctx(hf);
+      } else if (const float* hf = M->dflash_tap(-1); hf) {
+        df.push_ctx(hf);
+      }
     }
     const double prefill_s = ms_since(tp) / 1000;
     if (!a.dump_logits.empty()) {  // --dump-logits F (generation): the logits after the prompt, float32 (the first token's)
@@ -1437,7 +1445,7 @@ int main(int argc, char** argv) {
       void step(int id) override {
         M.step(S, id, w);
         if (li) *li = -1;
-        if (dfp && dfp->n_tap == 1) dfp->push_ctx(M.final_hidden(-1));
+        if (dfp) dfp->push_ctx(M.dflash_tap(-1));
       }
       const float* logits() const override { return M.logits().data(); }
       bool verify(const int* ids, int n) override { return M.verify(S, (const int32_t*)ids, n, w); }
@@ -1445,14 +1453,16 @@ int main(int argc, char** argv) {
       void commit(int a2) override {
         M.commit(S, a2);
         if (li) *li = a2 - 1;
-        if (dfp && dfp->n_tap == 1)
-          for (int i = 0; i < a2; i++) dfp->push_ctx(M.final_hidden(i));
+        if (dfp)
+          for (int i = 0; i < a2; i++) dfp->push_ctx(M.dflash_tap(i));
       }
     } tgt(*M, *S, want);
     tgt.li = &light_li;
     if (!df_file.empty()) tgt.dfp = &df;
     std::string vcheck_json;
     if (a.verify_check > 0) {
+      std::string dummy_err;
+      M->set_option("gpu_decode", "0", dummy_err);  // keep bit-identical CPU I16 verify parity check
       // reference: N single steps from the state after the prompt; then the same tokens through verify passes
       std::vector<uint8_t> f0(M->fixed_bytes(*S)), p0(M->pos_bytes() * (size_t)S->pos);
       const int pp = S->pos;

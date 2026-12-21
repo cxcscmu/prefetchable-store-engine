@@ -181,42 +181,6 @@ bool put_mat(Ctx& c, const std::string& name, const std::string& key, Rule rule,
   return cal ? put_q4_cal(c, *cal, *used, name, key) : put_q(c, name, key, rule, bits, bits == 4 ? ".q4" : ".q");
 }
 
-bool resident_qwen3_5_moe(Ctx& c, const Manifest& m, Rule F, int bits, const SafeTensors* cal = nullptr,
-                          std::set<std::string>* used = nullptr) {
-  const std::string P = "model.language_model.";
-  // every affine matrix of the 8-bit recipe at `bits` (the call sites below pass bits and the suffix through this);
-  // with a calibrated export, its codes / scales / biases instead of today's quantiser; a mixed file's kept ones at 8
-  auto put_q = [&](Ctx& cc, const std::string& name, const std::string& key, Rule rule) { return put_mat(cc, name, key, rule, bits, cal, used); };
-  for (int L = 0; L < m.physical_layers; L++) {
-    std::string p = P + "layers." + std::to_string(L) + ".", s = std::to_string(L) + ".";
-    if (!put_f32(c, s + "ln_in", p + "input_layernorm.weight", true) || !put_f32(c, s + "ln_post", p + "post_attention_layernorm.weight", true))
-      return false;
-    if (m.layer_types[L] == 'L') {
-      std::string a = p + "linear_attn.";
-      const StTensor* cw = need(c, a + "conv1d.weight");
-      if (!cw) return false;
-      if (!put_q(c, s + "qkv", a + "in_proj_qkv.weight", F) || !put_q(c, s + "z", a + "in_proj_z.weight", F) ||
-          !put_bf16(c, s + "a", a + "in_proj_a.weight") || !put_bf16(c, s + "b", a + "in_proj_b.weight") ||
-          !put_f32(c, s + "conv", a + "conv1d.weight", false, {cw->shape[0], cw->shape[2]}) || !put_f32(c, s + "A_log", a + "A_log") ||
-          !put_f32(c, s + "dt_bias", a + "dt_bias") || !put_f32(c, s + "gnorm", a + "norm.weight") ||
-          !put_q(c, s + "o", a + "out_proj.weight", F))
-        return false;
-    } else {
-      std::string a = p + "self_attn.";
-      if (!put_q(c, s + "q", a + "q_proj.weight", F) || !put_q(c, s + "k", a + "k_proj.weight", F) ||
-          !put_q(c, s + "v", a + "v_proj.weight", F) || !put_q(c, s + "o", a + "o_proj.weight", F) ||
-          !put_f32(c, s + "qn", a + "q_norm.weight", true) || !put_f32(c, s + "kn", a + "k_norm.weight", true))
-        return false;
-    }
-    std::string mm = p + "mlp.";
-    if (!put_bf16(c, s + "router", mm + "gate.weight") || !put_q(c, s + "sg", mm + "shared_expert.gate_proj.weight", F) ||
-        !put_q(c, s + "su", mm + "shared_expert.up_proj.weight", F) || !put_q(c, s + "sd", mm + "shared_expert.down_proj.weight", F) ||
-        !put_bf16(c, s + "shgate", mm + "shared_expert_gate.weight"))
-      return false;
-  }
-  return put_f32(c, "norm", P + "norm.weight", true) && put_q(c, "head", "lm_head.weight", F);
-}
-
 bool resident_inkling2_loop(Ctx& c, const Manifest& m, Rule B, int bits = 8, const SafeTensors* cal = nullptr,
                             std::set<std::string>* used = nullptr) {
   const std::string P = "model.llm.";
@@ -491,8 +455,8 @@ bool derive_resident(const Manifest& m, const std::string& out_path, DeriveStats
   SafeTensors cal;
   std::set<std::string> used;
   if (!calibrated.empty()) {
-    if (bits != 4 || (m.family != "qwen3_5_moe" && m.family != "inkling2_loop" && m.family != "qwen4_exp" && m.family != "qwen4_moe")) {
-      err = "a calibrated resident is defined for qwen3_5_moe, inkling2_loop, qwen4_exp and qwen4_moe at 4 bits only";
+    if (bits != 4 || (m.family != "inkling2_loop" && m.family != "qwen4_exp" && m.family != "qwen4_moe")) {
+      err = "a calibrated resident is defined for inkling2_loop, qwen4_exp and qwen4_moe at 4 bits only";
       return false;
     }
     if (!cal.open(calibrated, err)) return false;
@@ -518,12 +482,10 @@ bool derive_resident(const Manifest& m, const std::string& out_path, DeriveStats
     c.keep_hits.assign(keep.size(), 0);
   }
   bool ok;
-  if (m.family == "qwen3_5_moe" || m.family == "inkling2_loop" || m.family == "qwen4_exp" || m.family == "qwen4_moe") {
+  if (m.family == "inkling2_loop" || m.family == "qwen4_exp" || m.family == "qwen4_moe") {
     if (bits == 4) w.cfg("resident_bits", "4");
     if (mixed) w.cfg("resident_keep_8bit", joined(keep));
-    if (m.family == "qwen3_5_moe") {
-      ok = resident_qwen3_5_moe(c, m, rule, bits, calibrated.empty() ? nullptr : &cal, &used);
-    } else if (m.family == "qwen4_exp" || m.family == "qwen4_moe") {
+    if (m.family == "qwen4_exp" || m.family == "qwen4_moe") {
       ok = resident_qwen4_exp(c, m, rule, bits, calibrated.empty() ? nullptr : &cal, &used);
     } else {
       ok = resident_inkling2_loop(c, m, rule, bits, calibrated.empty() ? nullptr : &cal, &used);
@@ -705,8 +667,8 @@ bool derive_router(const std::string& path, const std::string& out_path, int bit
     err = path + ": no router metadata";
     return false;
   }
-  if (split && fam != "qwen3_5_moe") {
-    err = "split router files exist for qwen3_5_moe only";
+  if (split) {
+    err = "split router files are not used in the unified release";
     return false;
   }
   auto T = [&](const std::string& k) { return npz ? zn.find(k) : z.find(k); };

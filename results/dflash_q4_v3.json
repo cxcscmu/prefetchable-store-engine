@@ -1,0 +1,18 @@
+{
+  "family": "qwen4_moe",
+  "model": "Qwen/Qwen4-35B-A3B",
+  "hidden": 2048,
+  "heads": 16,
+  "inter": 2048,
+  "layers": 3,
+  "block": 8,
+  "tap_ids": [
+    -1
+  ],
+  "with_union": true,
+  "n_moe": 40,
+  "n_exp": 256,
+  "final_tau": 1.098,
+  "acc0": 0.0977,
+  "bytes": 226557997
+}
