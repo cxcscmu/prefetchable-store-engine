@@ -100,7 +100,11 @@ static double pread_batch_4t(int fd, const std::vector<ReadReq>& reqs) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  const char* src_path = argc > 1 ? argv[1] : "/Users/jalenluorion/Documents/research-playground/deep-memory/local/q4/hub/store/layer_00.bin";
+  if (argc < 2) {
+    fprintf(stderr, "usage: %s STORE_LAYER_BIN\n", argv[0]);
+    return 2;
+  }
+  const char* src_path = argv[1];
   const char* tmp_path = "/tmp/dmeng_2plane_test.bin";
 
   int fd_src = open(src_path, O_RDONLY);

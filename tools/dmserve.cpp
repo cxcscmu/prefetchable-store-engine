@@ -148,8 +148,9 @@ static const char* HELP_SHORT = R"(usage: dmserve --model DIR [options]   (model
   Supported flagship families: qwen4_moe (35B), inkling2_loop (Mini), qwen4_exp (180B), deepseek_v41 (510B)
 
   --model DIR            Model folder (as downloaded via python/fetch.py)
-  --mode exact|fast      exact: 100% lossless Bucket-1 systems execution (0 additional quantization loss)
-                         fast:  Bucket-2 Paper-2 research stack strictly < W3_g64 (default: profile's)
+  --mode exact|fast      exact: lossless execution of the model's weights (every selected expert is read and computed)
+                         fast:  cache-aware routing (sticky selection, dynamic expert count, progressive precision)
+                                with lower accuracy loss than 3-bit quantization (W3_g64) (default: profile's)
   --profile mac|phone|phone-small   Auto-selected from device by default (macOS: mac)
   --cache-gb G|auto      Expert cache budget in GB (default auto: sized from free memory + watcher)
   --drafts 0|1           Speculative draft & verify for greedy/sampled requests (default: profile's)

@@ -80,8 +80,8 @@ resolved setting, one set of counters.
   1 to 8 tokens, each the token `dm_sample` gives over the caller's history at that place (without drafting it is
   `dm_step` then `dm_sample`); `dm_set_draft_fragments` gives the fragments; `run:draft-cost=FILE|none` (default under
   a profile: the profile's cache folder, as dmserve). `dm_step` stays plain decoding.
-- **Memory.** A verify pass keeps buffers for 8 positions (the 35B: a second copy of the recurrent state for the
-  rollback, and each position's logits; Inkling 2 Mini less; Qwen3.8-Flash-Next has no verify pass), allocated at the first pass and not shrunk by
+- **Memory.** A verify pass keeps buffers for 8 positions (Qwen4-35B-A3B / Qwen3.8-Flash-Next: a second copy of the recurrent state for the
+  rollback, and each position's logits; Inkling 2 Mini less), allocated at the first pass and not shrunk by
   a smaller `max`; the head adds its weights and state (Inkling 2 Mini: 0.64 GB of weights, results/ink_draft/DRAFT-HEAD.md). With
   drafting off none of it is allocated. On iOS the C API's slab rule gives drafting's memory out of the expert slab
   (a second fixed state and 8 positions' logits, plus the head's file: `policy.slab_rule.draft_reserve_gb`), so the

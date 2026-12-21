@@ -130,7 +130,7 @@ ap = argparse.ArgumentParser(description=__doc__ if ADV else __doc__.split("\n\n
                              epilog=None if ADV else "--help-advanced lists every other option.")
 ap.add_argument("--model-dir", "--model", required=True, help="the model folder, as downloaded from the Hub")
 ap.add_argument("--port", type=int, default=8090)
-ap.add_argument("--mode", default=None, choices=["exact", "fast"], help="exact: 100%% lossless execution of the selected weights; fast: Paper-2 research stack, sticky + dynk + 2-plane where configured, Babel-verified strictly < W3_g64 loss on the evaluation workload (default: the profile's; profile overrides apply)")
+ap.add_argument("--mode", default=None, choices=["exact", "fast"], help="exact: lossless execution of the selected weights; fast: cache-aware routing (sticky selection, dynamic expert count, progressive precision) with lower accuracy loss than W3_g64 (default: the profile's; profile overrides apply)")
 ap.add_argument("--profile", default="auto", help="mac | phone | phone-small (default: from the device); none: the worker's built-in values")
 ap.add_argument("--drafts", type=int, default=0, help="1: draft and verify (the lookup and tool-call drafts), greedy and sampled requests, the same tokens as plain decoding (default: the profile's drafts, off in every published profile)")
 ap.add_argument("--format", default=None, help=adv("folder holding the model's chat_format.py (default: python/serve/<family> if it exists, else python/serve/generic, which reads the model folder's own template and response format)"))

@@ -13,14 +13,13 @@ covers the training step.
 
 | file | what it makes |
 |---|---|
-| `router_qwen3_5_moe.py` | Qwen3.6-35B-A3B routers: `mlp_k1_h512` .. `mlp_k4_h512`, `linear_k1` .. `linear_k4` |
 | `router_inkling2_loop.py` | Inkling 2 Mini routers: `mlp_k1_h512` .. `mlp_k16_h512`, `linear_k2`, and the cross-token routers `xtok_s47_h512`, `xtok_s41_h512` |
 | `router_qwen4_moe.py` | Qwen4-35B-A3B routers: `mlp_k1_h512` .. `mlp_k4_h512`, `mlp_k2_h1024`, `mlp_k4_h1024`, `linear_k1` .. `linear_k4` (experimental, off by default: `fullple_*`, `xtok_s*`) |
 | `router_qwen4_exp.py` | Qwen3.8-Flash-Next routers (`mlp_k4`, published as `routers_k4.npz`); with `QUANT=1` the loss of the model as the store ships it (`results/flash_next/quantization_loss.json`) |
-| `q4c_qwen3_5_moe.py` | Qwen3.6-35B-A3B's calibrated 4-bit in-memory weights (source of `derived/resident_q4...bin`) |
 | `q4c_inkling2_loop.py` | Inkling 2 Mini's calibrated 4-bit in-memory weights (source of `derived/resident_q4...bin`) |
-| `draft_head_qwen3_5_moe.py` | Qwen3.6-35B-A3B's draft head (`draft/heads_lr_h2048.safetensors`, experimental) |
 | `draft_head_inkling2_loop.py` | Inkling 2 Mini's light draft head (not in the weight repository) |
+| `train_rescomp.py` | Compact resident residual compensator (`DMC1` `comp_*.bin`) |
+| `train_dflash.py` | 5-tap parallel block-diffusion drafter (`DMDF1` `dflash_*.dmdf1.bin`) |
 | `quantizers.py` | the store's and the engine's quantizers in PyTorch, and the store readers (used by `QUANT=1` and the 4-bit exporters) |
 | `export_routers.py` | a trainer's export to the published router files: float16 copy, router container, cross-token container, Flash-Next npz |
 | `_cli.py` | the command line shared by the scripts |
@@ -50,15 +49,13 @@ released routing at a.
 The router trainers build their training and held-out data themselves, from public Hugging Face datasets, and cache the
 tokenized windows (1024 tokens) in `RUN_DIR/data/<part>.pt`:
 
-- `router_qwen3_5_moe.py` and `router_inkling2_loop.py`: five parts of equal size, 120M tokens in all.
+- `router_qwen4_moe.py` and `router_inkling2_loop.py`: five parts of equal size, 120M tokens in all.
   `wiki` Salesforce/wikitext wikitext-103-raw-v1 (train / test); `web` HuggingFaceFW/fineweb-edu sample-10BT (held out
   by a hash of the document id); `chat` HuggingFaceH4/ultrachat_200k (train_sft / test_sft) in the model's chat template;
   `code` common-pile/stackv2_edu_filtered (19 shards over 15 languages, held out by a hash of the repository); `agent`
   NousResearch/hermes-function-calling-v1, nebius/SWE-rebench-openhands-trajectories and SWE-bench/SWE-smith-trajectories
   in the model's chat template with native tool calls (held out by a hash of the task id). The streamed sources are read
-  in their stream order, so the same configuration gives the same windows as long as the datasets are unchanged.
-- `router_qwen4_moe.py`: the same five parts and 120M tokens, tokenized as a transformers-based server does (the release's
-  `tokenizer-compat/`), chats and agent transcripts rendered with a mix of reasoning efforts (`EFFORT_MIX`).
+  in their stream order, so the same configuration gives the same windows as long as the datasets are unchanged. (`router_qwen4_moe.py` tokenizes chats and agent transcripts with `tokenizer-compat/` and a mix of reasoning efforts `EFFORT_MIX`.)
 - `router_qwen4_exp.py`: wikitext-103, FineWeb-Edu and UltraChat, a third each (`DATA=mixchat`), built at the start of
   every run.
 - The 4-bit exporters and the draft heads read the data cache of the router run of their model (`--data-dir
@@ -71,36 +68,13 @@ for tests.
 ## Reproducing the published files
 
 Requirements: PyTorch 2.9 with CUDA, `transformers datasets accelerate huggingface_hub safetensors
-tokenizers numpy`. The two Qwen models need a transformers with `qwen3_5_moe` and `qwen4_exp` (5.23.0.dev0 was used;
-flash-linear-attention 0.6.0 for the Gated DeltaNet layers). Inkling 2 Mini needs the PyTorch model of transformers pull
+tokenizers numpy`. The Qwen models need a `transformers` build supporting `qwen4_moe` / `qwen4_exp` and
+flash-linear-attention 0.6.0 for Gated DeltaNet layers. Inkling 2 Mini needs the PyTorch model of transformers pull
 request 51050 at commit 6173a2f679ff4ed393afc499aefc569da7e68bc1 (`pip install
 "transformers @ https://github.com/huggingface/transformers/archive/6173a2f679ff4ed393afc499aefc569da7e68bc1.tar.gz"`;
 the runs used Python 3.12, torch 2.9.1+cu126, datasets 5.1.0, accelerate 1.15.0, huggingface_hub 2.4.0, safetensors
 0.8.0, tokenizers 0.23.3, plus tiktoken and zstandard). The releases are downloaded by the scripts unless `--model-dir`
-names a local copy: Inkling 2 Mini at revision ed40e7da625f594fc9c4990f5f66be24873c22d7, Qwen3.6-35B-A3B at
-345d467b117d1fd5eda9b879a5988de9ae5f47a7 (the 35B's router trainer and the Flash-Next trainer take the repository's
-current revision). GPU memory and times below are those of the published runs.
-
-### Qwen3.6-35B-A3B
-
-| file | command |
-|---|---|
-| `routers/mlp_k{1,2,3,4}_h512` | `python train/router_qwen3_5_moe.py --run-dir runs/q36_r_main` |
-| `routers/linear_k{1,2,3,4}` | `FEATS=full LAGS=4 HIDDEN=512 EXTRA=" " TRANSPLANT="1 2 3 4" PREVTOK=1 LIN="1 2 3 4" LINGATE="1 2 3 4" MLPGATE="2:512 4:512" GRID_VARS=none python train/router_qwen3_5_moe.py --run-dir runs/q36_r_lin --data-dir runs/q36_r_main/data` |
-| calibrated 4-bit weights | `python train/q4c_qwen3_5_moe.py --data-dir runs/q36_r_main/data --out-dir runs/q4c` |
-| `draft/heads_lr_h2048` | `python train/draft_head_qwen3_5_moe.py --data-dir runs/q36_r_main/data --out-dir runs/q36_dh_main` |
-
-- The first command is the full default run: 20 router variants (feature sets `full` and `nolast`, lags 1-4, hidden
-  1024 and 2048, plus the four published `full_k<k>_h512`), 120M tokens, 8 x 1024 tokens per step, LR 1e-3 with 200
-  warmup steps and a cosine to 0.1, then held-out recall and a closed-loop evaluation. It ran on four 48 GB GPUs (three
-  80 GB ones also fit) with 200 GB of host memory, at about 1,600 tokens per second (about 21 hours of training). The
-  variants share nothing (each has its own seed and optimizer), so `FEATS=full HIDDEN=512 EXTRA=" "` trains only the four
-  published ones with the same arithmetic on fewer GPUs.
-- The linear routers are the `lin_k<k>` variants of the second command (three 48 GB GPUs or two 80 GB ones, 160 GB of
-  host memory), which reads the first run's data. The other variants of that run were comparisons.
-- The 4-bit export ran on three 48 GB GPUs (under 5 hours), the draft-head run on three 48 GB GPUs (under 2.5 hours).
-  The draft-head run's `TRAIN_WINDOWS` / `TRAIN_SECONDS` are not recorded in these files (the script's default is 4,000
-  windows; the Inkling 2 Mini run used 6,400).
+names a local copy: Inkling 2 Mini at revision ed40e7da625f594fc9c4990f5f66be24873c22d7. GPU memory and times below are those of the published runs.
 
 ### Inkling 2 Mini
 
@@ -178,12 +152,11 @@ DATA_SYNTH=1 SEQ=64 BATCH=4 TRAIN_TOKENS=12800 N_HELD=8 RECALL_WINDOWS=4 GRID_WI
 
 | trainer output | step | published file | engine file |
 |---|---|---|---|
-| `RUN_DIR/export/q36_router_<variant>.npz` | `export_routers.py fp16`, then `export_routers.py container qwen3_5_moe MODEL_DIR FILE_fp16.npz` | `routers/<id>.safetensors` | `ms_derive router MODEL_DIR <id>` (or on first use); `python/derive/qwen3_5_moe.py router` is the Python reference |
-| `RUN_DIR/export/ink_router_<variant>.npz` (in-token) | the same with `inkling2_loop` | `routers/<id>.safetensors` | `ms_derive router MODEL_DIR <id>`; reference `python/derive/inkling2_loop_routers.py` |
+| `RUN_DIR/export/ink_router_<variant>.npz` (in-token) | `export_routers.py fp16`, then `export_routers.py container inkling2_loop MODEL_DIR FILE_fp16.npz` | `routers/<id>.safetensors` | `ms_derive router MODEL_DIR <id>`; reference `python/derive/inkling2_loop_routers.py` |
 | `RUN_DIR/export/ink_router_xtok_s<S>.npz` | `export_routers.py fp16`, then `export_routers.py xtok FILE_fp16.npz MODEL_DIR/routers/xtok_s<S>_h512.safetensors` | `routers/xtok_s<S>_h512.safetensors` | `python/derive/inkling2_loop_xtok.py --from ... --targets 0-5 --bits 8` |
 | `RUN_DIR/export/q4m_router_<variant>_fp16.npz` | `export_routers.py container qwen4_moe MODEL_DIR FILE` | `routers/<id>.safetensors` | `ms_derive router MODEL_DIR <id>` |
 | `<ckpt dir>/flash_router3_mlp_k4.pt` | `export_routers.py flash-npz` | `routers_k4.npz` | `ms_derive router MODEL_DIR mlp_k4` |
-| `q36_resident_q4c_g64.safetensors`, `ink_resident_q4c_g64.safetensors` | none | none | `ms_derive resident MODEL_DIR --bits 4 --from-calibrated FILE --out derived/resident_q4...bin` |
+| `ink_resident_q4c_g64.safetensors` | none | none | `ms_derive resident MODEL_DIR --bits 4 --from-calibrated FILE --out derived/resident_q4...bin` |
 | `heads_lr_h2048.safetensors` | none | `draft/heads_lr_h2048.safetensors` | `dmeng --draft-light FILE` (converted to 8 bits on load) |
 
 `container` takes a file or a folder (every `*_fp16.npz` with the `full` feature set in it) and names the router
@@ -195,9 +168,9 @@ path; `dmeng --routers FILE` also takes an engine file directly.
 
 The other steps for a new model (converter, manifest, engine family, checks) are in [NEW-MODEL.md](NEW-MODEL.md).
 
-1. Start from the trainer of the closest family: `router_qwen3_5_moe.py` for a model with a softmax top-k router and
+1. Start from the trainer of the closest family: `router_qwen4_moe.py` for a model with a softmax top-k router and
    one MoE block per layer, `router_inkling2_loop.py` for a sigmoid router or layers that run more than once.
-2. Load the new model's class and config where the script loads `Qwen3_5MoeForCausalLM`, and replace its MoE block's
+2. Load the new model's class and config where the script loads the target Hugging Face model class, and replace its MoE block's
    forward in `make_fwd` with the same computation (router, top-k, renormalisation, experts, shared expert). The probe
    that runs after loading checks that the replaced forward gives the released logits and that the block's input is the
    tensor the released router reads; keep `KNOWN_CHECK` on for a real model.
@@ -212,11 +185,10 @@ The other steps for a new model (converter, manifest, engine family, checks) are
 To check a trainer without a GPU, the tiny models of `tests/` work:
 
 ```bash
-python tests/qwen3_5_moe/make_tiny.py /tmp/tiny          # a tiny release in /tmp/tiny/release (copy a tokenizer into it,
-                                                         # e.g. the one tests/qwen4_exp/make_tiny.py writes)
+python tests/qwen4_moe/make_tiny.py /tmp/tiny
 DATA_SYNTH=1 SEQ=64 BATCH=4 TRAIN_TOKENS=10240 N_HELD=4 RECALL_WINDOWS=4 GRID_WINDOWS=4 EVAL_BATCH=4 EVAL_EVERY=20 \
   CKPT_EVERY=20 KNOWN_CHECK=0 NEED_GB=1 GRID_VARS=none FEATS=full LAGS="1 2" HIDDEN=512 EXTRA=" " LIN="1 2" \
-  python train/router_qwen3_5_moe.py --model-dir /tmp/tiny/release --run-dir /tmp/tiny_run
+  python train/router_qwen4_moe.py --model-dir /tmp/tiny/release --run-dir /tmp/tiny_run
 ```
 
 ## Changes
@@ -231,9 +203,8 @@ Compared with the scripts as they ran:
   training variants that share code with the published ones are kept and are off by default; the tool-call-weighted
   variants (`TWVARS`, `TOOL_EXTRA`) need a module that is not included and stop with a message.
 - Added for a CPU and the tiny models, each leaving the GPU path as it was: `DATA_SYNTH=1` in `router_qwen4_exp.py` (and
-  synthetic ids below the vocabulary size in `router_qwen3_5_moe.py`), `N_HELD` in `router_qwen4_exp.py`, a CPU device map
+  synthetic ids below the vocabulary size in `router_qwen4_moe.py`), `N_HELD` in `router_qwen4_exp.py`, a CPU device map
   and `KNOWN_CHECK` in the 4-bit exporters and draft heads, the host-memory reading skipped where `/proc` does not exist,
-  `ROUTER_NAME` in `router_qwen4_exp.py` (which run's routers a `QUANT=1` run reads from `--ckpt-dir`), and in
-  `q4c_qwen3_5_moe.py` a matrix-count check computed from the config (251 for the release, as before).
+  `ROUTER_NAME` in `router_qwen4_exp.py` (which run's routers a `QUANT=1` run reads from `--ckpt-dir`).
 - `export_routers.py` collects the conversion steps that were separate scripts: the float16 copy, the two container
   writers and the `.pt` to npz step.

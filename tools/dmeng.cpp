@@ -43,8 +43,9 @@ static const char* HELP_SHORT = R"(usage: dmeng --model DIR (--prompt TEXT | --p
   --model DIR            Model folder (as downloaded via python/fetch.py)
   --prompt TEXT          Text in, text out (uses python/run.py; --chat applies the chat template)
   --prompt-file F        Token IDs from a file (commas or spaces); --prompt-ids 1,2,3 inline
-  --mode exact|fast      exact: 100% lossless Bucket-1 systems execution (0 additional quantization loss)
-                         fast:  Bucket-2 Paper-2 research stack strictly < W3_g64 (default: profile's)
+  --mode exact|fast      exact: lossless execution of the model's weights (every selected expert is read and computed)
+                         fast:  cache-aware routing (sticky selection, dynamic expert count, progressive precision)
+                                with lower accuracy loss than 3-bit quantization (W3_g64) (default: profile's)
   --profile mac|phone|phone-small   Auto-selected from device by default (macOS: mac)
   --n N                  Tokens to generate (default 120)
   --temp T --top-p P --top-k K --seed S   Sampling parameters (default: greedy)

@@ -1521,7 +1521,7 @@
       "engine": "lossless"
     },
     "fast": {
-      "definition": "Paper-2 Babel-verified fast preset: sticky reuse, dynamic expert selection (dynk), and two-plane execution where configured; measured loss strictly below W3_g64 on the verification workload. Profile overrides still apply; this is not lossless.",
+      "definition": "Cache-aware fast preset: sticky reuse, dynamic expert selection (dynk), and two-plane execution where configured; measured loss strictly below W3_g64 on the evaluation workload. Profile overrides still apply; this is not lossless.",
       "engine": "approx:drop:w=0.15:beta=0.15:depth=1:unbiasw=1:dynk=0.80",
       "wait_if": {
         "routing_weight_over": 0.15,

@@ -165,8 +165,8 @@ text.
 
 ## Speed on an iPhone 15 Plus (6 GB)
 
-Measured on the device, profile `phone-small`. Estimates for an iPhone 17 Pro (12 GB) are in the
-[main README](../../README.md#iphone-17-pro-estimated).
+Measured on the device, profile `phone-small`. Device qualification and workstation estimates are in
+[docs/MODELS.md](../../docs/MODELS.md#devices-and-qualification).
 
 **Qwen4-35B-A3B** (calibrated 4-bit in-memory weights, about 2.9 GB of app memory)
 

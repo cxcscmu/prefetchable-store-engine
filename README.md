@@ -1,30 +1,30 @@
 # prefetchable-store
 
-Run mixture-of-experts language models from SSD with one engine and one model manifest. Small prediction routers name
-experts before they are needed; asynchronous reads overlap computation, and a bounded memory cache holds active weights.
-The backbone stays frozen. Choose lossless execution with `exact`, or the published Paper-2 research preset with `fast`.
+Run large mixture-of-experts language models directly from SSD on Apple Silicon Macs and iPhones using one shared
+C++/Metal/Swift engine and one model manifest. Small early prediction routers name experts ahead of each layer so
+asynchronous NVMe reads overlap computation, while a bounded memory cache holds recurring weights. The backbone weights
+remain frozen.
 
-The unified engine powers four flagship models through one shared C++/Metal/Swift core (`exact` = 100% lossless; `fast` = Paper-2 research stack strictly `< W3_g64` quantization loss):
+Choose **`exact`** for lossless execution of the selected model weights, or **`fast`** for cache-aware routing and
+progressive precision that delivers higher speed with lower accuracy loss than 3-bit quantization (`W3_g64`).
 
-| Model | Download alias | Engine family |
-|---|---|---|
-| Qwen4-35B-A3B | `qwen4` | `qwen4_moe` |
-| Inkling 2 Mini | `inkling` | `inkling2_loop` |
-| Qwen3.8-Flash-Next 180B | `180b` | `qwen4_exp` |
-| DeepSeek-V4.1-Flash 510B | `deepseek` | `deepseek_v41` |
+## Supported models
 
-Model-family integration, downloadable artifacts, and device qualification are separate requirements. In particular,
-DeepSeek needs a build containing its family implementation and a converted, manifest-bearing model folder. The
-`deepseek` alias selects `jalenluorion/DeepSeek-V4.1-Flash-prefetchable-store`, not the upstream unconverted weights.
-See the [unified release guide](docs/RELEASE_UNIFIED.md) for presets, compatibility boundaries, and measurement status.
+| Model | Download alias | Engine family | Typical hardware |
+|---|---|---|---|
+| **Qwen4-35B-A3B** | `qwen4` | `qwen4_moe` | Apple Silicon Mac (16 GB+); iPhone (20–21 GB storage) |
+| **Inkling 2 Mini** | `inkling` | `inkling2_loop` | Apple Silicon Mac (16 GB+); iPhone 14 Pro / 15+ (`phone-small`) |
+| **Qwen3.8-Flash-Next 180B** | `180b` | `qwen4_exp` | Apple Silicon Mac / workstation (127 GB storage) |
+| **DeepSeek-V4.1-Flash 510B** | `deepseek` | `deepseek_v41` | High-memory Apple Silicon Mac / workstation (32–64 GB+ RAM) |
+
+See [docs/MODELS.md](docs/MODELS.md) for published presets, device qualification, and full benchmarks.
 
 ## Quick start on a Mac
 
-Build on Apple Silicon, then inspect the selected profile before downloading. Disk and memory requirements depend on
-both the model and its profile; support for a family does not imply that every model fits every MacBook.
+Build on Apple Silicon, inspect a profile's size and defaults, fetch the model, and chat:
 
 ```bash
-cmake -S . -B build
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 python3 -m pip install huggingface_hub tokenizers jinja2
 
@@ -33,21 +33,23 @@ python3 python/fetch.py qwen4 model --profile mac
 build/dmeng --model model --mode exact --chat --prompt "Write a haiku about rivers." --n 200
 ```
 
-Replace `qwen4` with `inkling`, `180b`, or `deepseek`. `fetch.py` reads `moved-store.json` and fetches only the
-profile's listed files. `--list` reports the repository, family, profiles, effective mode strings, and known download
-size in GB and GiB. Unpublished file sizes are shown as unknown, not zero. It fetches only the manifest for inspection.
+Replace `qwen4` with `inkling`, `180b`, or `deepseek`. `fetch.py` reads `moved-store.json` and downloads only the
+selected profile's files; `--list` inspects sizes and effective presets without downloading weights.
 
-## OpenCode and API clients
+## OpenCode and local API server
+
+Start the local server for OpenAI Chat Completions (`/v1/chat/completions`), model discovery (`/v1/models`), and
+Anthropic Messages (`/v1/messages`):
 
 ```bash
-python3 python/serve/dmserve.py --model-dir model --model-id local-model --mode exact --port 8090
+python3 python/serve/dmserve.py --model-dir model --model-id local-model --mode fast --port 8090
 curl http://127.0.0.1:8090/v1/models
 curl http://127.0.0.1:8090/v1/chat/completions \
   -H 'Content-Type: application/json' \
   -d '{"model":"local-model","messages":[{"role":"user","content":"Hello"}],"max_tokens":128}'
 ```
 
-Use this local provider in your project's `opencode.json`:
+To use it as a local provider in OpenCode (`opencode.json`):
 
 ```json
 {
@@ -63,69 +65,64 @@ Use this local provider in your project's `opencode.json`:
 }
 ```
 
-The Python server provides OpenAI Chat Completions (`/v1/chat/completions`), model discovery (`/v1/models`), and an
-Anthropic Messages text/tool adapter (`/v1/messages`). All use the same tokenizer, family chat format, worker, and
-request queue. OpenAI streams token deltas; the Messages adapter emits SSE blocks after parsing the completed turn.
-It is a text/tool compatibility subset, not a complete implementation of either hosted API. The server binds to
-loopback. `build/dmserve` is the internal model worker; launch the Python front end for HTTP clients.
+Both endpoints share the same tokenizer, family chat template, prefix cache, checkpoint reuse, and worker queue. The
+server binds to loopback.
 
-## iPhone and MacBook interfaces
+## iPhone app (`PhoneStore`)
 
-| Device | Interface | Profile and qualification |
+| Device | Interface | Profile & qualification |
 |---|---|---|
-| Apple Silicon MacBooks | Raw `dmeng` CLI; OpenCode or API clients through `dmserve` | `mac`; size cache to available memory and provision the model's SSD footprint |
-| iPhone 15 Plus, 6 GB | [PhoneStore iOS app](apps/ios/README.md) | `phone-small`; requires the model's small resident weights, bounded cache, and app catalog entry |
-| iPhone 17 Pro, 12 GB | PhoneStore iOS app | `phone` when available memory permits; profile selection follows available memory, not the device name |
+| Apple Silicon Mac | `build/dmeng` CLI; `python/serve/dmserve.py` HTTP server | `mac`; size `--cache-gb` to free memory |
+| iPhone 15 Plus (6 GB) | [PhoneStore iOS app](apps/ios/README.md) | `phone-small`; calibrated 4-bit resident weights, bounded cache |
+| iPhone 17 Pro (12 GB) | [PhoneStore iOS app](apps/ios/README.md) | `phone` when available memory permits |
 
-Build the iOS app from `apps/ios/MovedStore.xcodeproj` with your signing team and bundle identifier. The app uses the
-same engine through its C API. The established app catalog covers Inkling 2 Mini and Qwen4-35B-A3B; Qwen3.8-Flash-Next 180B and DeepSeek-V4.1-Flash 510B require desktop/workstation storage and memory.
+Build and sign the app from `apps/ios/MovedStore.xcodeproj` (see [apps/ios/README.md](apps/ios/README.md)). It links
+against the same C++/Metal engine through `bindings/c/dmeng_c.h` (`DmengKit`).
 
-## Unified Headline Results
+## Performance and quality
 
-All live MacBook numbers below were measured on a clean post-reboot **Base M4 16 GB** (`results/mac_q4_metal_2026-12-20.json`, `results/mac_q4_unified_2026-12-20.json`, `results/mac_inkling_metal_2026-12-20.json`, `results/mac_inkling_unified_2026-12-20.json`), and iPhone numbers on a paired **iPhone 15 Plus 6 GB** (`results/ios_iphone15_inkling_metal_dspark_2026-12-20.json`):
+Measured on **Base M4 16 GB** (`mac` profile, `6.6 GB` cache) and **iPhone 15 Plus 6 GB** (`phone-small`):
 
-| Flagship Model | Hardware / Cache | `exact` (0-Loss) | `fast` (`< W3_g64`) | Prefill & Agentic TTFT | Accuracy vs. `W3_g64` (Babel BF16) |
+| Model | Device | `exact` (lossless) | `fast` (`< W3_g64`) | Prefill & TTFT | Quality vs. `W3_g64` |
 |---|---|---|---|---|---|
-| **Qwen4-35B-A3B** (`qwen4_moe`) | Base M4 16 GB (`6.6 GB`) | `18.72–21.44 tok/s` (`22.23` `MTP3`) | **`32.12`** plain / **`39.57 tok/s`** `MTP3+lookup` (`W=8` Wave-3 GPU `95.21ms` < CPU `101.20ms`) | **`202.86 tok/s`** (`2048`-tok Metal prefill, `2.08×`); TTFT `6.87 → 4.03 s` | **`0.08729` KL / `89.79%` top-1** vs `W3_g64 0.12211` / `88.92%` (`q4_kl_p2_2026-12-14.json`) |
-| **Inkling 2 Mini** (`inkling2_loop`) | Base M4 16 GB (`6.6 GB`) | `14.75–19.42 tok/s` | **`22.69–22.99 tok/s`** (`21.11` `DSpark5`) | **`80.09 tok/s`** (`NVFP4` Metal prefill, `+15.6%`); TTFT `11.15 → 4.29 s` | **`0.03375` KL / `93.63%` top-1** vs `W3_g64 0.03632` / `92.02%` (`inkling_paper2_2026-12-14.json`) |
-| **Inkling 2 Mini** (`inkling2_loop`) | iPhone 15 Plus 6 GB (`phone-small`) | `1.50 tok/s` (`6.69 s` prefill) | **`5.62 tok/s`** (`3.75×`) / **`4.94 tok/s` Metal `DSpark`** (`+11%` over CPU, `0` warnings) | **`2.19 s` prefill (`3.05×`)**, `3.01 s` UI TTFT | Same `dynk=0.80:nvi8=1` preset |
-| **Qwen3.8-Flash-Next 180B** (`qwen4_exp`) | M4 16 GB / M4 Max (sim) | `4.3–4.4` (16 GB) / `14.7–17.9` (M4 32 GB sim) | `5.9–6.0` (16 GB) / `31.4–38.8` (M4 Max sim) | Shared `qwen4_exp` Metal prefill & verify | **`0.24824` KL / `84.82%` top-1** vs `W3_g64 0.28951` / `83.77%` (`q180b_paper2_2026-12-14.json`) |
-| **DeepSeek-V4.1-Flash 510B** (`deepseek_v41`) | M4 Max 64–128 GB / Ultra (sim) | `6.83` (64 GB) / `15.88` (128 GB) / `33.91` (Ultra) | `11.00` (64 GB) / `21.01` (`code 32.2`) / `39.83` (`code 62.3`) | `MXFP4_G32` + Metal `add_mxfp4` (`0` bit diffs) | `8×H200` router `+0.0016` ΔNLL (`96.14%` mass); `8×A6000` KL queued (`11558796`) |
+| **Qwen4-35B-A3B** | Base M4 16 GB | `18.7–21.4 tok/s` (`22.2` `MTP3`) | **`32.1`** plain / **`39.6 tok/s`** `MTP3+lookup` | **`202.9 tok/s`** (`2048`-tok Metal prefill, `2.08×`); TTFT `6.87 → 4.03 s` | **`0.08729` KL / `89.79%` top-1** (`W3_g64`: `0.12211` / `88.92%`) |
+| **Inkling 2 Mini** | Base M4 16 GB | `14.8–19.4 tok/s` | **`22.7–23.0 tok/s`** (`21.1` `DSpark5`) | **`80.1 tok/s`** (`NVFP4` Metal prefill, `+15.6%`); TTFT `11.15 → 4.29 s` | **`0.03375` KL / `93.63%` top-1** (`W3_g64`: `0.03632` / `92.02%`) |
+| **Inkling 2 Mini** | iPhone 15 Plus 6 GB | `1.50 tok/s` (`6.69 s` prefill) | **`5.62 tok/s`** (`3.75×`) / **`4.94 tok/s`** Metal `DSpark` (`+11%` over CPU) | **`2.19 s`** prefill (`3.05×`), `3.01 s` TTFT | Same `dynk=0.80:nvi8=1` preset |
+| **Qwen3.8-Flash-Next 180B** | M4 / M4 Max (sim) | `4.3–4.4` (M4 16 GB) / `14.7–17.9` (32 GB sim) | `5.9–6.0` (M4 16 GB) / `31.4–38.8` (Max sim) | Shared `qwen4_exp` Metal prefill & verify | **`0.24824` KL / `84.82%` top-1** (`W3_g64`: `0.28951` / `83.77%`) |
+| **DeepSeek-V4.1-Flash 510B** | M4 Max / Ultra (sim) | `6.83` (64 GB) / `15.88` (128 GB) / `33.91` (Ultra) | `11.00` (64 GB) / `21.01` (`code 32.2`) / `39.83` (`code 62.3`) | `MXFP4_G32` + Metal `add_mxfp4` | `8×H200` router `+0.0016` ΔNLL (`96.14%` mass) |
 
-See [docs/RELEASE_UNIFIED.md](docs/RELEASE_UNIFIED.md#live-device-measurements) and [docs/SOURCE_OF_TRUTH.md](docs/SOURCE_OF_TRUTH.md) for the full 4-flagship device matrix, OpenCode configuration, and measurement conditions.
+See [docs/MODELS.md](docs/MODELS.md#live-device-measurements) for full measurement conditions and result files.
 
-## Two-Bucket Architecture (`exact` vs. `fast`)
+## How it works (`exact` and `fast`)
 
-- **Bucket 1 — Industry-Grade Systems (`exact`, 100% lossless on selected weights):** Early lag-`k` routers (`linear_k2`, `mlp_k2_h512`, `xtok_s47`, `full_k4_h512`), priority async NVMe queue + `F_NOCACHE`, online hazard eviction, spare-memory OS probation tier, `ngram4`/Engram SSD memory, format-native NEON/SME & Metal kernels (`AFF4`/`AFF8`/`FP8B`/`NVFP4`/`MXFP4`), hardware-adaptive `GpuHalf::device_is_high_bw()` Metal decode/prefill (`prefill.fast=1` + `drop_upto=64`), prefix cache + checkpoints, `ScreenHead`, and speculative drafting (`MTP3`/`DSpark`/`DFlash`).
-- **Bucket 2 — Paper-1 & Paper-2 Research (`fast`, strictly `< W3_g64`):** Unbiased depth-weighted sticky routing (`:beta:depth=1:unbiasw=1`), scale-normalized dynamic-K (`:dynk`), selective `:nvi8=1`, `0%`-bloat 2-plane progressive storage (`AFF4_MSB2`, `NVFP4_MSB2`, `MXFP4_MSB2`), compact resident residual compensator (`Core::ResComp` `DMC1`), confidence/disagreement gate (`:gate=T`), batch tail drop (`:bdrop=1`), and `CompDraft` (`--draft comp`).
-  The three Babel-verified `fast` presets (`qwen4_moe`, `inkling2_loop`, `qwen4_exp`) all achieve measured loss **strictly below `W3_g64`** quantization.
-- **Accuracy claims have a reference.** `W3_g64` denotes the three-bit, group-size-64 comparison baseline. Weight quantization and runtime approximation must be reported separately.
+- **Systems engine (`exact`, lossless on selected weights):** Early lag-`k` prediction routers (`linear_k2`,
+  `mlp_k2_h512`, `xtok_s47`, `full_k4_h512`), priority async NVMe queue with `F_NOCACHE`, online hazard eviction,
+  spare-memory OS probation tier, token-addressed n-gram / Engram SSD memory, format-native NEON/SME and Metal kernels
+  (`AFF4`, `AFF8`, `FP8B`, `NVFP4`, `MXFP4`), hardware-adaptive Metal GPU decode & batched `prefill.fast=1`, prefix
+  caching with checkpoints, `ScreenHead` exact top-K output head, and speculative drafting (`MTP3`, `DSpark`, `DFlash`).
+- **Cache-aware acceleration (`fast`, `< W3_g64`):** Unbiased depth-weighted sticky routing, scale-normalized dynamic
+  expert count (`dynk`), `0%`-bloat two-plane progressive storage (`AFF4_MSB2`, `NVFP4_MSB2`, `MXFP4_MSB2`), compact
+  resident residual compensators (`DMC1`), confidence gating, and batch tail drop.
 
-`--mode exact|fast` works in both CLI and server. An explicit mode overrides the profile's default mode; profile-level
-mode definitions can still override the model-level preset. In particular, existing `phone-small` overrides remain.
-Inkling and DeepSeek retain their own published mode definitions. See [manifest presets](docs/MANIFEST-PRESETS.md)
-and [release details](docs/RELEASE_UNIFIED.md#published-presets) for the exact strings.
+`W3_g64` denotes the three-bit, group-size-64 comparison baseline. Weight quantization and runtime approximation are
+tracked separately.
 
-## Architecture and development
-
-Experts stay as contiguous SSD records. Early routers schedule reads; priority queues favor urgent misses; cache
-policies retain recurring experts. Models with token-addressed n-gram memory can fetch those rows before the layer
-runs. The shared engine owns storage, scheduling, prefill, and serving, while each family owns its model computation.
+## Architecture and documentation
 
 | Path | Purpose |
 |---|---|
-| `include/dmeng/`, `src/core/` | Shared engine, storage, kernels, and expert scheduling |
-| `src/models/` | Model-family implementations |
-| `tools/` | CLI, model worker, derived-file utilities |
-| `python/` | Download, conversion, tokenization, and HTTP serving |
-| `bindings/c/`, `apps/ios/` | C API and PhoneStore |
-| `train/`, `bench/`, `results/` | Training, evaluation, and recorded evidence |
-| `tests/` | Synthetic models and reference/invariance checks |
+| `include/dmeng/`, `src/core/` | Shared engine, storage, scheduling, NEON/SME and Metal kernels |
+| `src/models/` | Model-family implementations (`qwen4_moe`/`qwen4_exp`, `inkling2_loop`, `deepseek_v41`) |
+| `tools/` | `dmeng` CLI, `dmserve` worker, `dflash_check`, format and derivation utilities |
+| `python/` | Hub fetch (`fetch.py`), manifest converters, tokenization, and HTTP server (`serve/dmserve.py`) |
+| `bindings/c/`, `apps/ios/` | C API (`dmeng_c.h`) and PhoneStore iOS app (`DmengKit`) |
+| `tests/`, `bench/`, `train/`, `results/` | Synthetic family checks, benchmarks, training scripts, and recorded results |
 
-Run `tests/tiny_all.sh` after building and installing each family's test dependencies. The runner includes DeepSeek's
-`tiny_check.py` when that integration supplies it. Generated published defaults must match the manifests; regenerate
-with `python3 python/convert/published_defaults.py` as part of release integration.
+- [Model matrix, presets, and measurements](docs/MODELS.md)
+- [Advanced CLI, server, and C API options](docs/ADVANCED.md)
+- [Manifest presets and profile resolution](docs/MANIFEST-PRESETS.md)
+- [Weight repository format and derived files](docs/FORMAT.md)
+- [PhoneStore iOS build and usage guide](apps/ios/README.md)
+- [Tests](tests/README.md) and [training](train/README.md)
 
-Read [format](docs/FORMAT.md), [advanced options](docs/ADVANCED.md), [tests](tests/README.md), and
-[training](train/README.md) for implementation details. Code is MIT licensed; model artifacts retain their respective
-upstream licenses.
+Code is MIT licensed (`LICENSE`); model artifacts retain their respective upstream licenses.

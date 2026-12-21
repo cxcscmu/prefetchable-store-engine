@@ -1091,7 +1091,7 @@
       "engine": "lossless"
     },
     "fast": {
-      "definition": "Cache-ready experts receive a depth-scaled 0.05 selection bias on sigmoid scores; weights remain unbiased. Dynamic k retains the shortest prefix reaching the depth-adjusted 0.80 fraction of the selected weight sum (normalised before the route scale of 8) with fast 8-bit expert activations (nvi8=1). A retained expert that is not in memory is read and waited for if its routing weight is over 0.15, and waited for if its read is already in flight; otherwise it is left out. Babel-verified strictly below W3_g64 (KL 0.03375 vs 0.03632, dNLL +0.02598 vs +0.02776, top1 93.63% vs 92.02%).",
+      "definition": "Cache-ready experts receive a depth-scaled 0.05 selection bias on sigmoid scores; weights remain unbiased. Dynamic k retains the shortest prefix reaching the depth-adjusted 0.80 fraction of the selected weight sum (normalised before the route scale of 8) with fast 8-bit expert activations (nvi8=1). A retained expert that is not in memory is read and waited for if its routing weight is over 0.15, and waited for if its read is already in flight; otherwise it is left out. Measured strictly below W3_g64 (KL 0.03375 vs 0.03632, dNLL +0.02598 vs +0.02776, top1 93.63% vs 92.02%).",
       "engine": "approx:drop:w=0.15:beta=0.05:depth=1:unbiasw=1:dynk=0.80:nvi8=1",
       "wait_if": {
         "routing_weight_over": 0.15,

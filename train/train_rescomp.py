@@ -125,7 +125,7 @@ def main():
     if not args.model_dir:
         sys.exit("--model-dir is required unless --tiny is set")
     print(f"Unified ResComp trainer configured for {args.family} (rule={routing_rule_for_family(args.family)}, inter={args.inter})")
-    print("Use Babel job scripts for multi-GPU checkpoint distillation into", args.out)
+    print("Use multi-GPU training scripts for checkpoint distillation into", args.out)
 
 
 if __name__ == "__main__":

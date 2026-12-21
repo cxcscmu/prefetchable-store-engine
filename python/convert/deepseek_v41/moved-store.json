@@ -261,7 +261,7 @@
       "engine": "lossless"
     },
     "fast": {
-      "definition": "Paper-2 fast stack: sticky cache-aware selection (beta), dynamic expert count by cumulative routing mass (dynk) and dropping a missing low-weight pick (w). Not lossless.",
+      "definition": "Cache-aware fast preset: sticky cache-aware selection (beta), dynamic expert count by cumulative routing mass (dynk) and dropping a missing low-weight pick (w). Not lossless.",
       "engine": "approx:drop:w=0.12:beta=0.35:depth=1:unbiasw=1:dynk=0.72",
       "wait_if": {
         "routing_weight_over": 0.12,
@@ -270,7 +270,7 @@
       "otherwise": "left out",
       "substitute": false,
       "renormalise": false,
-      "carried": "the Qwen presets' sticky / dynk values with the 180B's w; NOT Babel-verified on this model (no measured loss against W3_g64 here)"
+      "carried": "carried from the Qwen presets' sticky / dynk values with the 180B's w; not yet evaluated end-to-end against W3_g64 on DeepSeek-V4.1-Flash"
     }
   },
   "profiles": {
