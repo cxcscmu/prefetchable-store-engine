@@ -189,7 +189,7 @@ is what its speed costs here (the main README's Quality section has both).
 `exact` output on the phone is identical to the Mac engine's at the same weights.
 
 **Inkling 2 Mini** (calibrated 4-bit in-memory weights, late expert layers stored at 4-bit, about 2.85 GB of app
-memory): 1.4 to 1.5 tokens per second in `exact`, identical to the Mac at the same profile, and 4.5 to 5.3 in `fast`.
+memory): 1.50 tokens per second in `exact`, and **5.62 tokens per second** in `fast` (`2.19 s` prefill, `0` warnings; **4.94 tok/s** with Metal GPU + Metal `DSpark`, `+11%` over CPU `DSpark`).
 
 | first token (s) | `exact` | `fast` |
 |---|---|---|
@@ -332,7 +332,7 @@ arguments resolve from the caller's directory. It needs the release's small toke
 files, including `tokenizer-compat/`, but no model weights.
 
 The Swift package includes all sources under core, models and serving, including
-`gpu_half.mm`, `qwen4_exp/gpu_decode.mm` and future model directories. Verify the device build with:
+`gpu_half*.mm` and all model families. Verify the device build with:
 
 ```sh
 (cd apps/ios && xcodebuild -project MovedStore.xcodeproj -target MovedStore -configuration Release -sdk iphoneos CODE_SIGNING_ALLOWED=NO SYMROOT=/tmp/ios-build-check build)

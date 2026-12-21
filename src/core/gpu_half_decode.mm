@@ -1,0 +1,901 @@
+// DFlash and composable single-CB Metal decode/verify methods for GpuHalf. Objective-C++ with ARC (-fobjc-arc).
+#include "gpu_half_internal.h"
+
+namespace dm {
+
+bool GpuHalf::dflash_forward(int n_layers, int W, int S_ctx, int H, int NH, int inter, const float* x_in,
+                             const DFlashLayerW* layers, const float* const* ctx_k, const float* const* ctx_v, int ctx_pos, int max_ctx,
+                             const float* norm_w, const Weight* union_proj, int U, float* nx_out, float* ulog_out) {
+  @autoreleasepool {
+    if (!impl || n_layers <= 0 || W <= 0 || H <= 0 || NH <= 0 || (H % NH)) return false;
+    HImpl& g = *(HImpl*)impl;
+    if (!g.df_norm || !g.df_add || !g.df_silu || !g.df_attn) return false;
+    const int var = variant(W);
+    const int hd = H / NH;
+    if (hd > 256 || S_ctx + W > 80) return false;
+    g.clear();
+    const uint32_t tr_h = (uint32_t)((H + TRv[0][var] - 1) / TRv[0][var]);
+    const uint32_t ld_h = tr_h * (uint32_t)TRv[0][var];
+    const uint32_t tr_i = (uint32_t)((inter + TRv[0][var] - 1) / TRv[0][var]);
+    const uint32_t ld_i = tr_i * (uint32_t)TRv[0][var];
+    const uint32_t tr_u = U > 0 ? (uint32_t)((U + TRv[0][var] - 1) / TRv[0][var]) : 0;
+    const uint32_t ld_u = tr_u * (uint32_t)TRv[0][var];
+
+    size_t off = 0;
+    auto take = [&](size_t b) { const size_t o = off; off += al(b); return o; };
+    const size_t ox = take((size_t)W * H * 4);
+    const size_t onxh = take((size_t)W * std::max(H, inter) * 2);
+    const size_t onxf = take((size_t)W * H * 4);
+    const size_t oq = take((size_t)W * ld_h * 4), okw = take((size_t)W * ld_h * 4), ovw = take((size_t)W * ld_h * 4);
+    const size_t oatt = take((size_t)W * H * 2);
+    const size_t oo = take((size_t)W * ld_h * 4);
+    const size_t og = take((size_t)W * ld_i * 4), ou = take((size_t)W * ld_i * 4), od = take((size_t)W * ld_h * 4);
+    const size_t ou_log = U > 0 ? take((size_t)W * ld_u * 4) : 0;
+    const size_t onorm = take((size_t)H * 4);
+    std::vector<size_t> on1(n_layers), on2(n_layers), ock(n_layers), ocv(n_layers);
+    for (int l = 0; l < n_layers; l++) {
+      on1[l] = take((size_t)H * 4);
+      on2[l] = take((size_t)H * 4);
+      ock[l] = take((size_t)std::max(1, S_ctx) * H * 4);
+      ocv[l] = take((size_t)std::max(1, S_ctx) * H * 4);
+    }
+
+    // Build all HJobs across all n_layers (+ union_proj) into g.jobs
+    struct LayerJobs { int qkv_base, o_base, gu_base, d_base; };
+    std::vector<LayerJobs> ljobs(n_layers);
+    auto push_mat = [&](const Weight& w, int R, size_t x_off, size_t y_off, uint32_t ld_y) -> int {
+      const int wbi = g.find_w(w);
+      if (wbi < 0) return -1;
+      const int idx = g.push(w, nullptr, wbi, R, W, 0, var);
+      HJob& j = g.jobs[idx];
+      j.x = x_off; j.y = y_off; j.xm = NOMAP; j.ld = ld_y; j.ks = 1; j.ps = 0;
+      return idx;
+    };
+    for (int l = 0; l < n_layers; l++) {
+      const DFlashLayerW& L = layers[l];
+      ljobs[l].qkv_base = (int)g.jobs.size();
+      if (push_mat(*L.q, H, onxh, oq, ld_h) < 0 || push_mat(*L.k, H, onxh, okw, ld_h) < 0 || push_mat(*L.v, H, onxh, ovw, ld_h) < 0) return false;
+      ljobs[l].o_base = (int)g.jobs.size();
+      if (push_mat(*L.o, H, oatt, oo, ld_h) < 0) return false;
+      ljobs[l].gu_base = (int)g.jobs.size();
+      if (push_mat(*L.g, inter, onxh, og, ld_i) < 0 || push_mat(*L.u, inter, onxh, ou, ld_i) < 0) return false;
+      ljobs[l].d_base = (int)g.jobs.size();
+      if (push_mat(*L.d, H, onxh, od, ld_h) < 0) return false;
+    }
+    int u_job = -1;
+    if (U > 0 && union_proj && ulog_out) {
+      u_job = push_mat(*union_proj, U, onxh, ou_log, ld_u);
+      if (u_job < 0) return false;
+    }
+    if (!g.grow(g.st, g.st_cap, off) || !g.grow(g.jb, g.jb_cap, g.jobs.size() * sizeof(HJob))) return false;
+    uint8_t* S = (uint8_t*)g.st.contents;
+    std::memcpy(S + ox, x_in, (size_t)W * H * 4);
+    std::memcpy(S + onorm, norm_w, (size_t)H * 4);
+    for (int l = 0; l < n_layers; l++) {
+      std::memcpy(S + on1[l], layers[l].n1, (size_t)H * 4);
+      std::memcpy(S + on2[l], layers[l].n2, (size_t)H * 4);
+      for (int s = 0; s < S_ctx; s++) {
+        const int idx = (ctx_pos - S_ctx + s) % max_ctx;
+        std::memcpy(S + ock[l] + (size_t)s * H * 4, ctx_k[l] + (size_t)idx * H, (size_t)H * 4);
+        std::memcpy(S + ocv[l] + (size_t)s * H * 4, ctx_v[l] + (size_t)idx * H, (size_t)H * 4);
+      }
+    }
+    std::vector<uint32_t> tj;
+    tj.reserve(g.jobs.size() * 64);
+    for (size_t i = 0; i < g.jobs.size(); i++) {
+      g.jobs[i].tbase = (uint32_t)tj.size();
+      const uint32_t nt = g.jobs[i].tr * g.jobs[i].nq;
+      for (uint32_t t = 0; t < nt; t++) tj.push_back((uint32_t)i);
+    }
+    if (!g.grow(g.tt, g.tt_cap, tj.size() * 4)) return false;
+    std::memcpy(g.jb.contents, g.jobs.data(), g.jobs.size() * sizeof(HJob));
+    std::memcpy(g.tt.contents, tj.data(), tj.size() * 4);
+
+    id<MTLCommandBuffer> cb = [g.q commandBuffer];
+    id<MTLComputeCommandEncoder> en = [cb computeCommandEncoder];
+    auto enc_hjob_range = [&](int first_j, int count_j) {
+      for (int k = 0; k < count_j; k++) {
+        const HJob& j = g.jobs[first_j + k];
+        const uint32_t nt = j.tr * j.nq;
+        id<MTLComputePipelineState> pso = (var >= 4) ? g.get_hmv(j.fmt, 0, var) : g.ps[0][var];
+        [en setComputePipelineState:pso];
+        [en setBuffer:g.wb[g.job_wb[first_j + k]].b offset:0 atIndex:0];
+        [en setBuffer:g.st offset:0 atIndex:1];
+        [en setBuffer:g.jb offset:0 atIndex:2];
+        [en setBuffer:g.tt offset:0 atIndex:3];
+        const HRun hr{j.tbase, 0, 0.f, 0.f};
+        [en setBytes:&hr length:sizeof(hr) atIndex:4];
+        [en dispatchThreadgroups:MTLSizeMake(nt, 1, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+      }
+    };
+    struct DFNormP { uint32_t W, K; uint64_t x, nw, out_h, out_f; };
+    struct DFAddP { uint32_t n, ld; uint64_t dst, src; };
+    struct DFSiluP { uint32_t n, ld; uint64_t g_off, u_off, out_h; };
+    struct DFAttnP { uint32_t W, S, H, NH, hd, ld; float inv_hd; uint32_t pad; uint64_t q, kw, vw, ck, cv, att_h; };
+
+    for (int l = 0; l < n_layers; l++) {
+      DFNormP p1{(uint32_t)W, (uint32_t)H, ox, on1[l], onxh, 0};
+      [en setComputePipelineState:g.df_norm]; [en setBuffer:g.st offset:0 atIndex:0]; [en setBytes:&p1 length:sizeof p1 atIndex:1];
+      [en dispatchThreadgroups:MTLSizeMake(W, 1, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+      enc_hjob_range(ljobs[l].qkv_base, 3);
+      DFAttnP pa{(uint32_t)W, (uint32_t)S_ctx, (uint32_t)H, (uint32_t)NH, (uint32_t)hd, ld_h, 1.0f / std::sqrt((float)hd), 0,
+                 oq, okw, ovw, ock[l], ocv[l], oatt};
+      [en setComputePipelineState:g.df_attn]; [en setBuffer:g.st offset:0 atIndex:0]; [en setBytes:&pa length:sizeof pa atIndex:1];
+      [en dispatchThreadgroups:MTLSizeMake(W, NH, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+      enc_hjob_range(ljobs[l].o_base, 1);
+      DFAddP padd1{(uint32_t)H, ld_h, ox, oo};
+      [en setComputePipelineState:g.df_add]; [en setBuffer:g.st offset:0 atIndex:0]; [en setBytes:&padd1 length:sizeof padd1 atIndex:1];
+      [en dispatchThreads:MTLSizeMake(H, W, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+
+      DFNormP p2{(uint32_t)W, (uint32_t)H, ox, on2[l], onxh, 0};
+      [en setComputePipelineState:g.df_norm]; [en setBuffer:g.st offset:0 atIndex:0]; [en setBytes:&p2 length:sizeof p2 atIndex:1];
+      [en dispatchThreadgroups:MTLSizeMake(W, 1, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+      enc_hjob_range(ljobs[l].gu_base, 2);
+      DFSiluP psilu{(uint32_t)inter, ld_i, og, ou, onxh};
+      [en setComputePipelineState:g.df_silu]; [en setBuffer:g.st offset:0 atIndex:0]; [en setBytes:&psilu length:sizeof psilu atIndex:1];
+      [en dispatchThreads:MTLSizeMake(inter, W, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+      enc_hjob_range(ljobs[l].d_base, 1);
+      DFAddP padd2{(uint32_t)H, ld_h, ox, od};
+      [en setComputePipelineState:g.df_add]; [en setBuffer:g.st offset:0 atIndex:0]; [en setBytes:&padd2 length:sizeof padd2 atIndex:1];
+      [en dispatchThreads:MTLSizeMake(H, W, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+    }
+    DFNormP pf{(uint32_t)W, (uint32_t)H, ox, onorm, onxh, onxf};
+    [en setComputePipelineState:g.df_norm]; [en setBuffer:g.st offset:0 atIndex:0]; [en setBytes:&pf length:sizeof pf atIndex:1];
+    [en dispatchThreadgroups:MTLSizeMake(W, 1, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+    if (u_job >= 0) enc_hjob_range(u_job, 1);
+    [en endEncoding];
+    const bool ok = g.commit_wait(cb);
+    if (!ok) { failed++; return false; }
+    std::memcpy(nx_out, S + onxf, (size_t)W * H * 4);
+    if (u_job >= 0 && ulog_out) {
+      const float* ul = (const float*)(S + ou_log);
+      for (int w = 0; w < W; w++) std::memcpy(ulog_out + (size_t)w * U, ul + (size_t)w * ld_u, (size_t)U * 4);
+    }
+    return true;
+  }
+}
+
+bool GpuHalf::dec_ready() const {
+  if (!impl) return false;
+  const HImpl& g = *(const HImpl*)impl;
+  return g.hc_norm && g.hc_lo && g.hc_mix && g.hc_add && g.gd_conv && g.gd_dec && g.gd_dec1 && g.route_pick;
+}
+
+bool GpuHalf::dec_supports(const Weight& w, bool allow_dense) const {
+  return impl && ((const HImpl*)impl)->find_w(w, allow_dense) >= 0;
+}
+
+void GpuHalf::dec_const_reset() {
+  if (!impl) return;
+  ((HImpl*)impl)->dec.cbuf_off = 0;
+}
+
+size_t GpuHalf::dec_const(const void* data, size_t bytes) {
+  if (!impl || !data || !bytes) return 0;
+  HImpl& g = *(HImpl*)impl;
+  HImpl::Dec& d = g.dec;
+  const size_t o = d.cbuf_off, need = o + al(bytes);
+  if (need > d.cbuf_cap) {
+    const size_t ncap = std::max<size_t>(need + need / 2, 1 << 20);
+    id<MTLBuffer> nb = [g.dev newBufferWithLength:ncap options:MTLResourceStorageModeShared];
+    if (!nb) return 0;
+    if (d.cbuf && o) std::memcpy(nb.contents, d.cbuf.contents, o);
+    d.cbuf = nb;
+    d.cbuf_cap = ncap;
+  }
+  std::memcpy((uint8_t*)d.cbuf.contents + o, data, bytes);
+  d.cbuf_off = need;
+  return o;
+}
+
+bool GpuHalf::dec_begin_pass(size_t workspace_bytes) {
+  if (!dec_ready()) return false;
+  HImpl& g = *(HImpl*)impl;
+  HImpl::Dec& d = g.dec;
+  if (!g.grow(d.st, d.st_cap, std::max<size_t>(workspace_bytes, 4 << 20)) ||
+      !g.grow(d.jb, d.jb_cap, 16384 * sizeof(HJob)) ||
+      !g.grow(d.tt, d.tt_cap, 1048576 * sizeof(uint32_t)))
+    return false;
+  d.st_off = 64;
+  *(uint32_t*)d.st.contents = 0;
+  d.nj = 0;
+  d.nt = 0;
+  d.cb = nil;
+  d.en = nil;
+  d.keep.clear();
+  d.pmats.clear();
+  return true;
+}
+
+size_t GpuHalf::dec_alloc(size_t bytes) {
+  HImpl& g = *(HImpl*)impl;
+  const size_t o = g.dec.st_off;
+  g.dec.st_off += al(bytes);
+  return o;
+}
+
+void* GpuHalf::dec_ptr(size_t off) {
+  HImpl& g = *(HImpl*)impl;
+  return (uint8_t*)g.dec.st.contents + off;
+}
+
+bool GpuHalf::dec_cb_open() {
+  @autoreleasepool {
+    HImpl& g = *(HImpl*)impl;
+    HImpl::Dec& d = g.dec;
+    if (d.en) return true;
+    if (d.st) *(uint32_t*)d.st.contents = 0;
+    d.nj = 0;
+    d.nt = 0;
+    d.keep.clear();
+    d.pmats.clear();
+    d.cb = [g.q commandBuffer];
+    d.en = [d.cb computeCommandEncoder];
+    if (!d.cb || !d.en) return false;
+    [d.en setBuffer:d.st offset:0 atIndex:1];
+    [d.en setBuffer:d.jb offset:0 atIndex:2];
+    [d.en setBuffer:d.tt offset:0 atIndex:3];
+    return true;
+  }
+}
+
+static void dec_flush_mats(HImpl& g) {
+  HImpl::Dec& d = g.dec;
+  if (d.pmats.empty() || !d.en) return;
+  [d.en setBuffer:d.st offset:0 atIndex:1];
+  [d.en setBuffer:d.jb offset:0 atIndex:2];
+  [d.en setBuffer:d.tt offset:0 atIndex:3];
+  size_t i = 0;
+  while (i < d.pmats.size()) {
+    const HImpl::Dec::PMat& r0 = d.pmats[i];
+    uint32_t nt = r0.nt;
+    size_t j = i + 1;
+    while (j < d.pmats.size() && d.pmats[j].wb == r0.wb && d.pmats[j].fmt == r0.fmt && d.pmats[j].var == r0.var) {
+      nt += d.pmats[j].nt;
+      j++;
+    }
+    id<MTLComputePipelineState> pso = (r0.var >= 4) ? g.get_hmv(r0.fmt, 0, (int)r0.var) : g.ps[0][r0.var];
+    if (pso) {
+      const HJob& jb0 = ((const HJob*)d.jb.contents)[r0.jidx];
+      [d.en setComputePipelineState:pso];
+      [d.en setBuffer:g.wb[r0.wb].b offset:0 atIndex:0];
+      const HRun hr{jb0.tbase, 0x80000000u, 0.f, 0.f};
+      [d.en setBytes:&hr length:sizeof(hr) atIndex:4];
+      [d.en dispatchThreadgroups:MTLSizeMake(nt, 1, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+    }
+    i = j;
+  }
+  d.pmats.clear();
+}
+
+void GpuHalf::dec_barrier() {
+  HImpl& g = *(HImpl*)impl;
+  dec_flush_mats(g);
+}
+
+static uint32_t hjob_fmt(const Weight& w) {
+  return w.kind == Weight::BF16 ? 16 : w.kind == Weight::F16 ? 15 : w.kind == Weight::F32 ? 32 : w.kind == Weight::AFF8 ? 8
+       : w.kind == Weight::AFF4_MSB2 ? 2 : w.kind == Weight::NVFP4 ? 14 : w.kind == Weight::NVFP4_MSB2 ? 12
+       : w.kind == Weight::MXFP4 ? 24 : w.kind == Weight::MXFP4_MSB2 ? 22 : 4;
+}
+
+bool GpuHalf::dec_mat(const Weight& w, int R, int n, size_t x_off, size_t y_off, uint32_t ld_y, bool allow_dense) {
+  HImpl& g = *(HImpl*)impl;
+  HImpl::Dec& d = g.dec;
+  if (!d.en || R <= 0 || n <= 0) return false;
+  const int wbi = g.find_w(w, allow_dense);
+  if (wbi < 0) return false;
+  const bool hmv_only = (w.kind == Weight::BF16 || w.kind == Weight::F16 || w.kind == Weight::F32 || (w.cols % 64 != 0));
+  const int var = hmv_only ? hmv_variant(n) : dec_variant(n, R);
+  HJob j{};
+  const uint8_t* B = g.wb[wbi].base;
+  if (w.kind == Weight::BF16 || w.kind == Weight::F16 || w.kind == Weight::F32) {
+    j.co = (uint64_t)((const uint8_t*)w.w - B);
+    j.fmt = hjob_fmt(w);
+  } else {
+    j.co = (uint64_t)(w.c - B);
+    j.so = w.s ? (uint64_t)((const uint8_t*)w.s - B) : 0;
+    j.bo = w.b ? (uint64_t)((const uint8_t*)w.b - B) : 0;
+    std::memcpy(&j.pad0, &w.gmul, 4);
+    j.fmt = hjob_fmt(w);
+  }
+  j.R = (uint32_t)R; j.K = (uint32_t)w.cols; j.N = (uint32_t)n;
+  j.tr = (uint32_t)((R + TRv[0][var] - 1) / TRv[0][var]);
+  j.nq = (uint32_t)((n + TQv[var] - 1) / TQv[var]);
+  j.ks = 1; j.x = x_off; j.xm = NOMAP; j.y = y_off; j.ym = NOMAP; j.ld = ld_y;
+  const uint32_t nt = j.tr * j.nq;
+  if (d.nj >= d.jb_cap / sizeof(HJob) || d.nt + nt > d.tt_cap / sizeof(uint32_t)) return false;
+  j.tbase = d.nt;
+  ((HJob*)d.jb.contents)[d.nj++] = j;
+  uint32_t* tt = (uint32_t*)d.tt.contents + d.nt;
+  for (uint32_t t = 0; t < nt; t++) tt[t] = d.nj - 1;
+  d.nt += nt;
+  id<MTLComputePipelineState> pso = (var >= 4) ? g.get_hmv(j.fmt, 0, var) : g.ps[0][var];
+  if (!pso) return false;
+  d.pmats.push_back({d.nj - 1, (uint32_t)wbi, j.fmt, (uint32_t)var, nt});
+  flops += 2.0 * R * w.cols * n;
+  return true;
+}
+
+void GpuHalf::dec_hc_norm(int W, int HC, int H, float eps, size_t hyp_off, size_t nw_coff, size_t nrm_f_off, size_t nrm_h_off) {
+  HImpl& g = *(HImpl*)impl;
+  HImpl::Dec& d = g.dec;
+  dec_flush_mats(g);
+  struct P { uint32_t W, HC, H; float eps; uint64_t hyp, nw_c, nrm_f, nrm_h; } p{(uint32_t)W, (uint32_t)HC, (uint32_t)H, eps, hyp_off, nw_coff, nrm_f_off, nrm_h_off};
+  [d.en setComputePipelineState:g.hc_norm];
+  [d.en setBuffer:d.st offset:0 atIndex:0];
+  [d.en setBuffer:d.cbuf offset:0 atIndex:1];
+  [d.en setBytes:&p length:sizeof(p) atIndex:2];
+  [d.en dispatchThreadgroups:MTLSizeMake((NSUInteger)(W * HC), 1, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+  [d.en setBuffer:d.st offset:0 atIndex:1];
+  [d.en setBuffer:d.jb offset:0 atIndex:2];
+}
+
+void GpuHalf::dec_hc_lo(int W, int HC, int LOW, size_t lo_f_off, uint32_t ld_lo, size_t lo_h_off, size_t rinj_f_off, uint32_t ld_inj, size_t inj_off) {
+  HImpl& g = *(HImpl*)impl;
+  HImpl::Dec& d = g.dec;
+  dec_flush_mats(g);
+  struct P { uint32_t W, HC, LOW, ld_lo, ld_inj, pad; uint64_t lo_f, lo_h, rinj_f, inj_f; } p{
+    (uint32_t)W, (uint32_t)HC, (uint32_t)LOW, ld_lo, ld_inj, 0, lo_f_off, lo_h_off, rinj_f_off, inj_off};
+  [d.en setComputePipelineState:g.hc_lo];
+  [d.en setBuffer:d.st offset:0 atIndex:0];
+  [d.en setBytes:&p length:sizeof(p) atIndex:1];
+  [d.en dispatchThreadgroups:MTLSizeMake((NSUInteger)W, 1, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+  [d.en setBuffer:d.st offset:0 atIndex:1];
+}
+
+void GpuHalf::dec_hc_mix(int W, int HC, int H, size_t nrm_f_off, size_t up_f_off, uint32_t ld_up, size_t mix_h_off, size_t mix_f_off) {
+  HImpl& g = *(HImpl*)impl;
+  HImpl::Dec& d = g.dec;
+  dec_flush_mats(g);
+  struct P { uint32_t W, HC, H, ld_up; uint64_t nrm_f, up_f, mix_h, mix_f; } p{
+    (uint32_t)W, (uint32_t)HC, (uint32_t)H, ld_up, nrm_f_off, up_f_off, mix_h_off, mix_f_off};
+  [d.en setComputePipelineState:g.hc_mix];
+  [d.en setBuffer:d.st offset:0 atIndex:0];
+  [d.en setBytes:&p length:sizeof(p) atIndex:1];
+  [d.en dispatchThreadgroups:MTLSizeMake((NSUInteger)((H + 127) / 128), (NSUInteger)W, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+  [d.en setBuffer:d.st offset:0 atIndex:1];
+}
+
+void GpuHalf::dec_hc_add(int W, int HC, int H, size_t hyp_off, size_t blk_f_off, uint32_t ld_blk, size_t inj_off, size_t bias_off) {
+  HImpl& g = *(HImpl*)impl;
+  HImpl::Dec& d = g.dec;
+  dec_flush_mats(g);
+  struct P { uint32_t W, HC, H, ld_blk; uint64_t hyp, blk_f, inj_f, bias_f; } p{
+    (uint32_t)W, (uint32_t)HC, (uint32_t)H, ld_blk, hyp_off, blk_f_off, inj_off, bias_off};
+  [d.en setComputePipelineState:g.hc_add];
+  [d.en setBuffer:d.st offset:0 atIndex:0];
+  [d.en setBytes:&p length:sizeof(p) atIndex:1];
+  [d.en dispatchThreadgroups:MTLSizeMake((NSUInteger)((H + 127) / 128), (NSUInteger)W, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+  [d.en setBuffer:d.st offset:0 atIndex:1];
+}
+
+static id<MTLBuffer> wrap_state(HImpl& g, void* p, size_t bytes) {
+  const size_t len = (bytes + g.page - 1) / g.page * g.page;
+  auto it = g.dec.state_bufs.find(p);
+  if (it != g.dec.state_bufs.end() && it->second.first >= len) return it->second.second;
+  id<MTLBuffer> b = [g.dev newBufferWithBytesNoCopy:p length:len options:MTLResourceStorageModeShared deallocator:nil];
+  if (b) g.dec.state_bufs[p] = {len, b};
+  return b;
+}
+
+bool GpuHalf::dec_gdn_conv(int W, int C, int CK, void* conv_in, void* conv_out, size_t conv_bytes, size_t qkv_off, uint32_t ld_qkv,
+                           size_t wc_coff, size_t cv_off) {
+  HImpl& g = *(HImpl*)impl;
+  HImpl::Dec& d = g.dec;
+  dec_flush_mats(g);
+  id<MTLBuffer> bi = wrap_state(g, conv_in, conv_bytes);
+  id<MTLBuffer> bo = (conv_out == conv_in) ? bi : wrap_state(g, conv_out, conv_bytes);
+  if (!bi || !bo) return false;
+  struct P { uint32_t W, C, CK, ld_qkv; uint64_t qkv_f, wc_c, cv_f; } p{(uint32_t)W, (uint32_t)C, (uint32_t)CK, ld_qkv, qkv_off, wc_coff, cv_off};
+  [d.en setComputePipelineState:g.gd_conv];
+  [d.en setBuffer:d.st offset:0 atIndex:0];
+  [d.en setBuffer:bi offset:0 atIndex:1];
+  [d.en setBuffer:bo offset:0 atIndex:2];
+  [d.en setBuffer:d.cbuf offset:0 atIndex:3];
+  [d.en setBytes:&p length:sizeof(p) atIndex:4];
+  [d.en dispatchThreadgroups:MTLSizeMake((NSUInteger)((C + 127) / 128), 1, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+  [d.en setBuffer:d.st offset:0 atIndex:1];
+  [d.en setBuffer:d.jb offset:0 atIndex:2];
+  [d.en setBuffer:d.tt offset:0 atIndex:3];
+  return true;
+}
+
+bool GpuHalf::dec_gdn(int W, int NKH, int NVH, int C, uint32_t ldp, uint32_t zoff, uint32_t boff, uint32_t aoff, uint32_t ldo, bool sig,
+                      float eps, void* S_in, void* S_out, size_t S_bytes, size_t cv_off, size_t pj_off, size_t out_h_off, size_t A_coff,
+                      size_t dt_coff, size_t gn_coff) {
+  HImpl& g = *(HImpl*)impl;
+  HImpl::Dec& d = g.dec;
+  dec_flush_mats(g);
+  id<MTLBuffer> bi = wrap_state(g, S_in, S_bytes);
+  id<MTLBuffer> bo = (S_out == S_in) ? bi : wrap_state(g, S_out, S_bytes);
+  if (!bi || !bo) return false;
+  struct P { uint32_t n, NKH, NVH, C, ldp, zoff, boff, aoff, ldo, sig; float eps; uint32_t pad; uint64_t cv, pj, out, A, dt, gn; } p{
+    (uint32_t)W, (uint32_t)NKH, (uint32_t)NVH, (uint32_t)C, ldp, zoff, boff, aoff, ldo, (uint32_t)(sig ? 1 : 0), eps, 0,
+    cv_off, pj_off, out_h_off, A_coff, dt_coff, gn_coff};
+  [d.en setComputePipelineState:(W == 1 ? g.gd_dec1 : g.gd_dec)];
+  [d.en setBuffer:d.st offset:0 atIndex:0];
+  [d.en setBuffer:bi offset:0 atIndex:1];
+  [d.en setBuffer:bo offset:0 atIndex:2];
+  [d.en setBuffer:d.cbuf offset:0 atIndex:3];
+  [d.en setBytes:&p length:sizeof(p) atIndex:4];
+  [d.en dispatchThreadgroups:MTLSizeMake((NSUInteger)NVH, 1, 1) threadsPerThreadgroup:MTLSizeMake((NSUInteger)(W == 1 ? 128 : 512), 1, 1)];
+  [d.en setBuffer:d.st offset:0 atIndex:1];
+  [d.en setBuffer:d.jb offset:0 atIndex:2];
+  [d.en setBuffer:d.tt offset:0 atIndex:3];
+  return true;
+}
+
+bool GpuHalf::dec_moe(int W, int H, int K, int I, int SI, int act, float gcap, float ucap, size_t x_h_off, const Exp* const* ex, int ne,
+                      const Weight* sg, const Weight* su, const Weight* sd, const float* w_wts, const float* sh_wts, size_t y_f_off,
+                      size_t scratch_off, size_t scratch_end,
+                      const Weight* rc_g, const Weight* rc_u, const Weight* rc_d, int RI) {
+  HImpl& g = *(HImpl*)impl;
+  HImpl::Dec& d = g.dec;
+  if (!d.en || W <= 0) return false;
+  dec_flush_mats(g);
+  const bool sh = sg && sd;
+  if (sh && (g.find_w(*sg) < 0 || (su && su->kind != Weight::NONE && g.find_w(*su) < 0) || g.find_w(*sd) < 0 || SI <= 0)) return false;
+  const bool rc = rc_g && rc_d && RI > 0;
+  if (rc && (g.find_w(*rc_g, true) < 0 || (rc_u && rc_u->kind != Weight::NONE && g.find_w(*rc_u, true) < 0) || g.find_w(*rc_d, true) < 0))
+    return false;
+  const int sh_cnt = (sh ? 1 : 0) + (rc ? 1 : 0);
+  size_t off = scratch_off;
+  auto take = [&](size_t n) { const size_t o = off; off += al(n); return o; };
+  const int A = W * K + sh_cnt * W;
+  const size_t oact = take((size_t)W * K * I * 2), oact_sh = sh ? take((size_t)W * SI * 2) : 0;
+  const size_t oact_rc = rc ? take((size_t)W * RI * 2) : 0;
+  const size_t oe = take((size_t)A * H * 2), ow = take((size_t)W * K * 4), osw = take((size_t)W * 4);
+  uint8_t* S = (uint8_t*)d.st.contents;
+  std::memcpy(S + ow, w_wts, (size_t)W * K * 4);
+  if (sh) std::memcpy(S + osw, sh_wts, (size_t)W * 4);
+  auto alloc_map = [&](size_t n) {
+    const size_t o = off;
+    off += al(n * 4);
+    return o;
+  };
+  struct JRef { uint32_t jidx, wb, fmt, var, nt; };
+  std::vector<JRef> g_jobs, d_jobs;
+  auto push_m = [&](const Weight& mw, const Weight* mu, int inter, int n, int mode, int var, size_t x_o, size_t xm_o, size_t y_o, size_t ym_o, uint32_t ld_y, bool fused) -> int {
+    const int wbi = g.find_w(mw, true);
+    if (wbi < 0) return -1;
+    if (mu && mu->kind != Weight::NONE && g.find_w(*mu, true) != wbi) return -1;
+    HJob j{};
+    const uint8_t* B = g.wb[wbi].base;
+    if (mw.kind == Weight::BF16 || mw.kind == Weight::F16 || mw.kind == Weight::F32) {
+      j.co = (uint64_t)((const uint8_t*)mw.w - B);
+      if (mu && mu->kind != Weight::NONE) j.co2 = (uint64_t)((const uint8_t*)mu->w - B);
+    } else {
+      j.co = (uint64_t)(mw.c - B);
+      j.so = mw.s ? (uint64_t)((const uint8_t*)mw.s - B) : 0;
+      j.bo = mw.b ? (uint64_t)((const uint8_t*)mw.b - B) : 0;
+      if (mu && mu->kind != Weight::NONE) {
+        j.co2 = (uint64_t)(mu->c - B);
+        j.so2 = mu->s ? (uint64_t)((const uint8_t*)mu->s - B) : 0;
+        j.bo2 = mu->b ? (uint64_t)((const uint8_t*)mu->b - B) : 0;
+        std::memcpy(&j.pad1, &mu->gmul, 4);
+      }
+      std::memcpy(&j.pad0, &mw.gmul, 4);
+    }
+    j.fmt = hjob_fmt(mw);
+    j.R = (uint32_t)inter; j.K = (uint32_t)mw.cols; j.N = (uint32_t)n;
+    j.tr = (uint32_t)((inter + TRv[mode][var] - 1) / TRv[mode][var]);
+    j.nq = (uint32_t)((n + TQv[var] - 1) / TQv[var]);
+    j.ks = 1; j.x = x_o; j.xm = xm_o; j.y = y_o; j.ym = ym_o; j.ld = ld_y; j.ps = fused ? 1u : 0u;
+    const uint32_t nt = j.tr * j.nq;
+    if (d.nj >= d.jb_cap / sizeof(HJob) || d.nt + nt > d.tt_cap / sizeof(uint32_t)) return -1;
+    j.tbase = d.nt;
+    ((HJob*)d.jb.contents)[d.nj++] = j;
+    uint32_t* tt = (uint32_t*)d.tt.contents + d.nt;
+    for (uint32_t t = 0; t < nt; t++) tt[t] = d.nj - 1;
+    d.nt += nt;
+    (mode == 1 ? g_jobs : d_jobs).push_back({d.nj - 1, (uint32_t)wbi, j.fmt, (uint32_t)var, nt});
+    return (int)d.nj - 1;
+  };
+  struct Pending {
+    const Weight *gw, *uw, *dw;
+    int inter, n, wb, vg;
+    uint32_t fmt;
+    size_t oact_buf, mpos, mrow, mact;
+  };
+  std::vector<Pending> pend;
+  pend.reserve((size_t)ne + (size_t)sh_cnt);
+  for (int k = 0; k < ne; k++) {
+    const Exp& e = *ex[k];
+    if (e.pos.empty()) continue;
+    const size_t mp = alloc_map(e.pos.size()), mr = alloc_map(e.row.size());
+    if (off > scratch_end) return false;
+    uint32_t* dp = (uint32_t*)(S + mp);
+    uint32_t* dr = (uint32_t*)(S + mr);
+    for (size_t t = 0; t < e.pos.size(); t++) dp[t] = (uint32_t)e.pos[t], dr[t] = (uint32_t)e.row[t];
+    const int vg = (e.gate->cols % 64 != 0) ? hmv_variant((int)e.pos.size()) : dec_variant((int)e.pos.size(), I);
+    pend.push_back({e.gate, e.up, e.down, I, (int)e.pos.size(), g.find_w(*e.gate, true), vg, hjob_fmt(*e.gate), oact, mp, mr, mr});
+  }
+  if (sh) {
+    const size_t mp = alloc_map(W), mr = alloc_map(W);
+    if (off > scratch_end) return false;
+    uint32_t* dp = (uint32_t*)(S + mp);
+    uint32_t* dr = (uint32_t*)(S + mr);
+    for (int i = 0; i < W; i++) dp[i] = (uint32_t)i, dr[i] = (uint32_t)(W * K + i);
+    const int vg = (sg->cols % 64 != 0) ? hmv_variant(W) : dec_variant(W, SI);
+    pend.push_back({sg, su, sd, SI, W, g.find_w(*sg, true), vg, hjob_fmt(*sg), oact_sh, mp, mr, mp});
+  }
+  if (rc) {
+    const size_t mp = alloc_map(W), mr = alloc_map(W);
+    if (off > scratch_end) return false;
+    uint32_t* dp = (uint32_t*)(S + mp);
+    uint32_t* dr = (uint32_t*)(S + mr);
+    for (int i = 0; i < W; i++) dp[i] = (uint32_t)i, dr[i] = (uint32_t)(W * K + (sh ? W : 0) + i);
+    const int vg = hmv_variant(W);
+    pend.push_back({rc_g, rc_u, rc_d, RI, W, g.find_w(*rc_g, true), vg, hjob_fmt(*rc_g), oact_rc, mp, mr, mp});
+  }
+  std::sort(pend.begin(), pend.end(), [](const Pending& a, const Pending& b) {
+    return std::tie(a.wb, a.fmt, a.vg) < std::tie(b.wb, b.fmt, b.vg);
+  });
+  for (const Pending& P : pend) {
+    const bool fused = (!P.uw || P.uw->kind == Weight::NONE);
+    if (push_m(*P.gw, fused ? nullptr : P.uw, P.inter, P.n, 1, P.vg, x_h_off, P.mpos, P.oact_buf, P.mact, (uint32_t)P.inter, fused) < 0)
+      return false;
+  }
+  for (const Pending& P : pend) {
+    const bool dense_d = (P.dw->kind == Weight::BF16 || P.dw->kind == Weight::F16 || P.dw->kind == Weight::F32);
+    const int vd = (dense_d || P.dw->cols % 64 != 0) ? hmv_variant(P.n) : dec_variant(P.n, H);
+    if (push_m(*P.dw, nullptr, H, P.n, 2, vd, P.oact_buf, P.mact, oe, P.mrow, (uint32_t)H, false) < 0) return false;
+    flops += 2.0 * P.n * 3.0 * P.inter * H;
+  }
+  [d.en setBuffer:d.st offset:0 atIndex:1];
+  [d.en setBuffer:d.jb offset:0 atIndex:2];
+  [d.en setBuffer:d.tt offset:0 atIndex:3];
+  auto disp = [&](const std::vector<JRef>& list, int mode) {
+    size_t i = 0;
+    while (i < list.size()) {
+      const JRef& r0 = list[i];
+      uint32_t nt = r0.nt;
+      size_t j = i + 1;
+      while (j < list.size() && list[j].wb == r0.wb && list[j].fmt == r0.fmt && list[j].var == r0.var) {
+        nt += list[j].nt;
+        j++;
+      }
+      id<MTLComputePipelineState> pso = (r0.var >= 4) ? g.get_hmv(r0.fmt, mode, (int)r0.var) : g.ps[mode][r0.var];
+      if (pso) {
+        const HJob& jb0 = ((const HJob*)d.jb.contents)[r0.jidx];
+        [d.en setComputePipelineState:pso];
+        [d.en setBuffer:g.wb[r0.wb].b offset:0 atIndex:0];
+        const HRun hr{jb0.tbase, 0x80000000u | (uint32_t)(mode == 1 ? act : 0), gcap, ucap};
+        [d.en setBytes:&hr length:sizeof(hr) atIndex:4];
+        [d.en dispatchThreadgroups:MTLSizeMake(nt, 1, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+      }
+      i = j;
+    }
+  };
+  if (!g_jobs.empty()) {
+    disp(g_jobs, 1);
+    disp(d_jobs, 2);
+  }
+  [d.en setComputePipelineState:g.comb];
+  const uint32_t cd[4] = {(uint32_t)H, (uint32_t)K, (uint32_t)W, 0x80000000u | (uint32_t)sh_cnt};
+  const uint64_t co[4] = {oe, ow, osw, y_f_off};
+  [d.en setBytes:cd length:sizeof(cd) atIndex:5];
+  [d.en setBytes:co length:sizeof(co) atIndex:6];
+  [d.en dispatchThreads:MTLSizeMake((NSUInteger)H, (NSUInteger)W, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+  return true;
+}
+
+bool GpuHalf::dec_route_moe(const DecRouteCfg& c) {
+  HImpl& g = *(HImpl*)impl;
+  HImpl::Dec& d = g.dec;
+  if (!d.en || !g.route_pick || c.W <= 0 || c.W > 8 || c.NE > 512 || c.K > 16) return false;
+  dec_flush_mats(g);
+  const int wbi = g.find(c.slab_base, c.slab_bytes);
+  if (wbi < 0) return false;
+  const bool sh = c.sg && c.sd;
+  if (sh && (g.find_w(*c.sg) < 0 || (c.su && c.su->kind != Weight::NONE && g.find_w(*c.su) < 0) || g.find_w(*c.sd) < 0 || c.SI <= 0))
+    return false;
+  const bool rc = c.rc_g && c.rc_d && c.RI > 0;
+  if (rc && (g.find_w(*c.rc_g, true) < 0 || (c.rc_u && c.rc_u->kind != Weight::NONE && g.find_w(*c.rc_u, true) < 0) || g.find_w(*c.rc_d, true) < 0))
+    return false;
+  const int sh_cnt = (sh ? 1 : 0) + (rc ? 1 : 0);
+  size_t off = c.scratch_off;
+  auto take = [&](size_t n) { const size_t o = off; off += al(n); return o; };
+  const int A = c.W * c.K + sh_cnt * c.W;
+  const size_t slot_tab_o = take((size_t)c.NE * 4);
+  const size_t oact = take((size_t)c.W * c.K * c.I * 2);
+  const size_t oact_sh = sh ? take((size_t)c.W * c.SI * 2) : 0;
+  const size_t oact_rc = rc ? take((size_t)c.W * c.RI * 2) : 0;
+  const size_t oe = take((size_t)A * c.H * 2);
+  const size_t ow = take((size_t)c.W * c.K * 4);
+  const size_t osw = take((size_t)c.W * 4);
+  const size_t mpos = take((size_t)c.W * c.K * 4);
+  const size_t mrow = take((size_t)c.W * c.K * 4);
+  const size_t sh_mp = sh ? take((size_t)c.W * 4) : 0;
+  const size_t sh_mr = sh ? take((size_t)c.W * 4) : 0;
+  const size_t rc_mp = rc ? take((size_t)c.W * 4) : 0;
+  const size_t rc_mr = rc ? take((size_t)c.W * 4) : 0;
+  const size_t ind_off = take(64);
+  if (off > c.scratch_end) return false;
+
+  uint8_t* S = (uint8_t*)d.st.contents;
+  std::memcpy(S + slot_tab_o, c.slot_tab, (size_t)c.NE * 4);
+  if (sh) {
+    uint32_t* dp = (uint32_t*)(S + sh_mp);
+    uint32_t* dr = (uint32_t*)(S + sh_mr);
+    for (int i = 0; i < c.W; i++) dp[i] = (uint32_t)i, dr[i] = (uint32_t)(c.W * c.K + i);
+  }
+  if (rc) {
+    uint32_t* dp = (uint32_t*)(S + rc_mp);
+    uint32_t* dr = (uint32_t*)(S + rc_mr);
+    for (int i = 0; i < c.W; i++) dp[i] = (uint32_t)i, dr[i] = (uint32_t)(c.W * c.K + (sh ? c.W : 0) + i);
+  }
+
+  const int max_u = std::min(c.W * c.K, c.NE);
+  const int max_u2 = (c.W >= 2) ? std::min((c.W * c.K) / 2, c.NE) : 0;
+  const int rvar = hmv_variant(c.W);
+  const uint32_t r_tr_g1 = (uint32_t)((c.I + TRv[1][4] - 1) / TRv[1][4]);
+  const uint32_t r_tr_d1 = (uint32_t)((c.H + TRv[2][4] - 1) / TRv[2][4]);
+  const uint32_t r_tr_g2 = (uint32_t)((c.I + TRv[1][rvar] - 1) / TRv[1][rvar]);
+  const uint32_t r_tr_d2 = (uint32_t)((c.H + TRv[2][rvar] - 1) / TRv[2][rvar]);
+  const size_t total_tiles = (size_t)max_u * (r_tr_g1 + r_tr_d1) + (size_t)max_u2 * (r_tr_g2 + r_tr_d2) + 128;
+  if (d.nj + (uint32_t)(2 * (max_u + max_u2) + 8) > d.jb_cap / sizeof(HJob) || d.nt + total_tiles > d.tt_cap / sizeof(uint32_t))
+    return false;
+
+  struct JRef { uint32_t jidx, wb, fmt, var, nt; };
+  std::vector<JRef> g_jobs, d_jobs;
+  g_jobs.reserve(4);
+  d_jobs.reserve(4);
+
+  auto alloc_exp_jobs = [&](int count, int mode, int inter, int cols, uint32_t tr, size_t x_o, size_t y_o, uint32_t ld_y, bool fused) -> uint32_t {
+    const uint32_t j0 = d.nj;
+    for (int u = 0; u < count; u++) {
+      HJob j{};
+      std::memcpy(&j.pad0, &c.exp_gmul, 4);
+      if (mode == 1) std::memcpy(&j.pad1, &c.exp_gmul, 4);
+      j.fmt = c.exp_fmt;
+      j.R = (uint32_t)inter; j.K = (uint32_t)cols; j.N = (uint32_t)c.W;
+      j.tr = tr; j.nq = 1; j.ks = 1;
+      j.x = x_o; j.y = y_o; j.ld = ld_y; j.ps = fused ? 1u : 0u;
+      j.tbase = d.nt;
+      ((HJob*)d.jb.contents)[d.nj++] = j;
+      uint32_t* tt = (uint32_t*)d.tt.contents + d.nt;
+      for (uint32_t t = 0; t < tr; t++) tt[t] = d.nj - 1;
+      d.nt += tr;
+    }
+    return j0;
+  };
+  const uint32_t g1_j0 = alloc_exp_jobs(max_u, 1, c.I, c.H, r_tr_g1, c.x_h_off, oact, (uint32_t)c.I, c.fused_gu);
+  const uint32_t g2_j0 = max_u2 ? alloc_exp_jobs(max_u2, 1, c.I, c.H, r_tr_g2, c.x_h_off, oact, (uint32_t)c.I, c.fused_gu) : 0u;
+  const uint32_t d1_j0 = alloc_exp_jobs(max_u, 2, c.H, c.I, r_tr_d1, oact, oe, (uint32_t)c.H, false);
+  const uint32_t d2_j0 = max_u2 ? alloc_exp_jobs(max_u2, 2, c.H, c.I, r_tr_d2, oact, oe, (uint32_t)c.H, false) : 0u;
+
+  auto push_extra = [&](const Weight& mw, const Weight* mu, int inter, int mode, int var, size_t x_o, size_t xm_o, size_t y_o, size_t ym_o, uint32_t ld_y, bool fused) -> bool {
+    const int ewbi = g.find_w(mw, true);
+    if (ewbi < 0) return false;
+    if (mu && mu->kind != Weight::NONE && g.find_w(*mu, true) != ewbi) return false;
+    HJob j{};
+    const uint8_t* B = g.wb[ewbi].base;
+    if (mw.kind == Weight::BF16 || mw.kind == Weight::F16 || mw.kind == Weight::F32) {
+      j.co = (uint64_t)((const uint8_t*)mw.w - B);
+      if (mu && mu->kind != Weight::NONE) j.co2 = (uint64_t)((const uint8_t*)mu->w - B);
+    } else {
+      j.co = (uint64_t)(mw.c - B);
+      j.so = mw.s ? (uint64_t)((const uint8_t*)mw.s - B) : 0;
+      j.bo = mw.b ? (uint64_t)((const uint8_t*)mw.b - B) : 0;
+      if (mu && mu->kind != Weight::NONE) {
+        j.co2 = (uint64_t)(mu->c - B);
+        j.so2 = mu->s ? (uint64_t)((const uint8_t*)mu->s - B) : 0;
+        j.bo2 = mu->b ? (uint64_t)((const uint8_t*)mu->b - B) : 0;
+        std::memcpy(&j.pad1, &mu->gmul, 4);
+      }
+      std::memcpy(&j.pad0, &mw.gmul, 4);
+    }
+    j.fmt = hjob_fmt(mw);
+    j.R = (uint32_t)inter; j.K = (uint32_t)mw.cols; j.N = (uint32_t)c.W;
+    j.tr = (uint32_t)((inter + TRv[mode][var] - 1) / TRv[mode][var]);
+    j.nq = (uint32_t)((c.W + TQv[var] - 1) / TQv[var]);
+    j.ks = 1; j.x = x_o; j.xm = xm_o; j.y = y_o; j.ym = ym_o; j.ld = ld_y; j.ps = fused ? 1u : 0u;
+    const uint32_t nt = j.tr * j.nq;
+    if (d.nj >= d.jb_cap / sizeof(HJob) || d.nt + nt > d.tt_cap / sizeof(uint32_t)) return false;
+    j.tbase = d.nt;
+    ((HJob*)d.jb.contents)[d.nj++] = j;
+    uint32_t* tt = (uint32_t*)d.tt.contents + d.nt;
+    for (uint32_t t = 0; t < nt; t++) tt[t] = d.nj - 1;
+    d.nt += nt;
+    (mode == 1 ? g_jobs : d_jobs).push_back({d.nj - 1, (uint32_t)ewbi, j.fmt, (uint32_t)var, nt});
+    return true;
+  };
+  if (sh) {
+    const bool fused = (!c.su || c.su->kind == Weight::NONE);
+    const int vg = (c.sg->cols % 64 != 0) ? hmv_variant(c.W) : dec_variant(c.W, c.SI);
+    const int vd = (c.sd->cols % 64 != 0) ? hmv_variant(c.W) : dec_variant(c.W, c.H);
+    if (!push_extra(*c.sg, fused ? nullptr : c.su, c.SI, 1, vg, c.x_h_off, sh_mp, oact_sh, sh_mp, (uint32_t)c.SI, fused) ||
+        !push_extra(*c.sd, nullptr, c.H, 2, vd, oact_sh, sh_mp, oe, sh_mr, (uint32_t)c.H, false))
+      return false;
+  }
+  if (rc) {
+    const bool fused = (!c.rc_u || c.rc_u->kind == Weight::NONE);
+    const int vr = hmv_variant(c.W);
+    if (!push_extra(*c.rc_g, fused ? nullptr : c.rc_u, c.RI, 1, vr, c.x_h_off, rc_mp, oact_rc, rc_mp, (uint32_t)c.RI, fused) ||
+        !push_extra(*c.rc_d, nullptr, c.H, 2, vr, oact_rc, rc_mp, oe, rc_mr, (uint32_t)c.H, false))
+      return false;
+  }
+
+  struct RoutePickP {
+    uint32_t layer, W, NE, K, H, I, exp_fmt, fused_gu;
+    uint32_t k_base, renorm, sh_scalar_gate, approx_on, sticky_on, sticky_unbiasw, bdrop, gate_keep;
+    float bL, tau_L, read_w, read_mass, gate_thr, exp_gmul;
+    uint32_t max_u, g_j0, d_j0, max_u2, g2_j0, d2_j0, r_tr_g1, r_tr_d1, r_tr_g2, r_tr_d2;
+    uint32_t x_h_off, oact_off, oe_off, pad_rp;
+    uint64_t rec_bytes, gu_c, gu_s, gu_b, up_c, up_s, up_b, dn_c, dn_s, dn_b;
+    uint64_t rlog_f, slot_tab, picked_out, ow, osw, mpos, mrow, ind_off;
+  } rp{
+    (uint32_t)c.layer, (uint32_t)c.W, (uint32_t)c.NE, (uint32_t)c.K, (uint32_t)c.H, (uint32_t)c.I, c.exp_fmt, c.fused_gu ? 1u : 0u,
+    (uint32_t)c.k_base, c.renorm ? 1u : 0u, c.sh_scalar_gate ? 1u : 0u, c.approx_on ? 1u : 0u,
+    c.sticky_on ? 1u : 0u, c.sticky_unbiasw ? 1u : 0u, c.bdrop ? 1u : 0u, (uint32_t)c.gate_keep,
+    c.bL, c.tau_L, c.read_w, c.read_mass, c.gate_thr, c.exp_gmul,
+    (uint32_t)max_u, g1_j0, d1_j0, (uint32_t)max_u2, g2_j0, d2_j0, r_tr_g1, r_tr_d1, r_tr_g2, r_tr_d2,
+    (uint32_t)c.x_h_off, (uint32_t)oact, (uint32_t)oe, 0u,
+    (uint64_t)c.rec_bytes, c.gu_c, c.gu_s, c.gu_b, c.up_c, c.up_s, c.up_b, c.dn_c, c.dn_s, c.dn_b,
+    c.rlog_f_off, slot_tab_o, c.picked_out_off, ow, osw, mpos, mrow, ind_off
+  };
+  [d.en setComputePipelineState:g.route_pick];
+  [d.en setBuffer:d.st offset:0 atIndex:0];
+  [d.en setBuffer:d.jb offset:0 atIndex:1];
+  [d.en setBytes:&rp length:sizeof(rp) atIndex:2];
+  [d.en dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+  [d.en memoryBarrierWithScope:MTLBarrierScopeBuffers];
+
+  [d.en setBuffer:d.st offset:0 atIndex:1];
+  [d.en setBuffer:d.jb offset:0 atIndex:2];
+  [d.en setBuffer:d.tt offset:0 atIndex:3];
+  auto disp_ind = [&](int mode, int var, uint32_t j0, size_t ioff) {
+    id<MTLComputePipelineState> pso = g.get_hmv(c.exp_fmt, mode, var);
+    if (!pso) return;
+    const HJob& jb0 = ((const HJob*)d.jb.contents)[j0];
+    [d.en setComputePipelineState:pso];
+    [d.en setBuffer:g.wb[wbi].b offset:0 atIndex:0];
+    const HRun hr{jb0.tbase, 0x80000000u | (uint32_t)(mode == 1 ? c.act : 0), c.gcap, c.ucap};
+    [d.en setBytes:&hr length:sizeof(hr) atIndex:4];
+    [d.en dispatchThreadgroupsWithIndirectBuffer:d.st indirectBufferOffset:ioff threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+  };
+  auto disp = [&](const std::vector<JRef>& list, int mode) {
+    size_t i = 0;
+    while (i < list.size()) {
+      const JRef& r0 = list[i];
+      uint32_t nt = r0.nt;
+      size_t j = i + 1;
+      while (j < list.size() && list[j].wb == r0.wb && list[j].fmt == r0.fmt && list[j].var == r0.var) {
+        nt += list[j].nt;
+        j++;
+      }
+      id<MTLComputePipelineState> pso = (r0.var >= 4) ? g.get_hmv(r0.fmt, mode, (int)r0.var) : g.ps[mode][r0.var];
+      if (pso) {
+        const HJob& jb0 = ((const HJob*)d.jb.contents)[r0.jidx];
+        [d.en setComputePipelineState:pso];
+        [d.en setBuffer:g.wb[r0.wb].b offset:0 atIndex:0];
+        const HRun hr{jb0.tbase, 0x80000000u | (uint32_t)(mode == 1 ? c.act : 0), c.gcap, c.ucap};
+        [d.en setBytes:&hr length:sizeof(hr) atIndex:4];
+        [d.en dispatchThreadgroups:MTLSizeMake(nt, 1, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+      }
+      i = j;
+    }
+  };
+  disp_ind(1, 4, g1_j0, ind_off);
+  if (max_u2) disp_ind(1, rvar, g2_j0, ind_off + 16);
+  disp(g_jobs, 1);
+  disp_ind(2, 4, d1_j0, ind_off + 32);
+  if (max_u2) disp_ind(2, rvar, d2_j0, ind_off + 48);
+  disp(d_jobs, 2);
+  [d.en setComputePipelineState:g.comb];
+  const uint32_t cd[4] = {(uint32_t)c.H, (uint32_t)c.K, (uint32_t)c.W, 0x80000000u | (uint32_t)sh_cnt};
+  const uint64_t co[4] = {oe, ow, osw, c.y_f_off};
+  [d.en setBytes:cd length:sizeof(cd) atIndex:5];
+  [d.en setBytes:co length:sizeof(co) atIndex:6];
+  [d.en dispatchThreads:MTLSizeMake((NSUInteger)c.H, (NSUInteger)c.W, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+  return true;
+}
+
+uint32_t GpuHalf::dec_abort_flag() const {
+  if (!impl) return 0u;
+  const HImpl& g = *(const HImpl*)impl;
+  return g.dec.st ? *(const uint32_t*)g.dec.st.contents : 0u;
+}
+
+bool GpuHalf::dec_cb_commit_wait() {
+  @autoreleasepool {
+    HImpl& g = *(HImpl*)impl;
+    HImpl::Dec& d = g.dec;
+    if (!d.en || !d.cb) return true;
+    dec_flush_mats(g);
+    const auto t0 = hclk::now();
+    [d.en endEncoding];
+    [d.cb commit];
+    [d.cb waitUntilCompleted];
+    const bool ok = d.cb.status == MTLCommandBufferStatusCompleted;
+    if (!ok && d.cb.error) fprintf(stderr, "[gpu_half] dec CB failed: %s\n", d.cb.error.localizedDescription.UTF8String);
+    const double wms = ms_from(t0);
+    ms_gpu += wms;
+    dec_wall_ms += wms;
+    dec_cbs++;
+    if (d.cb.GPUEndTime > d.cb.GPUStartTime) dec_gpu_ms += (d.cb.GPUEndTime - d.cb.GPUStartTime) * 1000.0;
+    d.en = nil;
+    d.cb = nil;
+    d.keep.clear();
+    if (!ok) failed++;
+    return ok;
+  }
+}
+
+bool GpuHalf::dec_mats_run(int n, const DecMatJob* jobs, int nj, uint8_t* done) {
+  if (done) std::memset(done, 0, (size_t)nj);
+  if (n <= 0 || nj <= 0 || !dec_ready()) return false;
+  std::vector<uint8_t> ok(nj, 0);
+  int n_ok = 0;
+  for (int k = 0; k < nj; k++)
+    if (jobs[k].w && jobs[k].R > 0 && dec_supports(*jobs[k].w)) {
+      ok[k] = 1;
+      n_ok++;
+    }
+  if (!n_ok) return false;
+  struct In {
+    const float* const* x;
+    int K;
+    size_t off;
+  };
+  std::vector<In> ins;
+  std::vector<int> jin(nj, -1);
+  for (int k = 0; k < nj; k++) {
+    if (!ok[k]) continue;
+    const int K = jobs[k].w->cols;
+    int id = -1;
+    for (size_t i = 0; i < ins.size(); i++)
+      if (ins[i].K == K && ins[i].x[0] == jobs[k].x[0]) {
+        bool same = true;
+        for (int p = 1; p < n && same; p++) same = (ins[i].x[p] == jobs[k].x[p]);
+        if (same) { id = (int)i; break; }
+      }
+    if (id < 0) {
+      id = (int)ins.size();
+      ins.push_back({jobs[k].x, K, 0});
+    }
+    jin[k] = id;
+  }
+  size_t ws = 0;
+  for (auto& I : ins) {
+    I.off = ws;
+    ws += al((size_t)n * I.K * 2);
+  }
+  std::vector<size_t> jout(nj, 0);
+  for (int k = 0; k < nj; k++)
+    if (ok[k]) {
+      jout[k] = ws;
+      ws += al((size_t)n * jobs[k].R * 4);
+    }
+  if (!dec_begin_pass(ws + 4096)) return false;
+  for (auto& I : ins) {
+    const size_t o = dec_alloc((size_t)n * I.K * 2);
+    _Float16* dst = (_Float16*)dec_ptr(o);
+    for (int p = 0; p < n; p++) {
+      const float* src = I.x[p];
+      _Float16* row = dst + (size_t)p * I.K;
+      for (int c = 0; c < I.K; c++) row[c] = (_Float16)src[c];
+    }
+    I.off = o;
+  }
+  for (int k = 0; k < nj; k++)
+    if (ok[k]) jout[k] = dec_alloc((size_t)n * jobs[k].R * 4);
+  if (!dec_cb_open()) return false;
+  for (int k = 0; k < nj; k++)
+    if (ok[k] && !dec_mat(*jobs[k].w, jobs[k].R, n, ins[jin[k]].off, jout[k], (uint32_t)jobs[k].R)) {
+      dec_cb_commit_wait();
+      return false;
+    }
+  if (!dec_cb_commit_wait()) return false;
+  for (int k = 0; k < nj; k++) {
+    if (!ok[k]) continue;
+    const float* src = (const float*)dec_ptr(jout[k]);
+    for (int p = 0; p < n; p++) std::memcpy(jobs[k].y[p], src + (size_t)p * jobs[k].R, (size_t)jobs[k].R * 4);
+    if (done) done[k] = 1;
+  }
+  return n_ok == nj;
+}
+
+}  // namespace dm

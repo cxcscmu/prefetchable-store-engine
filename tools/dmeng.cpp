@@ -38,24 +38,22 @@ using namespace dm;
 
 static const char* HELP_SHORT = R"(usage: dmeng --model DIR (--prompt TEXT | --prompt-file IDS | --prompt-ids IDS) [options]
 
-  Supported families: inkling2_loop, qwen4_exp, qwen4_moe, deepseek_v41
+  Supported flagship families: qwen4_moe (35B), inkling2_loop (Mini), qwen4_exp (180B), deepseek_v41 (510B)
 
-  --model DIR            the model folder, as downloaded from the Hub
-  --prompt TEXT          text in, text out (runs python/run.py of this repo: needs the tokenizers package);
-                         --chat renders the model's chat template around it
-  --prompt-file F        token ids from a file (commas or spaces); --prompt-ids 1,2,3 on the command line
-  --mode exact|fast      exact: 100% lossless execution of the selected weights (no additional quantization loss);
-                         fast: Paper-2 research stack: sticky + dynk + 2-plane where configured;
-                         Babel-verified presets: strictly < W3_g64 loss on the evaluation workload
-                         (default: the profile's; profile overrides apply)
-  --profile mac|phone|phone-small   default: chosen from the device (macOS: mac)
-  --n N                  tokens to generate (default 120)
-  --temp T --top-p P --top-k K --seed S   sampling (default: greedy)
-  --cache-gb G|auto      expert cache size in GB (default auto: from the memory free at start)
-  --drafts 0|1           draft and verify, greedy or sampled (the ids are plain decoding's for the seed), in exact and fast
-                         mode (default: the profile's drafts, off in the published profiles except Qwen4-35B-A3B's mac profile, which drafts with the head)
-  --json F               write the statistics line to F as well
-  --help-advanced        every other option, grouped
+  --model DIR            Model folder (as downloaded via python/fetch.py)
+  --prompt TEXT          Text in, text out (uses python/run.py; --chat applies the chat template)
+  --prompt-file F        Token IDs from a file (commas or spaces); --prompt-ids 1,2,3 inline
+  --mode exact|fast      exact: 100% lossless Bucket-1 systems execution (0 additional quantization loss)
+                         fast:  Bucket-2 Paper-2 research stack strictly < W3_g64 (default: profile's)
+  --profile mac|phone|phone-small   Auto-selected from device by default (macOS: mac)
+  --n N                  Tokens to generate (default 120)
+  --temp T --top-p P --top-k K --seed S   Sampling parameters (default: greedy)
+  --cache-gb G|auto      Expert cache budget in GB (default auto: sized from free memory)
+  --drafts 0|1           Speculative draft & verify in exact and fast mode (default: profile's)
+  --dflash F             Optional DFlash block-diffusion drafter (.dmdf1.bin)
+  --model-opt gpu_decode=0|1   Override hardware-adaptive Metal GPU decode (auto by default)
+  --json F               Write structured run statistics JSON to F
+  --help-advanced        Show all advanced engine, router, cache, and profiling flags
 )";
 
 static const char* HELP = R"(usage: dmeng --model DIR (--prompt TEXT | --prompt-ids IDS | --prompt-file F | --teacher F) [options]

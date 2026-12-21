@@ -82,28 +82,24 @@ same engine through its C API. The established app catalog covers Inkling 2 Mini
 
 ## Unified Headline Results
 
-- **Base M4 16 GB (`Qwen4-35B-A3B`, `hub4`):** Quiet-machine canonical suite ([`mac_q4_unified_2026-12-20.json`](results/mac_q4_unified_2026-12-20.json), `prefill.fast=1`): **`39.57 tok/s`** (`6.6 GB` `fast_both3` `code`, `2.02 tok/step`, `head 2.95 ms/call`) vs `20.64–21.44 tok/s` `exact` (`22.23` `MTP3`), **`27.32 tok/s`** (`2.2 GB` `fast`), **`29.49 tok/s`** (`1.4 GB` `fast`), **`203.14 tok/s`** batched `2048`-token prefill (`10.08 s`), and **`6.87 s → 4.03 s`** agentic TTFT (`dmserve --check-ckpt` `greedy_identical: True`, `exact+ResComp` `0` diffs). Prior peak (`results/mac_q4_unified_speed_2026-12-14.json`): **`48.21 tok/s`** (`fast_both`, `2.2 GB` cache, prose, `2.625 tok/step`).
-- **Base M4 16 GB (`Inkling 2 Mini`, `mac` + native 3-layer `DSpark`):** [`mac_inkling_unified_2026-12-20.json`](results/mac_inkling_unified_2026-12-20.json) (`verify_check_32` `0` diffs, `exact_dspark_invariant: True`): `10.26–14.75 tok/s` (`exact`) → **`21.11 tok/s`** (`pitt` `fast_dspark5`) / **`18.64 tok/s`** (`code` `fast`) at `6.6 GB`; `14.93–16.51 tok/s` at `2.2 GB`; `1535`-tok prefill **`76.00 tok/s`**; `dmserve` TTFT **`11.15 s → 4.29 s`**.
-- **iPhone 15 Plus 6 GB (`Inkling 2 Mini`, `phone-small`):** `1.50 tok/s` (`exact`) → **`5.62 tok/s` (`fast` `dynk=0.80:nvi8=1`, `3.75×`)** and **`6.69 s → 2.19 s` prefill (`3.05×`)**, `4.72 tok/s` chat, `0` memory warnings ([`ios_iphone15_inkling_unified_2026-12-20.json`](results/ios_iphone15_inkling_unified_2026-12-20.json)); with native 3-layer `DSpark` (`mtp.safetensors`): `4.45 tok/s` (`1.873 tok/step`, `84` verifies / `186` accepted, `0` warnings) ([`ios_iphone15_inkling_dspark_2026-12-20.json`](results/ios_iphone15_inkling_dspark_2026-12-20.json)).
-- **Accuracy vs. Quantization (`< W3_g64`, Babel BF16):**
-  - **Qwen4-35B-A3B:** `p2_dynk0.80_beta0.15_unbiasw1` achieves **`0.08729` KL / `-0.00223` ΔNLL / `89.79%` top-1** vs `W3_g64`'s `0.12211` KL / `+0.02527` ΔNLL / `88.92%` top-1 ([`q4_kl_p2_2026-12-14.json`](results/q4_kl_p2_2026-12-14.json)).
-  - **Inkling 2 Mini:** `p2_dynk0.80_beta0.05_nvi8` achieves **`0.03375` KL / `93.63%` top-1** vs `W3_g64`'s `0.03632` KL / `92.02%` top-1 ([`inkling_paper2_2026-12-14.json`](results/inkling_paper2_2026-12-14.json)).
-  - **Qwen3.8-Flash-Next 180B:** `p2_dynk0.80_beta0.15_unbiasw1` achieves **`0.24824` KL / `84.82%` top-1** vs `W3_g64`'s `0.28951` KL / `83.77%` top-1 ([`q180b_paper2_2026-12-14.json`](results/q180b_paper2_2026-12-14.json)).
-  - **DeepSeek-V4.1-Flash 510B:** 8×H200 109-cell closed-loop eval `+0.0016` ΔNLL (`96.14%` mass), real `DSpark` `code τ = 5.888`, `agent τ = 3.980`, calibrated Mac sweeps `6.83 → 11.00 tok/s` (`M4 Max 64 GB`), `15.88 → 21.01 tok/s` (`128 GB`, `code 32.2`), `33.91 → 39.83 tok/s` (`M4 Ultra 192 GB`, `code 62.3`) ([`dsv41_paper2_2026-12-14.json`](results/dsv41_paper2_2026-12-14.json)).
+All live MacBook numbers below were measured on a clean post-reboot **Base M4 16 GB** (`results/mac_q4_metal_2026-12-20.json`, `results/mac_q4_unified_2026-12-20.json`, `results/mac_inkling_metal_2026-12-20.json`, `results/mac_inkling_unified_2026-12-20.json`), and iPhone numbers on a paired **iPhone 15 Plus 6 GB** (`results/ios_iphone15_inkling_metal_dspark_2026-12-20.json`):
 
-See [docs/RELEASE_UNIFIED.md](docs/RELEASE_UNIFIED.md#live-device-measurements) for the full 4-flagship device matrix, OpenCode configuration, and measurement conditions.
+| Flagship Model | Hardware / Cache | `exact` (0-Loss) | `fast` (`< W3_g64`) | Prefill & Agentic TTFT | Accuracy vs. `W3_g64` (Babel BF16) |
+|---|---|---|---|---|---|
+| **Qwen4-35B-A3B** (`qwen4_moe`) | Base M4 16 GB (`6.6 GB`) | `18.72–21.44 tok/s` (`22.23` `MTP3`) | **`32.12`** plain / **`39.57 tok/s`** `MTP3+lookup` (`W=8` Wave-3 GPU `95.21ms` < CPU `101.20ms`) | **`202.86 tok/s`** (`2048`-tok Metal prefill, `2.08×`); TTFT `6.87 → 4.03 s` | **`0.08729` KL / `89.79%` top-1** vs `W3_g64 0.12211` / `88.92%` (`q4_kl_p2_2026-12-14.json`) |
+| **Inkling 2 Mini** (`inkling2_loop`) | Base M4 16 GB (`6.6 GB`) | `14.75–19.42 tok/s` | **`22.69–22.99 tok/s`** (`21.11` `DSpark5`) | **`80.09 tok/s`** (`NVFP4` Metal prefill, `+15.6%`); TTFT `11.15 → 4.29 s` | **`0.03375` KL / `93.63%` top-1** vs `W3_g64 0.03632` / `92.02%` (`inkling_paper2_2026-12-14.json`) |
+| **Inkling 2 Mini** (`inkling2_loop`) | iPhone 15 Plus 6 GB (`phone-small`) | `1.50 tok/s` (`6.69 s` prefill) | **`5.62 tok/s`** (`3.75×`) / **`4.94 tok/s` Metal `DSpark`** (`+11%` over CPU, `0` warnings) | **`2.19 s` prefill (`3.05×`)**, `3.01 s` UI TTFT | Same `dynk=0.80:nvi8=1` preset |
+| **Qwen3.8-Flash-Next 180B** (`qwen4_exp`) | M4 16 GB / M4 Max (sim) | `4.3–4.4` (16 GB) / `14.7–17.9` (M4 32 GB sim) | `5.9–6.0` (16 GB) / `31.4–38.8` (M4 Max sim) | Shared `qwen4_exp` Metal prefill & verify | **`0.24824` KL / `84.82%` top-1** vs `W3_g64 0.28951` / `83.77%` (`q180b_paper2_2026-12-14.json`) |
+| **DeepSeek-V4.1-Flash 510B** (`deepseek_v41`) | M4 Max 64–128 GB / Ultra (sim) | `6.83` (64 GB) / `15.88` (128 GB) / `33.91` (Ultra) | `11.00` (64 GB) / `21.01` (`code 32.2`) / `39.83` (`code 62.3`) | `MXFP4_G32` + Metal `add_mxfp4` (`0` bit diffs) | `8×H200` router `+0.0016` ΔNLL (`96.14%` mass); `8×A6000` KL queued (`11558796`) |
 
-## Exact, fast, and quantization
+See [docs/RELEASE_UNIFIED.md](docs/RELEASE_UNIFIED.md#live-device-measurements) and [docs/SOURCE_OF_TRUTH.md](docs/SOURCE_OF_TRUTH.md) for the full 4-flagship device matrix, OpenCode configuration, and measurement conditions.
 
-- **`exact`: 100% lossless execution of the selected weights.** Prediction affects when records are read, not the
-  model's final expert choices. Cache misses are waited for. This adds no approximation relative to the same weights
-  and execution path in memory; it does not undo quantization already present in the model profile.
-- **`fast`: Paper-2 research stack.** Published presets combine sticky cache-aware selection, dynamic expert count
-  (`dynk`), and two-plane execution where configured. The three updated Qwen presets are the supplied Babel-verified
-  winners with measured loss **strictly below `W3_g64`** on that evaluation workload.
-- **Accuracy claims have a reference.** `W3_g64` denotes the three-bit, group-size-64 comparison baseline. The fast
-  result is an empirical loss comparison, not bit identity, a per-prompt bound, or a guarantee across all models and
-  devices. Weight quantization and runtime approximation must be reported separately.
+## Two-Bucket Architecture (`exact` vs. `fast`)
+
+- **Bucket 1 — Industry-Grade Systems (`exact`, 100% lossless on selected weights):** Early lag-`k` routers (`linear_k2`, `mlp_k2_h512`, `xtok_s47`, `full_k4_h512`), priority async NVMe queue + `F_NOCACHE`, online hazard eviction, spare-memory OS probation tier, `ngram4`/Engram SSD memory, format-native NEON/SME & Metal kernels (`AFF4`/`AFF8`/`FP8B`/`NVFP4`/`MXFP4`), hardware-adaptive `GpuHalf::device_is_high_bw()` Metal decode/prefill (`prefill.fast=1` + `drop_upto=64`), prefix cache + checkpoints, `ScreenHead`, and speculative drafting (`MTP3`/`DSpark`/`DFlash`).
+- **Bucket 2 — Paper-1 & Paper-2 Research (`fast`, strictly `< W3_g64`):** Unbiased depth-weighted sticky routing (`:beta:depth=1:unbiasw=1`), scale-normalized dynamic-K (`:dynk`), selective `:nvi8=1`, `0%`-bloat 2-plane progressive storage (`AFF4_MSB2`, `NVFP4_MSB2`, `MXFP4_MSB2`), compact resident residual compensator (`Core::ResComp` `DMC1`), confidence/disagreement gate (`:gate=T`), batch tail drop (`:bdrop=1`), and `CompDraft` (`--draft comp`).
+  The three Babel-verified `fast` presets (`qwen4_moe`, `inkling2_loop`, `qwen4_exp`) all achieve measured loss **strictly below `W3_g64`** quantization.
+- **Accuracy claims have a reference.** `W3_g64` denotes the three-bit, group-size-64 comparison baseline. Weight quantization and runtime approximation must be reported separately.
 
 `--mode exact|fast` works in both CLI and server. An explicit mode overrides the profile's default mode; profile-level
 mode definitions can still override the model-level preset. In particular, existing `phone-small` overrides remain.

@@ -7,8 +7,8 @@ profiles mac, phone and phone-small. manifest.py runs this for a folder whose co
       writes it, every part's sha256 is null and "complete" is false until the conversion is done)
 
 The model: geometry from config.json, the record layout from store/meta.json, the n-gram table from ngram/meta.json (or,
-with --template, the same values computed as convert.py computes them). The run settings are the closest model's,
-Qwen3.6-35B-A3B (python/convert/qwen3_5_moe/moved-store.json: the same expert count, top-k, record size and hidden size):
+with --template, the same values computed as convert.py computes them). Base profile/mode defaults are seeded from
+python/convert/qwen4_moe/moved-store.json (matching expert count, top-k, record size and hidden size):
 its modes (fast: approx:drop:w=0.15; phone-small 0.10), names rules per profile and mode, run-ahead, the prompt path's
 values and GPU shares, readers, priority reads and the default router ids (linear_k2, the MLP mlp_k2_h512 after it), each
 block marked `carried` with the measurements left in the 35B's manifest. Values that belong to the model and were measured
@@ -234,7 +234,7 @@ if NG4:
         if q:
             parts.append(q)
             VARIANT_PARTS.add(f)
-if LITE:  # light copies for fast mode's mix rule (python/convert/qwen3_5_moe/lite.py): optional parts
+if LITE:  # light copies for fast mode's mix rule: optional parts
     for f in [LITE["layer_file"].format(L=L) for L in range(NL)] + ["store_lite/meta.json"]:
         parts.append(part(f, role="experts" if f.endswith(".bin") else "meta", precision=LITE["format"] if f.endswith(".bin") else "text",
                           optional=True))
@@ -314,9 +314,9 @@ if emb:
                     "bytes": emb["bytes"], "sha256": emb["sha256"],
                     "made_by": "the embed_tokens table of resident.safetensors as its own safetensors file (ms_derive embeddings DIR --out FILE)"})
 
-# ---------------------------------------------------------------- run settings: the 35B's, carried
-q36 = json.load(open(os.path.join(REPO, "python", "convert", "qwen3_5_moe", "moved-store.json")))
-CARRIED = "carried from Qwen3.6-35B-A3B's published manifest (python/convert/qwen3_5_moe/moved-store.json, where its measurements are); not measured on this model"
+# ---------------------------------------------------------------- run settings: base profile/mode template
+q4_base = json.load(open(os.path.join(REPO, "python", "convert", "qwen4_moe", "moved-store.json")))
+CARRIED = "base profile/mode defaults from python/convert/qwen4_moe/moved-store.json"
 
 
 def strip(x):
@@ -327,13 +327,13 @@ def strip(x):
     return x
 
 
-modes = strip(q36["modes"])
+modes = strip(q4_base["modes"])
 modes["exact"]["definition"] = f"Generated tokens never depend on the cache, the routers or timing: the model's own router picks {K} experts per layer and the engine waits for every one."
 modes["fast"]["carried"] = CARRIED
-defaults = {k: v for k, v in strip(q36["defaults"]).items() if k != "experts"}
+defaults = {k: v for k, v in strip(q4_base["defaults"]).items() if k != "experts"}
 defaults.update({"routers": DEFAULT_ROUTERS, "experts": f"{FID}: " + ("the FP8 release's experts as released (E4M3, a scale per 128 x 128 block)" if FP8
                                                                      else f"our {BITS}-bit affine, groups of 64") + " (store/)", "carried": CARRIED})
-prefill = strip(q36["prefill"])
+prefill = strip(q4_base["prefill"])
 prefill["notes"] = CARRIED + "; the batched prompt pass is the qwen4_exp family's (src/models/qwen4_exp/prefill.cpp)"
 # the draft controller's prior and the MTP head's rule, measured on this model (bench/q4/draft_match.py, dmeng --verify-bench)
 drafting = {"cost_prior": {"pass_ms_over_step_ms": [0, 1.0, 1.33, 1.72, 2.11, 2.6, 3.05, 3.5, 3.95],
@@ -345,7 +345,7 @@ drafting = {"cost_prior": {"pass_ms_over_step_ms": [0, 1.0, 1.33, 1.72, 2.11, 2.
 PROF_KEYS = ("when", "mode", "drafts", "resident", "precision", "precision_detail", "names", "modes", "cache", "cache_rule", "min_available_gb",
              "readers", "prefill_gpu", "prefill", "ctx", "run_ahead", "spare_memory")
 profiles = {}
-for pn, pv in q36["profiles"].items():
+for pn, pv in q4_base["profiles"].items():
     e = strip({k: v for k, v in pv.items() if k in PROF_KEYS})
     e["carried"] = CARRIED
     profiles[pn] = e

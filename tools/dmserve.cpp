@@ -143,21 +143,19 @@ struct Args {
   Given g;                      // the run settings given (presets.h run_flag), resolved by resolve_run
 };
 
-static const char* HELP_SHORT = R"(usage: dmserve --model DIR [options]   (the model worker; python/serve/dmserve.py is the HTTP server)
+static const char* HELP_SHORT = R"(usage: dmserve --model DIR [options]   (model worker; launch python/serve/dmserve.py for OpenCode/HTTP)
 
-  Supported families: inkling2_loop, qwen4_exp, qwen4_moe, deepseek_v41
+  Supported flagship families: qwen4_moe (35B), inkling2_loop (Mini), qwen4_exp (180B), deepseek_v41 (510B)
 
-  --model DIR            the model folder, as downloaded from the Hub
-  --mode exact|fast      exact: 100% lossless execution of the selected weights (no additional quantization loss);
-                         fast: Paper-2 research stack: sticky + dynk + 2-plane where configured;
-                         Babel-verified presets: strictly < W3_g64 loss on the evaluation workload
-                         (default: the profile's; profile overrides apply)
-  --profile mac|phone|phone-small   default: chosen from the device (macOS: mac)
-  --cache-gb G|auto      expert cache size in GB (default auto: from free memory, follows memory pressure)
-  --drafts 0|1           draft and verify, greedy and sampled requests, exact and fast mode (default: the profile's, off)
-  --fast-head 0|1        1 (default): the screened head for greedy and top-k <= 64 requests (exact: the same ids and
-                         top-k logits as the full head); 0: the full head for every request
-  --help-advanced        every other option, grouped
+  --model DIR            Model folder (as downloaded via python/fetch.py)
+  --mode exact|fast      exact: 100% lossless Bucket-1 systems execution (0 additional quantization loss)
+                         fast:  Bucket-2 Paper-2 research stack strictly < W3_g64 (default: profile's)
+  --profile mac|phone|phone-small   Auto-selected from device by default (macOS: mac)
+  --cache-gb G|auto      Expert cache budget in GB (default auto: sized from free memory + watcher)
+  --drafts 0|1           Speculative draft & verify for greedy/sampled requests (default: profile's)
+  --fast-head 0|1        Screened exact output head for greedy and top-k <= 64 (default: 1)
+  --model-opt gpu_decode=0|1   Override hardware-adaptive Metal GPU decode (auto by default)
+  --help-advanced        Show all advanced worker, router, checkpoint, and memory-watcher flags
 )";
 
 static const char* HELP = R"(usage: dmserve --model DIR [options]

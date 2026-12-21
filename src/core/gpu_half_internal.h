@@ -1,0 +1,291 @@
+// Private shared declarations for gpu_half*.mm. Objective-C++ with ARC.
+#pragma once
+#import <Foundation/Foundation.h>
+#import <Metal/Metal.h>
+#include <TargetConditionals.h>
+#include "gpu_half.h"
+#include <unistd.h>
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <unordered_map>
+#include <vector>
+
+namespace dm {
+
+extern const char* const kGpuHalfShaderSrc;
+
+struct HJob {  // the kernel's HJob (10 x 8 + 12 x 4 = 128 bytes)
+  uint64_t co, so, bo, co2, so2, bo2, x, xm, y, ym;
+  uint32_t R, K, N, fmt, tr, tbase, ld, ks, nq, ps, pad0, pad1;
+};
+struct HRun {
+  uint32_t t0, act;
+  float gcap, ucap;
+};
+static_assert(sizeof(HJob) == 128, "HJob layout");
+constexpr uint64_t NOMAP = ~0ull;
+constexpr int TRv[3][8] = {
+  {64, 128, 128, 64, 8, 8, 8, 4},
+  {32,  32,  32, 32, 8, 8, 8, 4},
+  {64, 128, 128, 64, 8, 8, 8, 4},
+};
+constexpr int TQv[8] = {64, 32, 16, 8, 1, 2, 4, 8};  // output rows/positions per tile [mode][variant]
+inline int variant(int n) { return n > 32 ? 0 : n > 16 ? 1 : n > 8 ? 2 : n >= 3 ? 3 : n == 2 ? 5 : 4; }
+inline int hmv_variant(int n) { return n >= 5 ? 7 : n >= 3 ? 6 : n == 2 ? 5 : 4; }
+inline int dec_variant(int n, int R) {
+  if (n <= 4) return hmv_variant(n);
+  if (n <= 8 && R < 256) return hmv_variant(n);
+  return variant(n);
+}
+inline int hmv_fmt_idx(uint32_t fmt) {
+  switch (fmt) {
+    case 4: return 0;
+    case 8: return 1;
+    case 2: return 2;
+    case 14: return 3;
+    case 12: return 4;
+    case 24: return 5;
+    case 22: return 6;
+    case 16: return 7;
+    case 32: return 8;
+    case 15: return 9;
+    default: return 0;
+  }
+}
+inline size_t al(size_t n) { return (n + 255) & ~size_t(255); }
+using hclk = std::chrono::steady_clock;
+inline double ms_from(hclk::time_point a) { return std::chrono::duration<double, std::milli>(hclk::now() - a).count(); }
+
+struct HImpl {
+  id<MTLDevice> dev;
+  id<MTLCommandQueue> q;
+  id<MTLLibrary> lib = nil;
+  id<MTLComputePipelineState> ps[3][4];          // hg [mode][variant 0..3]
+  id<MTLComputePipelineState> ps_hmv[10][3][4];  // hmv_k [fmt_idx][mode][wb_idx 0..3] (lazy function-constant)
+  id<MTLComputePipelineState> comb, qa, gd, df_norm, df_add, df_silu, df_attn;
+  id<MTLComputePipelineState> hc_norm, hc_lo, hc_mix, hc_add, gd_conv, gd_dec, gd_dec1, route_pick;
+  size_t page = 16384, max_len = 0;
+  struct WB {
+    id<MTLBuffer> b;
+    const uint8_t* base;
+    size_t len;
+  };
+  std::vector<WB> wb;
+  // the set being built
+  struct In {
+    const float* const* rows;
+    int n, K;
+    size_t off;
+  };
+  std::vector<In> ins;
+  struct Map {
+    const int* p;
+    int n;
+    size_t off;
+  };
+  std::vector<Map> maps;
+  std::vector<HJob> jobs;
+  std::vector<int> job_wb, job_var, job_mode, job_in, job_map, job_n;
+  std::vector<uint32_t> tiles;
+  struct Grp {
+    int wb, mode, var;
+    uint32_t fmt, t0, nt;
+  };
+  std::vector<Grp> grps;
+  id<MTLBuffer> st = nil, jb = nil, tt = nil, ind = nil;
+  size_t st_cap = 0, jb_cap = 0, tt_cap = 0, ind_cap = 0;
+  struct Moe {  // the MoE block in flight (moe_begin .. moe_end): offsets in st, the waves' command buffers
+    bool live = false, sh = false, sh_done = false;
+    int P = 0, H = 0, K = 0, I = 0, SI = 0, act = 0;
+    float gcap = 0.f, ucap = 0.f;
+    const Weight *sg = nullptr, *su = nullptr, *sd = nullptr;
+    size_t ox = 0, oact = 0, oact_sh = 0, oe = 0, ow = 0, osw = 0, oy = 0, omap = 0, omap_end = 0;
+    std::vector<id<MTLCommandBuffer>> cbs;
+    std::vector<id<MTLBuffer>> keep;
+  } moe;
+  struct Dec {  // Persistent Single-CB decode/verify workspace & encoder
+    id<MTLBuffer> st = nil, jb = nil, tt = nil, cbuf = nil;
+    size_t st_cap = 0, jb_cap = 0, tt_cap = 0, cbuf_cap = 0;
+    size_t st_off = 0, cbuf_off = 0;
+    uint32_t nj = 0, nt = 0;
+    id<MTLCommandBuffer> cb = nil;
+    id<MTLComputeCommandEncoder> en = nil;
+    std::vector<id<MTLBuffer>> keep;
+    std::unordered_map<const void*, std::pair<size_t, id<MTLBuffer>>> state_bufs;
+    struct PMat { uint32_t jidx, wb, fmt, var, nt; };
+    std::vector<PMat> pmats;
+    double t0 = 0;
+  } dec;
+  bool grow(id<MTLBuffer> __strong& b, size_t& cap, size_t need) {
+    if (need <= cap && b) return true;
+    b = nil;
+    size_t n = std::max<size_t>(need + need / 8, 1 << 20);
+    b = [dev newBufferWithLength:n options:MTLResourceStorageModeShared];
+    cap = b ? n : 0;
+    return b != nil;
+  }
+  int find(const void* p, size_t n) const {
+    const uint8_t* b = (const uint8_t*)p;
+    for (size_t i = 0; i < wb.size(); i++)
+      if (b >= wb[i].base && b + n <= wb[i].base + wb[i].len) return (int)i;
+    return -1;
+  }
+  int find_w(const Weight& w, bool allow_dense = false) const {  // one buffer holding the codes, scales and biases (or BF16/F16/F32 if allow_dense)
+    if (allow_dense && (w.kind == Weight::BF16 || w.kind == Weight::F16 || w.kind == Weight::F32) && w.cols % 8 == 0) {
+      const size_t nb = (size_t)w.rows * w.cols * (w.kind == Weight::F32 ? 4 : 2);
+      return find(w.w, nb);
+    }
+    if (w.kind == Weight::NVFP4 || w.kind == Weight::NVFP4_MSB2) {
+      if (w.cols % 64) return -1;
+      const size_t cb = (size_t)w.rows * (w.cols / 2), sb = (size_t)w.rows * (w.cols / 16);
+      for (size_t i = 0; i < wb.size(); i++) {
+        auto in = [&](const void* p, size_t nb) { return (const uint8_t*)p >= wb[i].base && (const uint8_t*)p + nb <= wb[i].base + wb[i].len; };
+        if (in(w.c, cb) && in(w.s, sb)) return (int)i;
+      }
+      return -1;
+    }
+    if (w.kind == Weight::MXFP4 || w.kind == Weight::MXFP4_MSB2) {
+      if (w.cols % 64) return -1;
+      const size_t cb = (size_t)w.rows * (w.cols / 2), sb = (size_t)w.rows * (w.cols / 32);
+      for (size_t i = 0; i < wb.size(); i++) {
+        auto in = [&](const void* p, size_t nb) { return (const uint8_t*)p >= wb[i].base && (const uint8_t*)p + nb <= wb[i].base + wb[i].len; };
+        if (in(w.c, cb) && in(w.s, sb)) return (int)i;
+      }
+      return -1;
+    }
+    if ((w.kind != Weight::AFF8 && w.kind != Weight::AFF4 && w.kind != Weight::AFF4_MSB2) || w.cols % 64) return -1;
+    const size_t cb = (size_t)w.rows * (w.kind == Weight::AFF8 ? w.cols : w.cols / 2), sb = (size_t)w.rows * (w.cols / 64) * 2;
+    for (size_t i = 0; i < wb.size(); i++) {
+      auto in = [&](const void* p, size_t nb) { return (const uint8_t*)p >= wb[i].base && (const uint8_t*)p + nb <= wb[i].base + wb[i].len; };
+      if (in(w.c, cb) && in(w.s, sb) && in(w.b, sb)) return (int)i;
+    }
+    return -1;
+  }
+  void clear() {
+    ins.clear();
+    maps.clear();
+    jobs.clear();
+    job_wb.clear();
+    job_var.clear();
+    job_mode.clear();
+    job_in.clear();
+    job_map.clear();
+    job_n.clear();
+    tiles.clear();
+    grps.clear();
+  }
+  // a job (weights in buffer wbi) -> its index
+  int push(const Weight& g, const Weight* u, int wbi, int R, int n, int mode, int var) {
+    const uint8_t* B = wb[wbi].base;
+    HJob j{};
+    if (g.kind == Weight::BF16 || g.kind == Weight::F32) {
+      j.co = (uint64_t)((const uint8_t*)g.w - B);
+      j.fmt = g.kind == Weight::F32 ? 32 : 16;
+    } else {
+      j.co = (uint64_t)(g.c - B);
+      j.so = g.s ? (uint64_t)((const uint8_t*)g.s - B) : 0;
+      j.bo = g.b ? (uint64_t)((const uint8_t*)g.b - B) : 0;
+      if (u) {
+        j.co2 = (uint64_t)(u->c - B);
+        j.so2 = u->s ? (uint64_t)((const uint8_t*)u->s - B) : 0;
+        j.bo2 = u->b ? (uint64_t)((const uint8_t*)u->b - B) : 0;
+        std::memcpy(&j.pad1, &u->gmul, 4);
+      }
+      std::memcpy(&j.pad0, &g.gmul, 4);
+      j.fmt = g.kind == Weight::AFF8 ? 8
+            : g.kind == Weight::AFF4_MSB2 ? 2
+            : g.kind == Weight::NVFP4 ? 14
+            : g.kind == Weight::NVFP4_MSB2 ? 12
+            : g.kind == Weight::MXFP4 ? 24
+            : g.kind == Weight::MXFP4_MSB2 ? 22
+            : 4;
+    }
+    j.R = (uint32_t)R;
+    j.K = (uint32_t)g.cols;
+    j.N = (uint32_t)n;
+    j.tr = (uint32_t)((R + TRv[mode][var] - 1) / TRv[mode][var]);
+    j.nq = (uint32_t)((n + TQv[var] - 1) / TQv[var]);
+    j.ks = 1;
+    j.xm = NOMAP;
+    j.ym = NOMAP;
+    jobs.push_back(j);
+    job_wb.push_back(wbi);
+    job_var.push_back(var);
+    job_mode.push_back(mode);
+    return (int)jobs.size() - 1;
+  }
+  // the tile table grouped by (buffer, mode, variant)
+  void tile() {
+    std::vector<int> order(jobs.size());
+    for (size_t i = 0; i < order.size(); i++) order[i] = (int)i;
+    std::stable_sort(order.begin(), order.end(), [&](int a, int b) {
+      if (job_wb[a] != job_wb[b]) return job_wb[a] < job_wb[b];
+      if (job_mode[a] != job_mode[b]) return job_mode[a] < job_mode[b];
+      if (job_var[a] != job_var[b]) return job_var[a] < job_var[b];
+      if (job_var[a] >= 4 && jobs[a].fmt != jobs[b].fmt) return jobs[a].fmt < jobs[b].fmt;
+      return false;
+    });
+    for (int i : order) {
+      HJob& j = jobs[i];
+      const uint32_t nt = j.tr * j.nq * j.ks;
+      j.tbase = (uint32_t)tiles.size();
+      const uint32_t gfmt = job_var[i] >= 4 ? j.fmt : 0u;
+      if (grps.empty() || grps.back().wb != job_wb[i] || grps.back().mode != job_mode[i] || grps.back().var != job_var[i] ||
+          grps.back().fmt != gfmt)
+        grps.push_back({job_wb[i], job_mode[i], job_var[i], gfmt, j.tbase, 0});
+      grps.back().nt += nt;
+      for (uint32_t t = 0; t < nt; t++) tiles.push_back((uint32_t)i);
+    }
+  }
+  id<MTLComputePipelineState> get_hmv(uint32_t fmt, int mode, int var) {
+    const int fi = hmv_fmt_idx(fmt), wi = var - 4;
+    if (ps_hmv[fi][mode][wi]) return ps_hmv[fi][mode][wi];
+    static NSString* const names[4] = {@"hmv_w1", @"hmv_w2", @"hmv_w4", @"hmv_w8"};
+    MTLFunctionConstantValues* fv = [MTLFunctionConstantValues new];
+    const uint32_t kfmt = fmt, kmode = (uint32_t)mode;
+    [fv setConstantValue:&kfmt type:MTLDataTypeUInt atIndex:0];
+    [fv setConstantValue:&kmode type:MTLDataTypeUInt atIndex:1];
+    NSError* err = nil;
+    id<MTLFunction> fn = [lib newFunctionWithName:names[wi] constantValues:fv error:&err];
+    if (!fn) {
+      fprintf(stderr, "gpu_half: %s fn(%u,%d): %s\n", names[wi].UTF8String, kfmt, mode, err ? err.localizedDescription.UTF8String : "");
+      return nil;
+    }
+    id<MTLComputePipelineState> p = [dev newComputePipelineStateWithFunction:fn error:&err];
+    if (!p || p.maxTotalThreadsPerThreadgroup < 128) {
+      fprintf(stderr, "gpu_half: %s ps(%u,%d): %s\n", names[wi].UTF8String, kfmt, mode, err ? err.localizedDescription.UTF8String : "");
+      return nil;
+    }
+    ps_hmv[fi][mode][wi] = p;
+    return p;
+  }
+  // encode the groups of modes [m0, m1] (a barrier between modes)
+  void encode(id<MTLComputeCommandEncoder> en, int m0, int m1) {
+    int last = -1;
+    for (const Grp& G : grps) {
+      if (G.mode < m0 || G.mode > m1) continue;
+      if (last >= 0 && last != G.mode) [en memoryBarrierWithScope:MTLBarrierScopeBuffers];
+      last = G.mode;
+      id<MTLComputePipelineState> pso = G.var >= 4 ? get_hmv(G.fmt, G.mode, G.var) : ps[G.mode][G.var];
+      if (!pso) continue;
+      [en setComputePipelineState:pso];
+      [en setBuffer:wb[G.wb].b offset:0 atIndex:0];
+      for (uint32_t a = 0; a < G.nt; a += 65535) {
+        const HRun hr{G.t0 + a, (uint32_t)(G.mode == 1 ? moe.act : 0), moe.gcap, moe.ucap};
+        const uint32_t nt = std::min<uint32_t>(65535, G.nt - a);
+        [en setBytes:&hr length:sizeof(hr) atIndex:4];
+        [en dispatchThreadgroups:MTLSizeMake(nt, 1, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+      }
+    }
+  }
+  bool commit_wait(id<MTLCommandBuffer> cb) {
+    [cb commit];
+    [cb waitUntilCompleted];
+    return cb.status == MTLCommandBufferStatusCompleted;
+  }
+};
+
+}  // namespace dm
