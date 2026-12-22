@@ -58,6 +58,7 @@ bool GpuHalf::init() {
     g->df_add = [g->dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"df_add"] error:&err];
     g->df_silu = [g->dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"df_silu_mul"] error:&err];
     g->df_attn = [g->dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"df_rope_attn"] error:&err];
+    g->df_tap_copy = [g->dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"df_tap_copy_k"] error:&err];
     g->hc_norm = [g->dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"hc_norm_k"] error:&err];
     g->hc_lo = [g->dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"hc_lo_k"] error:&err];
     g->hc_mix = [g->dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"hc_mix_k"] error:&err];

@@ -85,24 +85,23 @@ Measured on **Base M4 16 GB** (`mac` profile, `6.6 GB` cache) and **iPhone 15 Pl
 
 | Model | Device | `exact` (lossless) | `fast` (`< W3_g64`) | Prefill & TTFT | Quality vs. `W3_g64` |
 |---|---|---|---|---|---|
-| **Qwen4-35B-A3B** | Base M4 16 GB | `18.7–21.4 tok/s` (`22.2` `MTP3`) | **`32.1`** plain / **`39.6 tok/s`** `MTP3+lookup` | **`202.9 tok/s`** (`2048`-tok Metal prefill, `2.08×`); TTFT `6.87 → 4.03 s` | **`0.08729` KL / `89.79%` top-1** (`W3_g64`: `0.12211` / `88.92%`) |
-| **Inkling 2 Mini** | Base M4 16 GB | `14.8–19.4 tok/s` | **`22.7–23.0 tok/s`** (`21.1` `DSpark5`) | **`80.1 tok/s`** (`NVFP4` Metal prefill, `+15.6%`); TTFT `11.15 → 4.29 s` | **`0.03375` KL / `93.63%` top-1** (`W3_g64`: `0.03632` / `92.02%`) |
+| **Qwen4-35B-A3B** | Base M4 16 GB | `18.7–21.4 tok/s` (`22.2` `MTP3`) | **`32.1`** plain / **`39.6 tok/s`** `MTP3+lookup`; `DFlash` `19.26` (`5.5G`) / `17.18` (`2.2G`, `1.98 tok/step`) | **`202.9 tok/s`** (`2048`-tok Metal prefill, `2.08×`); TTFT `6.87 → 4.03 s` | **`0.08729` KL / `89.79%` top-1** (`W3_g64`: `0.12211` / `88.92%`) |
+| **Inkling 2 Mini** | Base M4 16 GB | `14.8–19.4 tok/s` | **`22.7–23.0 tok/s`** (`21.1` `DSpark5`); `DFlash+lookup` `7.42` (`1.30 tok/step`) | **`80.1 tok/s`** (`NVFP4` Metal prefill, `+15.6%`); TTFT `11.15 → 4.29 s` | **`0.03375` KL / `93.63%` top-1** (`W3_g64`: `0.03632` / `92.02%`) |
 | **Inkling 2 Mini** | iPhone 15 Plus 6 GB | `1.50 tok/s` (`6.69 s` prefill) | **`5.62 tok/s`** (`3.75×`) / **`4.94 tok/s`** Metal `DSpark` (`+11%` over CPU) | **`2.19 s`** prefill (`3.05×`), `3.01 s` TTFT | Same `dynk=0.80:nvi8=1` preset |
-| **Qwen3.8-Flash-Next 180B** | M4 / M4 Max (sim) | `4.3–4.4` (M4 16 GB) / `14.7–17.9` (32 GB sim) | `5.9–6.0` (M4 16 GB) / `31.4–38.8` (Max sim) | Shared `qwen4_exp` Metal prefill & verify | **`0.24824` KL / `84.82%` top-1** (`W3_g64`: `0.28951` / `83.77%`) |
+| **Qwen3.8-Flash-Next 180B** | M4 / M4 Max (sim) | `4.3–4.4` (M4 16 GB) / `14.7–17.9` (32 GB sim) | `5.9–6.0` (M4 16 GB) / `31.4–38.8` (Max sim) | Shared `qwen4_exp` Metal prefill & verify | **`0.22547` KL / `85.03%` top-1** (`W3_g64`: `0.28951` / `83.77%`) |
 | **DeepSeek-V4.1-Flash 510B** | M4 Max / Ultra (sim) | `6.83` (64 GB) / `15.88` (128 GB) / `33.91` (Ultra) | `11.00` (64 GB) / `21.01` (`code 32.2`) / `39.83` (`code 62.3`) | `MXFP4_G32` + Metal `add_mxfp4` | `8×H200` router `+0.0016` ΔNLL (`96.14%` mass) |
 
 See [docs/MODELS.md](docs/MODELS.md#live-device-measurements) for full measurement conditions and result files.
 
 ## How it works (`exact` and `fast`)
 
-- **Systems engine (`exact`, lossless on selected weights):** Early lag-`k` prediction routers (`linear_k2`,
-  `mlp_k2_h512`, `xtok_s47`, `full_k4_h512`), priority async NVMe queue with `F_NOCACHE`, online hazard eviction,
-  spare-memory OS probation tier, token-addressed n-gram / Engram SSD memory, format-native NEON/SME and Metal kernels
-  (`AFF4`, `AFF8`, `FP8B`, `NVFP4`, `MXFP4`), hardware-adaptive Metal GPU decode & batched `prefill.fast=1`, prefix
-  caching with checkpoints, `ScreenHead` exact top-K output head, and speculative drafting (`MTP3`, `DSpark`, `DFlash`).
-- **Cache-aware acceleration (`fast`, `< W3_g64`):** Unbiased depth-weighted sticky routing, scale-normalized dynamic
-  expert count (`dynk`), `0%`-bloat two-plane progressive storage (`AFF4_MSB2`, `NVFP4_MSB2`, `MXFP4_MSB2`), compact
-  resident residual compensators (`DMC1`), confidence gating, and batch tail drop.
+1. **Systems engine (`exact`, bit-identical to on-demand):**
+   - **Early-routing MoE prefetch:** Lightweight lag-`k` routers (`linear_k2`, `mlp_k2_h512`, `xtok_s47`, `full_k4_h512`) predict upcoming expert selections early enough to overlap NVMe `F_NOCACHE` priority reads with compute, backed by online hazard eviction and a spare-memory OS probation tier.
+   - **Double-buffered NVMe-to-GPU/CPU streaming & format-native kernels:** Unified NEON/SME and Metal kernels (`AFF4`, `AFF8`, `FP8B`, `NVFP4`, `MXFP4`) execute directly on compressed expert records, paired with hardware-adaptive Metal decode, batched `prefill.fast=1`, prefix-cache checkpoints, token-addressed Engram/n-gram SSD memory, and `ScreenHead` exact top-K output screening.
+   - **Lossless speculative verification:** `MTP3`, `DSpark`, `CompDraft`, and `DFlash` (5-tap parallel block-diffusion drafter with `t=0` union prefetch) verify multi-token blocks in one pass and roll back identically to plain decoding.
+2. **Cache-aware acceleration (`fast`, `< W3_g64`):**
+   - **Sticky routing & dynamic `k`:** Unbiased depth-weighted sticky/hysteresis routing (`beta`) reuses resident experts across consecutive steps, while scale-normalized dynamic expert count (`dynk`) trims low-mass tail experts when SSD bandwidth is tight.
+   - **Progressive 2-plane storage & residual compensation:** `0%`-bloat two-plane layouts (`AFF4_MSB2`, `NVFP4_MSB2`, `MXFP4_MSB2`) split 4-bit experts into coarse and refinement planes, optionally paired with compact resident residual compensators (`DMC1`), confidence gating, and batch tail drop—preserving more accuracy than uniform 3-bit (`W3_g64`) quantization by keeping hot experts at full stored precision while degrading only cold tail accesses.
 
 `W3_g64` denotes the three-bit, group-size-64 comparison baseline. Weight quantization and runtime approximation are
 tracked separately.

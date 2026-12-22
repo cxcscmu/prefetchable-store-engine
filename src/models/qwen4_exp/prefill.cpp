@@ -537,6 +537,17 @@ bool Flash::span_run(const int32_t* ids, int n, bool want_last, const std::vecto
         });
         T->misc += ms_since(tj);
       }
+      if (ver && !df_taps.empty() && L < NL - 1) {
+        for (size_t ti = 0; ti < df_taps.size(); ti++)
+          if (df_taps[ti] == L)
+            for (int i = 0; i < n; i++)
+              std::memcpy(df_tap_ver.data() + ((size_t)i * df_taps.size() + ti) * H, P.hyp.data() + (size_t)i * N, (size_t)H * 4);
+      } else if (df_pf_k > 0 && L < NL - 1) {
+        for (size_t ti = 0; ti < df_taps.size(); ti++)
+          if (df_taps[ti] == L)
+            for (int i = 0; i < df_pf_k; i++)
+              std::memcpy(df_pf_tap.data() + ((size_t)i * df_taps.size() + ti) * H, P.hyp.data() + (size_t)(df_pf_s0 + i) * N, (size_t)H * 4);
+      }
       if (ver && L + 1 == NL) {
         const auto th = clk::now();
         if (!ref && n <= HC_MULTI) {
@@ -563,6 +574,10 @@ bool Flash::span_run(const int32_t* ids, int n, bool want_last, const std::vecto
           });
         }
         T->msg += ms_since(th);
+        for (size_t ti = 0; ti < df_taps.size(); ti++)
+          if (df_taps[ti] < 0 || df_taps[ti] == NL - 1)
+            for (int i = 0; i < n; i++)
+              std::memcpy(df_tap_ver.data() + ((size_t)i * df_taps.size() + ti) * H, ver->fx.data() + (size_t)i * H, (size_t)H * 4);
       }
     }
     core->span_unname(L);  // its union pins and its names
@@ -796,6 +811,73 @@ int Flash::head_argmax(const float* hn, float* conf) {
   return id;
 }
 
+int Flash::head_argmax_n(const float* hns, int n, int32_t* out_ids, float* out_conf) {
+  if (n <= 0) return 0;
+  if (n == 1) {
+    out_ids[0] = head_argmax(hns, out_conf);
+    return out_ids[0] >= 0 ? 1 : 0;
+  }
+  const int VO = mi.vocab_out > 0 ? mi.vocab_out : c.V;
+  if (fast_head && !ref && VO == c.V) {
+    static thread_local std::vector<XBuf> xbs;
+    static thread_local std::vector<float> lg_buf;
+    if ((int)xbs.size() < n) xbs.resize(n);
+    lg_buf.resize((size_t)n * c.V);
+    std::vector<const XQ*> xq(n);
+    std::vector<float*> lo(n);
+    for (int i = 0; i < n; i++) {
+      if (xbs[i].cap < c.H) xbs[i].init(c.H, prec);
+      xbs[i].reset(c.H);
+      xbs[i].prep(hns + (size_t)i * c.H, c.H);
+      xq[i] = &xbs[i].q;
+      lo[i] = lg_buf.data() + (size_t)i * c.V;
+    }
+    sh.run_n(*core->pool, xq.data(), n, out_conf ? 8 : 1, lo.data(), out_ids, nullptr);
+    if (out_conf) {
+      for (int i = 0; i < n; i++) {
+        const int best = out_ids[i];
+        const float* lg = lo[i];
+        const float mx = (best >= 0 && best < VO) ? lg[best] : 0.f;
+        double zs = 0.0;
+        for (int r = 0; r < VO; r++)
+          if (lg[r] > mx - 20.0f) zs += std::exp((double)(lg[r] - mx));
+        out_conf[i] = (float)(1.0 / std::max(1.0, zs));
+      }
+    }
+    return n;
+  }
+  static thread_local std::vector<XBuf> xbs;
+  static thread_local std::vector<float> lg_buf;
+  if ((int)xbs.size() < n) xbs.resize(n);
+  lg_buf.resize((size_t)n * c.V);
+  std::vector<const XQ*> xq(n);
+  std::vector<const float*> xf(n);
+  std::vector<float*> lo(n);
+  for (int i = 0; i < n; i++) {
+    if (xbs[i].cap < c.H) xbs[i].init(c.H, prec);
+    xbs[i].reset(c.H);
+    xbs[i].prep(hns + (size_t)i * c.H, c.H);
+    xq[i] = &xbs[i].q;
+    xf[i] = hns + (size_t)i * c.H;
+    lo[i] = lg_buf.data() + (size_t)i * c.V;
+  }
+  JobN jh = {&head, n, xq.data(), xf.data(), lo.data(), nullptr};
+  run_rows_n(*core->pool, &jh, 1, 64, ref);
+  for (int i = 0; i < n; i++) {
+    const float* lg = lo[i];
+    int id = 0;
+    for (int r = 1; r < VO; r++)
+      if (lg[r] > lg[id]) id = r;
+    out_ids[i] = id;
+    if (out_conf) {
+      double zs = 0.0;
+      for (int r = 0; r < VO; r++) zs += std::exp((double)(lg[r] - lg[id]));
+      out_conf[i] = (float)(1.0 / zs);
+    }
+  }
+  return n;
+}
+
 const float* Flash::logits_at(int i) const { return V && i >= 0 && i < V->n ? V->lg.data() + (size_t)i * c.V : nullptr; }
 
 bool Flash::gpu_decode_on(int n) const {
@@ -893,6 +975,7 @@ bool Flash::gpu_pass(const int32_t* ids, int n, Want want, Ver* ver) {
   const size_t att_h = GH->dec_alloc((size_t)n * (size_t)std::max(ZD, c.NQ * HD) * 2);
   const size_t rlog_f_shared = GH->dec_alloc((size_t)n * (NE + 1) * 4);
   const size_t lg_f = GH->dec_alloc((size_t)n * (size_t)c.V * 4);
+  const size_t df_taps_f = !df_taps.empty() ? GH->dec_alloc((size_t)n * df_taps.size() * H * 4) : 0;
   const size_t moe_s0 = GH->dec_alloc(moe_scratch_bytes), moe_s1 = moe_s0 + moe_scratch_bytes;
   std::vector<size_t> mix_h_v(NL, mix_h_shared), mix_f_v(NL, mix_f_shared), rlog_f_v(NL, rlog_f_shared), picked_f_v(NL, 0),
       qkv_f_v(NL, qkv_f_shared), cv_f_v(NL, cv_f_shared), moe_s_v(NL, moe_s0);
@@ -1229,16 +1312,8 @@ bool Flash::gpu_pass(const int32_t* ids, int n, Want want, Ver* ver) {
         GH->dec_hc_add(n, HC, H, hyp_f, blk_f, H, inj_f, ~(size_t)0);
         GH->dec_barrier();
         for (size_t ti = 0; ti < df_taps.size(); ti++)
-          if (df_taps[ti] == L && L < NL - 1) {
-            if (!flush_cb()) return false;
-            if (resume_L >= 0) break;
-            if (ver) {
-              for (int i = 0; i < n; i++)
-                std::memcpy(df_tap_ver.data() + ((size_t)i * df_taps.size() + ti) * H, hyp_p + (size_t)i * N, (size_t)H * 4);
-            } else {
-              std::memcpy(df_tap_step.data() + ti * H, hyp_p, (size_t)H * 4);
-            }
-          }
+          if (df_taps[ti] == L && L < NL - 1)
+            GH->dec_copy_tap(n, H, N, (int)df_taps.size(), (int)ti, hyp_f, df_taps_f);
         if (resume_L >= 0) { L = resume_L + 1; resume_L = -1; continue; }
         L++;
         continue;
@@ -1246,6 +1321,11 @@ bool Flash::gpu_pass(const int32_t* ids, int n, Want want, Ver* ver) {
     }
     if (!flush_cb()) return false;
     if (resume_L >= 0) { L = resume_L + 1; resume_L = -1; continue; }
+    if (!df_taps.empty()) {
+      const float* tp = (const float*)GH->dec_ptr(df_taps_f);
+      if (ver) std::memcpy(df_tap_ver.data(), tp, (size_t)n * df_taps.size() * H * 4);
+      else std::memcpy(df_tap_step.data(), tp, df_taps.size() * H * 4);
+    }
 
     if (ver && W.lin) {
       std::memcpy(ver->gp[L].data(), GH->dec_ptr(qkv_f), (size_t)n * PW * 4);
@@ -1293,16 +1373,8 @@ bool Flash::gpu_pass(const int32_t* ids, int n, Want want, Ver* ver) {
     GH->dec_barrier();
 
     for (size_t ti = 0; ti < df_taps.size(); ti++)
-      if (df_taps[ti] == L && L < NL - 1) {
-        if (!flush_cb()) return false;
-        if (resume_L >= 0) break;
-        if (ver) {
-          for (int i = 0; i < n; i++)
-            std::memcpy(df_tap_ver.data() + ((size_t)i * df_taps.size() + ti) * H, hyp_p + (size_t)i * N, (size_t)H * 4);
-        } else {
-          std::memcpy(df_tap_step.data() + ti * H, hyp_p, (size_t)H * 4);
-        }
-      }
+      if (df_taps[ti] == L && L < NL - 1)
+        GH->dec_copy_tap(n, H, N, (int)df_taps.size(), (int)ti, hyp_f, df_taps_f);
       if (resume_L >= 0) { L = resume_L + 1; resume_L = -1; continue; }
       L++;
     }
@@ -1328,6 +1400,11 @@ bool Flash::gpu_pass(const int32_t* ids, int n, Want want, Ver* ver) {
     }
     if (!flush_cb()) return false;
     if (resume_L >= 0) { L = resume_L + 1; resume_L = -1; continue; }
+    if (!df_taps.empty()) {
+      const float* tp = (const float*)GH->dec_ptr(df_taps_f);
+      if (ver) std::memcpy(df_tap_ver.data(), tp, (size_t)n * df_taps.size() * H * 4);
+      else std::memcpy(df_tap_step.data(), tp, df_taps.size() * H * 4);
+    }
 
     if (want != Want::NONE) {
       const auto t_hd = clk::now();

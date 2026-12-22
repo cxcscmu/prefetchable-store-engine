@@ -794,8 +794,11 @@ int main(int argc, char** argv) {
   if (a.run_ahead > 0 && a.run_ahead_depth > 1 && !M->set_option("run_ahead_depth", std::to_string(a.run_ahead_depth), err)) return die("model", err);
   if (a.start_pos > 0 && !M->seek(*S, a.start_pos)) return die("model", "--start-pos is not supported by this model");
   const bool use_lookup = a.draft == "lookup" || a.draft == "fixed" || a.draft == "both";
-  const bool use_head = a.draft == "head" || a.draft == "both" || !a.draft_check.empty() || !a.draft_dump.empty();
-  if (a.draft != "none" && a.draft != "comp" && !use_lookup && !use_head) return die("draft", "--draft lookup|fixed|head|both|comp");
+  const bool has_dflash = !a.dflash_path.empty() || (getenv("DMENG_DFLASH_PATH") && *getenv("DMENG_DFLASH_PATH"));
+  const bool use_head = (!has_dflash && (a.draft == "head" || a.draft == "both")) || !a.draft_check.empty() || !a.draft_dump.empty();
+  if (a.draft != "none" && a.draft != "comp" && a.draft != "dflash" && !use_lookup && a.draft != "head" && a.draft != "both")
+    return die("draft", "--draft lookup|fixed|head|both|dflash|comp");
+  if (a.draft == "dflash" && !has_dflash) return die("draft", "--draft dflash requires --dflash F");
   if ((a.draft != "none" || a.verify_check > 0) && !mi.has_verify)  // never silently plain decoding
     return die("draft", "drafting is not supported for this family (" + family + "): the model has no multi-position verify pass");
   double head_load_s = 0;
@@ -1290,18 +1293,18 @@ int main(int argc, char** argv) {
     HeadSource hs;
     dr.o.mode = a.draft == "none" || a.draft == "fixed" ? a.draft : "lookup";
     if (a.draft_fixed && a.draft != "none") dr.o.mode = "fixed";  // every source's whole draft every step (a test of the verify)
-    dr.o.lookup = a.draft != "head" && a.draft != "comp";
+    dr.o.lookup = a.draft != "head" && a.draft != "comp" && a.draft != "dflash";
     dr.o.max = a.draft_max;
     dr.o.probe_every = a.probe_every;
     dr.o.gate = a.draft_gate != 0;
     dr.o.margin = a.draft_margin;
     dr.o.early = a.early;
-    const bool head_src = a.draft == "head" || a.draft == "both";
-    LightHeadSource lh;
-    int light_li = -1;  // the last committed position's index in the last pass (-1: a single step)
     DFlashSource df;
     const char* df_env = getenv("DMENG_DFLASH_PATH");
     const std::string df_file = !a.dflash_path.empty() ? a.dflash_path : (df_env && *df_env ? std::string(df_env) : "");
+    const bool head_src = df_file.empty() && (a.draft == "head" || a.draft == "both");
+    LightHeadSource lh;
+    int light_li = -1;  // the last committed position's index in the last pass (-1: a single step)
     if (!df_file.empty()) {
       std::string e2;
       if (!df.load(df_file, mi.hidden, C.pool.get(), e2)) return die("dflash", e2);
@@ -1309,6 +1312,7 @@ int main(int argc, char** argv) {
       df.hidden = [&]() { return M->dflash_tap(-1); };
       df.embed = [&](int32_t t, float* o) { return M->embed_row(t, o); };
       df.head = [&](const float* z, float* c) { return M->head_argmax(z, c); };
+      df.head_n = [&](const float* hns, int n, int32_t* oi, float* oc) { return M->head_argmax_n(hns, n, oi, oc); };
       df.est = [&](int n) { return dr.est_whole(n); };
       df.prefetch = [&](int l, const int32_t* pk, int k) { for (int i = 0; i < k; i++) C.cache.name(l, pk[i], false, C.ra_reserve); };
       dr.extra.push_back(&df);

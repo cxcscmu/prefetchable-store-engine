@@ -848,7 +848,7 @@ kernel void df_rope_attn(device uchar* st [[buffer(0)]], constant DFAttnP& p [[b
   for (uint j = 0; j < KV; j++) {
     const bool is_c = j < p.S;
     device const float* kj = is_c ? (ck_b + (ulong)j * p.H) : (kw_b + (ulong)(j - p.S) * p.ld);
-    const uint pos_j = is_c ? j : (p.S + w - w + j);  // j < S ? j : S + (j - S) == j
+    const uint pos_j = j;
     float dot = 0.0f;
     for (uint i = tid; i < half_d; i += 128u) {
       float ang = float(pos_j) * pow(10000.0f, -2.0f * float(i) / float(p.hd));
@@ -1374,6 +1374,15 @@ kernel void route_pick_k(device uchar* st [[buffer(0)]], device HJob* jobs [[buf
     ind[8u] = n1 * p.r_tr_d1; ind[9u] = 1u; ind[10u] = 1u;
     ind[12u] = n2 * p.r_tr_d2; ind[13u] = 1u; ind[14u] = 1u;
   }
+}
+
+struct DFTapCopyP { uint n, H, src_stride, n_tap, ti; ulong src_f, dst_f; };
+kernel void df_tap_copy_k(device uchar* st [[buffer(0)]], constant DFTapCopyP& p [[buffer(1)]], uint2 g [[thread_position_in_grid]]) {
+  const uint k = g.x, w = g.y;
+  if (k >= p.H || w >= p.n) return;
+  device const float* s = (device const float*)(st + p.src_f) + (ulong)w * p.src_stride;
+  device float* d = (device float*)(st + p.dst_f) + ((ulong)w * p.n_tap + p.ti) * p.H;
+  d[k] = s[k];
 }
 
 )";

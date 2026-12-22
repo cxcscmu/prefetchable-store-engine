@@ -705,6 +705,7 @@ int main(int argc, char** argv) {
     df.hidden = [&]() { return M->dflash_tap(-1); };
     df.embed = [&](int32_t t, float* o) { return M->embed_row(t, o); };
     df.head = [&](const float* z, float* c) { return M->head_argmax(z, c); };
+    df.head_n = [&](const float* hns, int n, int32_t* oi, float* oc) { return M->head_argmax_n(hns, n, oi, oc); };
     df.prefetch = [&](int l, const int32_t* pk, int k) { for (int i = 0; i < k; i++) C.cache.name(l, pk[i], false, C.ra_reserve); };
     if (a.draft == "none") a.draft = "lookup";
     if (a.draft_max < df.block_len - 1) a.draft_max = std::min(7, df.block_len - 1);

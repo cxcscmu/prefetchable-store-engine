@@ -65,7 +65,7 @@ struct HImpl {
   id<MTLLibrary> lib = nil;
   id<MTLComputePipelineState> ps[3][4];          // hg [mode][variant 0..3]
   id<MTLComputePipelineState> ps_hmv[10][3][4];  // hmv_k [fmt_idx][mode][wb_idx 0..3] (lazy function-constant)
-  id<MTLComputePipelineState> comb, qa, gd, df_norm, df_add, df_silu, df_attn;
+  id<MTLComputePipelineState> comb, qa, gd, df_norm, df_add, df_silu, df_attn, df_tap_copy;
   id<MTLComputePipelineState> hc_norm, hc_lo, hc_mix, hc_add, gd_conv, gd_dec, gd_dec1, route_pick;
   size_t page = 16384, max_len = 0;
   struct WB {

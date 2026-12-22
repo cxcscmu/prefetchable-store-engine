@@ -1,0 +1,192 @@
+{
+  "model": "Inkling-2-Mini",
+  "dflash": "dflash_inkling_v42.dmdf1.bin",
+  "exact_64_parity": true,
+  "runs": [
+    {
+      "prompt": "code",
+      "cache_gb": 6.6,
+      "mode": "exact",
+      "label": "none",
+      "tok_s": 11.69,
+      "ms_tok": 85.53,
+      "wait_ms": 19.06,
+      "tok_step": 1.0,
+      "verifies": 0,
+      "accepted": 0,
+      "by_depth_kept": null
+    },
+    {
+      "prompt": "code",
+      "cache_gb": 6.6,
+      "mode": "exact",
+      "label": "dflash",
+      "tok_s": 4.9,
+      "ms_tok": 203.93,
+      "wait_ms": 70.91,
+      "tok_step": 1.0,
+      "verifies": 0,
+      "accepted": 0,
+      "by_depth_kept": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "prompt": "code",
+      "cache_gb": 6.6,
+      "mode": "fast",
+      "label": "none",
+      "tok_s": 14.15,
+      "ms_tok": 70.67,
+      "wait_ms": 5.6,
+      "tok_step": 1.0,
+      "verifies": 0,
+      "accepted": 0,
+      "by_depth_kept": null
+    },
+    {
+      "prompt": "code",
+      "cache_gb": 6.6,
+      "mode": "fast",
+      "label": "dflash",
+      "tok_s": 7.02,
+      "ms_tok": 142.39,
+      "wait_ms": 9.1,
+      "tok_step": 1.0,
+      "verifies": 2,
+      "accepted": 0,
+      "by_depth_kept": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "prompt": "code",
+      "cache_gb": 6.6,
+      "mode": "fast",
+      "label": "both",
+      "tok_s": 7.42,
+      "ms_tok": 134.86,
+      "wait_ms": 14.52,
+      "tok_step": 1.301,
+      "verifies": 19,
+      "accepted": 22,
+      "by_depth_kept": [
+        13,
+        7,
+        1,
+        1,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "prompt": "code",
+      "cache_gb": 6.6,
+      "mode": "fast",
+      "label": "dspark",
+      "error": "dmeng: resident.safetensors absent: embedding rows from embeddings.safetensors\ndraft head: cannot open /tmp/inkling_mac/mtp.safetensors\ndmeng exited 1\n"
+    },
+    {
+      "prompt": "pitt",
+      "cache_gb": 6.6,
+      "mode": "fast",
+      "label": "none",
+      "tok_s": 6.08,
+      "ms_tok": 164.53,
+      "wait_ms": 16.73,
+      "tok_step": 1.0,
+      "verifies": 0,
+      "accepted": 0,
+      "by_depth_kept": null
+    },
+    {
+      "prompt": "pitt",
+      "cache_gb": 6.6,
+      "mode": "fast",
+      "label": "dflash",
+      "tok_s": 4.03,
+      "ms_tok": 247.83,
+      "wait_ms": 30.69,
+      "tok_step": 1.011,
+      "verifies": 1,
+      "accepted": 1,
+      "by_depth_kept": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "prompt": "pitt",
+      "cache_gb": 6.6,
+      "mode": "fast",
+      "label": "both",
+      "tok_s": 4.76,
+      "ms_tok": 210.17,
+      "wait_ms": 23.29,
+      "tok_step": 1.092,
+      "verifies": 8,
+      "accepted": 8,
+      "by_depth_kept": [
+        4,
+        2,
+        2,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "prompt": "code",
+      "cache_gb": 2.2,
+      "mode": "fast",
+      "label": "none",
+      "tok_s": 12.06,
+      "ms_tok": 82.9,
+      "wait_ms": 17.6,
+      "tok_step": 1.0,
+      "verifies": 0,
+      "accepted": 0,
+      "by_depth_kept": null
+    },
+    {
+      "prompt": "code",
+      "cache_gb": 2.2,
+      "mode": "fast",
+      "label": "both",
+      "tok_s": 5.6,
+      "ms_tok": 178.52,
+      "wait_ms": 44.44,
+      "tok_step": 1.011,
+      "verifies": 2,
+      "accepted": 1,
+      "by_depth_kept": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    }
+  ]
+}

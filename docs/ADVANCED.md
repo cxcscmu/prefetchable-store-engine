@@ -19,9 +19,14 @@ loading the model.
 
 ## Groups
 
-- **Profiles and modes**: `--profile auto|mac|phone|phone-small|none`, `--mode exact|fast` (also the internal names
-  `lossless` and `approx:drop[:w=W]`, fast mode's leave-out rule with its weight), `--drafts 0|1`,
-  `--print-defaults`.
+- **Profiles and modes**: `--profile auto|mac|phone|phone-small|none`, `--mode exact|fast` (also `lossless` and
+  `approx:drop[:w=W][:beta=B][:depth=D][:unbiasw=0|1][:dynk=T][:mass=M][:late=L][:nvi8=0|1]`, tuning missing-expert
+  drop weight, sticky routing hysteresis `beta`, depth weighting, scale-normalized dynamic expert count `dynk`, and
+  residual gating), `--drafts 0|1`, `--print-defaults`.
+- **Two-plane progressive packing**: `tools/repack_2plane` converts `aff4`, `mxfp4`, or `nvfp4` stores into `0%`-bloat
+  coarse + refinement planes with a `<layer>.tpmap` (`DMTP1`) sidecar for progressive `fast`-mode loading.
+- **Resident residual compensators (`DMC1`)**: compact low-rank compensators exported by `train/train_rescomp.py` when
+  enabled for a model's cache-aware `fast` profile.
 - **Model and memory**: `--resident F` (another in-memory weights file, such as the 4-bit `resident_q4` or the mixed `resident_q4m`),
   `--embeddings F`, `--cache-gb G|auto`, `--reserve-gb G` (memory left to the system by `auto`, default 5.5),
   `--mem plain|mlock|purgeable|file` and its `--file-*` options, `--spare-mem 0|1` (spare memory, the OS file cache
@@ -46,9 +51,10 @@ loading the model.
   other. The session's statistics (dmserve's request log `session`, dm_stats_json's `prefix_cache`) report
   `pinned_checkpoints`, `pinned_mb`, `pins_released`, `pins_over_budget` and `checkpoint_mb` against
   `checkpoint_budget_mb`.
-- **Draft and verify** (greedy and sampled; the tokens are plain decoding's; see Drafting below): `--draft lookup|fixed|head|both`,
+- **Draft and verify** (greedy and sampled; the tokens are plain decoding's; see Drafting below):
+  `--draft lookup|fixed|head|both|dflash|comp`, `--dflash F` (optional `DMDF1` block-diffusion drafter), `--comp-ram 0|1`,
   `--draft-max`, `--draft-thr`, `--head-backoff`, `--early`, `--verify-names`, `--skeleton`, `--probe-every`,
-  `--copy-free`, `--draft-cost`.
+  `--copy-free`, `--draft-cost`. Set `DMENG_DFLASH_CPU=1` to force `DFlash` onto CPU instead of Metal.
 - **Outputs and checks**: `--json`, `--out-ids`, `--steps-out`, `--record`, `--dump-names`, teacher forcing
   (`--teacher`, `--dump-logits`, `--nll-out`, `--ref-nll`, `--qual-out`, `--ref-qual`, `--taps-out`), `--state-check`,
   `--verify-check`, `--draft-check`, `--skip-reads`, `--force-routing`; the worker's `--check`, `--prefill-bench`,
@@ -66,8 +72,12 @@ resolved setting, one set of counters.
 
 - **Sources.** `lookup`: copy drafts, the longest earlier match of the sequence's last 2 to 16 tokens in the prompt, the
   reply so far and the session's earlier replies, plus given fragments (a request's tool-call format, a file being
-  rewritten). `head`: the model's own draft head (Inkling 2 Mini's `mtp.safetensors`). `both`: the two. `fixed` runs the whole
-  lookup draft every step (a test of the verify pass, not a policy).
+  rewritten). `head`: the model's own draft head (`mtp.safetensors`). `dflash`: a 5-tap parallel block-diffusion drafter
+  (`--dflash FILE.dmdf1.bin`, `DMDF1` format) with `t=0` union expert prefetch; runs on Metal by default
+  (`DMENG_DFLASH_CPU=1` forces CPU). `comp`: RAM-only `CompDraft` self-speculation that cuts each lookup draft chain
+  at the first predicted miss (`--comp-ram 1`) or eviction-utility threshold. `both`: combines the active drafter
+  (`head` or `--dflash`) with `lookup`. `fixed` runs the whole lookup draft every step (a test of the verify pass, not a
+  policy).
 - **Resolved once** for dmeng, dmserve and the C API: an explicit value (`--draft MODE`, `--drafts 0|1`; the C API's
   model options `run:draft=MODE`, `run:drafts=0|1`) > the profile's declared `drafts` {`lookup`, `head`} > off. The pass
   width: `--draft-max N` (`run:draft-max=N`) > the profile's `drafts.max` > 7 drafts (8 positions, the verify pass's

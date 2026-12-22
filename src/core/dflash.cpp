@@ -43,7 +43,7 @@ bool read_aff8(FILE* f, Pool& pool, OwnedAff8& out, int R, int K) {
 }  // namespace
 
 int DFlashSource::bin(double p) {
-  static const double lo[NB] = {0, 0.8, 0.9, 0.95, 0.98, 0.995};
+  static const double lo[NB] = {0, 0.45, 0.60, 0.75, 0.88, 0.96};
   int b = 0;
   while (b + 1 < NB && p >= lo[b + 1]) b++;
   return b;
@@ -261,7 +261,8 @@ int DFlashSource::run(int32_t anchor_tok, int block_w, int32_t* out, float* conf
   };
 
 #if defined(DM_METAL)
-  if (gpu_) {
+  static const bool df_cpu = std::getenv("DMENG_DFLASH_CPU") != nullptr;
+  if (gpu_ && !df_cpu) {
     std::vector<GpuHalf::DFlashLayerW> gl(n_layers);
     std::vector<const float*> ckp(n_layers), cvp(n_layers);
     for (int l = 0; l < n_layers; l++) {
@@ -275,9 +276,14 @@ int DFlashSource::run(int32_t anchor_tok, int block_w, int32_t* out, float* conf
     if (gpu_->dflash_forward(n_layers, W, S, H, NH, inter, x, gl.data(), ckp.data(), cvp.data(),
                              ctx_pos_, MAX_CTX, norm_.data(), want_u ? &union_proj_.w : nullptr, U,
                              nx, want_u ? ulog_.data() : nullptr)) {
-      for (int w = 0; w < W - 1; w++) {
-        out[w] = head(nx + (size_t)w * H, conf ? &conf[w] : nullptr);
-        if (out[w] < 0) return w;
+      if (head_n) {
+        const int got = head_n(nx, W - 1, out, conf);
+        if (got < W - 1) return got;
+      } else {
+        for (int w = 0; w < W - 1; w++) {
+          out[w] = head(nx + (size_t)w * H, conf ? &conf[w] : nullptr);
+          if (out[w] < 0) return w;
+        }
       }
       if (want_u) {
         const float* ulog = ulog_.data();
@@ -395,10 +401,15 @@ int DFlashSource::run(int32_t anchor_tok, int block_w, int32_t* out, float* conf
     for (size_t i = 0; i < (size_t)W * H; i++) x[i] += d[i];
   }
 
-  for (int w = 0; w < W - 1; w++) {
-    rmsnorm(x + (size_t)w * H, norm_.data(), H, 1e-6f, nx + (size_t)w * H);
-    out[w] = head(nx + (size_t)w * H, conf ? &conf[w] : nullptr);
-    if (out[w] < 0) return w;
+  if (head_n) {
+    const int got = head_n(nx, W - 1, out, conf);
+    if (got < W - 1) return got;
+  } else {
+    for (int w = 0; w < W - 1; w++) {
+      rmsnorm(x + (size_t)w * H, norm_.data(), H, 1e-6f, nx + (size_t)w * H);
+      out[w] = head(nx + (size_t)w * H, conf ? &conf[w] : nullptr);
+      if (out[w] < 0) return w;
+    }
   }
   if ((flags & 1u) && n_moe > 0 && n_exp > 0 && prefetch && union_proj_.bytes() > 0) {
     rmsnorm(x + (size_t)(W - 1) * H, norm_.data(), H, 1e-6f, nx + (size_t)(W - 1) * H);

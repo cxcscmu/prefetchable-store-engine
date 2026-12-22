@@ -198,6 +198,7 @@ def run_tiny_selftest():
 
 def build_multidomain_sequences(tok, seq_len: int, n_train_seqs: int, n_eval_seqs: int, data_pt: str = "", use_wikitext: bool = True):
     import random
+    pt_train, pt_eval = [], []
     if data_pt and os.path.exists(data_pt):
         raw_seqs = []
         obj = torch.load(data_pt, map_location="cpu")
@@ -217,7 +218,10 @@ def build_multidomain_sequences(tok, seq_len: int, n_train_seqs: int, n_eval_seq
         all_ids = [t for s in raw_seqs for t in s]
         seqs = [all_ids[i:i + seq_len] for i in range(0, len(all_ids) - seq_len, seq_len)]
         random.Random(42).shuffle(seqs)
-        return (seqs[n_eval_seqs:n_eval_seqs + n_train_seqs] or seqs), seqs[:n_eval_seqs]
+        pt_eval = seqs[:n_eval_seqs]
+        pt_train = seqs[n_eval_seqs:n_eval_seqs + n_train_seqs] or seqs
+        if not use_wikitext:
+            return pt_train, pt_eval
 
     train_snips = [
         "def quicksort(arr):\n    if len(arr) <= 1:\n        return arr\n    pivot = arr[len(arr) // 2]\n    left = [x for x in arr if x < pivot]\n    mid = [x for x in arr if x == pivot]\n    right = [x for x in arr if x > pivot]\n    return quicksort(left) + mid + quicksort(right)\n",
@@ -260,6 +264,13 @@ def build_multidomain_sequences(tok, seq_len: int, n_train_seqs: int, n_eval_seq
     eval_s = [ev_ids[i:i + seq_len] for i in range(0, len(ev_ids) - seq_len, seq_len)]
     random.Random(42).shuffle(train_s)
     random.Random(43).shuffle(eval_s)
+    if pt_train:
+        half_tr = max(1, n_train_seqs // 2)
+        train_s = (pt_train[:half_tr] + train_s[:max(1, n_train_seqs - half_tr)])
+        random.Random(44).shuffle(train_s)
+    if pt_eval:
+        half_ev = max(1, n_eval_seqs // 2)
+        eval_s = (pt_eval[:half_ev] + eval_s[:max(1, n_eval_seqs - half_ev)])
     if train_s and len(train_s) < n_train_seqs:
         train_s = (train_s * ((n_train_seqs + len(train_s) - 1) // len(train_s)))[:n_train_seqs]
     else:
@@ -269,7 +280,7 @@ def build_multidomain_sequences(tok, seq_len: int, n_train_seqs: int, n_eval_seq
     else:
         eval_s = eval_s[:n_eval_seqs]
     print(f"Dataset ready: wikitext_tr_toks={wikitext_tr_toks} wikitext_ev_toks={wikitext_ev_toks} "
-          f"n_train_seqs={len(train_s)} n_eval_seqs={len(eval_s)}", flush=True)
+          f"pt_tr={len(pt_train)} n_train_seqs={len(train_s)} n_eval_seqs={len(eval_s)}", flush=True)
     return train_s, eval_s
 
 
@@ -353,19 +364,29 @@ def _find_decoder_layers_and_norm(model):
     return None, None
 
 
+def _slice_stream0(h: torch.Tensor, hidden_size: int) -> torch.Tensor:
+    if h.dim() == 4:
+        h = h[:, :, 0, :]
+    elif hidden_size > 0 and h.size(-1) > hidden_size:
+        h = h[..., :hidden_size]
+    return h
+
+
 def precompute_teacher_seqs(model, seqs, tap_ids, batch_size: int = 2,
                             with_union: bool = False, n_moe: int = 0, n_exp: int = 0,
-                            topk: int = 8, soft_k: int = 32):
+                            topk: int = 8, soft_k: int = 32, hidden_size: int = 0):
     """Run frozen target model ONCE per sequence using lightweight 5-tap hooks and store [N_seq, SEQ, ...] caches."""
     if not seqs:
         return None, None, None, None, None, None, None
     taps_list, ids_list, tgt_list, th_list, tk_id_list, tk_lp_list, rout_list = [], [], [], [], [], [], []
     rout_dtype = torch.uint8 if n_exp <= 256 else torch.int16
     layers_list, final_norm = _find_decoder_layers_and_norm(model)
+    n_layers = len(layers_list) if layers_list is not None else 0
+    final_layer_idx = n_layers - 1
     use_final_only = len(tap_ids) == 1 and tap_ids[0] == -1
     max_tap = max([idx for idx in tap_ids if idx >= 0], default=-1)
     can_hook = (layers_list is not None and final_norm is not None and
-                (use_final_only or len(layers_list) > max_tap))
+                (use_final_only or n_layers > max_tap))
     with torch.no_grad():
         for i in range(0, len(seqs), batch_size):
             batch = torch.tensor(seqs[i:i + batch_size], dtype=torch.long, device=model.device)
@@ -374,10 +395,12 @@ def precompute_teacher_seqs(model, seqs, tap_ids, batch_size: int = 2,
             if can_hook:
                 if not use_final_only:
                     for idx in set(tap_ids):
+                        if idx < 0 or idx == final_layer_idx:
+                            continue
                         def _make_hk(key):
                             def _hk(_m, _inp, out):
                                 h = out[0] if isinstance(out, tuple) else out
-                                captured[key] = h.detach().to("cpu", dtype=torch.float16)
+                                captured[key] = _slice_stream0(h, hidden_size).detach().to("cpu", dtype=torch.float16)
                             return _hk
                         handles.append(layers_list[idx].register_forward_hook(_make_hk(idx)))
                 def _norm_hk(_m, _inp, out):
@@ -394,11 +417,20 @@ def precompute_teacher_seqs(model, seqs, tap_ids, batch_size: int = 2,
                     hdl.remove()
             if can_hook:
                 th_cpu = captured["norm"]
-                t_cpu = th_cpu if use_final_only else torch.cat([captured[idx] for idx in tap_ids], dim=-1)
+                h_t = hidden_size if hidden_size > 0 else th_cpu.size(-1)
+                t_cpu = th_cpu if use_final_only else torch.cat(
+                    [th_cpu if (idx < 0 or idx == final_layer_idx) else _slice_stream0(captured[idx], h_t) for idx in tap_ids],
+                    dim=-1,
+                )
             else:
                 th_cpu = out.hidden_states[-1].detach().to("cpu", dtype=torch.float16)
+                h_t = hidden_size if hidden_size > 0 else th_cpu.size(-1)
                 t_cpu = th_cpu if use_final_only else torch.cat(
-                    [out.hidden_states[idx + 1].detach().to("cpu", dtype=torch.float16) for idx in tap_ids], dim=-1)
+                    [th_cpu if (idx < 0 or idx == len(out.hidden_states) - 2)
+                     else _slice_stream0(out.hidden_states[idx + 1].detach().to("cpu", dtype=torch.float16), h_t)
+                     for idx in tap_ids],
+                    dim=-1,
+                )
             lg = out.logits
             tk_v, tk_i = lg.float().topk(soft_k, dim=-1)
             taps_list.append(t_cpu)
@@ -567,11 +599,11 @@ def train_hf(args):
     topk_u = getattr(cfg, "num_experts_per_tok", 8)
     pb = max(1, args.precompute_batch_size)
     tr_wiki = precompute_teacher_seqs(model, train_s, tap_ids, batch_size=pb, with_union=args.with_union,
-                                      n_moe=n_moe, n_exp=n_exp, topk=topk_u, soft_k=32)
-    ev_wiki = precompute_teacher_seqs(model, eval_s, tap_ids, batch_size=pb, with_union=False, soft_k=32)
+                                      n_moe=n_moe, n_exp=n_exp, topk=topk_u, soft_k=32, hidden_size=H)
+    ev_wiki = precompute_teacher_seqs(model, eval_s, tap_ids, batch_size=pb, with_union=False, soft_k=32, hidden_size=H)
     tr_roll = precompute_teacher_seqs(model, roll_tr_s, tap_ids, batch_size=pb, with_union=args.with_union,
-                                      n_moe=n_moe, n_exp=n_exp, topk=topk_u, soft_k=32)
-    ev_roll = precompute_teacher_seqs(model, roll_ev_s, tap_ids, batch_size=pb, with_union=False, soft_k=32)
+                                      n_moe=n_moe, n_exp=n_exp, topk=topk_u, soft_k=32, hidden_size=H)
+    ev_roll = precompute_teacher_seqs(model, roll_ev_s, tap_ids, batch_size=pb, with_union=False, soft_k=32, hidden_size=H)
     tr_taps, tr_ids, tr_tgt, tr_th, tr_tkid, tr_tklp, tr_rout = tr_wiki
     ev_taps, ev_ids, ev_tgt, ev_th, _, _, _ = ev_wiki
     print(f"Teacher cache ready in {time.time()-t0:.1f}s (wiki={tr_taps.shape}, roll={tr_roll[0].shape if tr_roll[0] is not None else None})", flush=True)
@@ -630,6 +662,8 @@ def train_hf(args):
     tr_roll_lo = max(C, args.rollout_prompt_len)
     t1 = time.time()
     running_loss = 0.0
+    best_tau = -1.0
+    best_state = None
     for step in range(1, total_steps + 1):
         drafter.train()
         use_roll = has_roll_tr and (step % 4 != 0)
@@ -665,10 +699,17 @@ def train_hf(args):
             else:
                 tau, acc0, acc1, acc2 = eval_cached_tau(drafter, lm_w, emb_w, ev_wiki_pairs, C, W, ev_taps, ev_ids, ev_tgt)
                 wiki_acc0 = acc0
+            if tau >= best_tau:
+                best_tau = tau
+                best_state = {k: v.detach().cpu().clone() for k, v in drafter.state_dict().items()}
             avg_l = running_loss / (500 if step % 500 == 0 else (step % 500))
             running_loss = 0.0
             print(f"Step {step}/{total_steps}: loss={avg_l:.4f} train_acc@0={tr_acc0:.3f} eval_tau={tau:.2f}/{W} "
                   f"acc@0={acc0:.3f} acc@1={acc1:.3f} acc@2={acc2:.3f} wiki_acc@0={wiki_acc0:.3f} ({time.time()-t1:.1f}s)", flush=True)
+
+    if best_state is not None:
+        drafter.load_state_dict({k: v.to("cuda:0") for k, v in best_state.items()})
+        print(f"Restored best eval_tau={best_tau:.2f}/{W} checkpoint for export", flush=True)
 
     if has_roll_ev:
         final_tau, final_acc0, final_acc1, final_acc2 = eval_cached_tau(drafter, lm_w, emb_w, ev_roll_pairs, C, W, ev_roll[0], ev_roll[1], ev_roll[2])
@@ -696,7 +737,7 @@ def main():
     ap.add_argument("--out", default="dflash_q4.dmdf1.bin")
     ap.add_argument("--json-out", default="")
     ap.add_argument("--data-pt", default="")
-    ap.add_argument("--layers", type=int, default=4)
+    ap.add_argument("--layers", type=int, default=5)
     ap.add_argument("--with-union", action="store_true")
     ap.add_argument("--no-wikitext", dest="wikitext", action="store_false")
     ap.set_defaults(wikitext=True)

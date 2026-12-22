@@ -370,6 +370,20 @@ void GpuHalf::dec_hc_add(int W, int HC, int H, size_t hyp_off, size_t blk_f_off,
   [d.en setBuffer:d.st offset:0 atIndex:1];
 }
 
+void GpuHalf::dec_copy_tap(int n, int H, int src_stride, int n_tap, int ti, size_t src_f, size_t dst_f) {
+  HImpl& g = *(HImpl*)impl;
+  HImpl::Dec& d = g.dec;
+  if (!g.df_tap_copy || n <= 0 || H <= 0) return;
+  dec_flush_mats(g);
+  struct P { uint32_t n, H, src_stride, n_tap, ti; uint64_t src_f, dst_f; } p{
+    (uint32_t)n, (uint32_t)H, (uint32_t)src_stride, (uint32_t)n_tap, (uint32_t)ti, src_f, dst_f};
+  [d.en setComputePipelineState:g.df_tap_copy];
+  [d.en setBuffer:d.st offset:0 atIndex:0];
+  [d.en setBytes:&p length:sizeof(p) atIndex:1];
+  [d.en dispatchThreads:MTLSizeMake((NSUInteger)H, (NSUInteger)n, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+  [d.en setBuffer:d.st offset:0 atIndex:1];
+}
+
 static id<MTLBuffer> wrap_state(HImpl& g, void* p, size_t bytes) {
   const size_t len = (bytes + g.page - 1) / g.page * g.page;
   auto it = g.dec.state_bufs.find(p);

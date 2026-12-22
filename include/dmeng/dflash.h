@@ -24,6 +24,7 @@ class DFlashSource : public DraftSource {
   std::function<const float*()> hidden;            // post-norm final hidden state of last committed pos
   std::function<bool(int32_t, float*)> embed;      // embedding row [H]
   std::function<int(const float*, float*)> head;   // target head_argmax(h, &conf)
+  std::function<int(const float*, int, int32_t*, float*)> head_n;  // batched head_argmax_n(hns, n, out, conf)
   std::function<double(int)> est;                  // Drafter::est(n)
   std::function<void(int, const int32_t*, int)> prefetch;  // t=0 Draft-as-Address union prefetch(step, picks, k)
   int union_k = 8;
@@ -72,7 +73,7 @@ class DFlashSource : public DraftSource {
   static constexpr int MAX_CTX = 64;
   int rope_max_ = 0, rope_half_ = 0;
   int ctx_pos_ = 0;
-  double cal_[NB] = {0.40, 0.55, 0.65, 0.78, 0.88, 0.96};
+  double cal_[NB] = {0.45, 0.60, 0.72, 0.82, 0.90, 0.96};
   static int bin(double p);
 };
 

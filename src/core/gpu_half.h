@@ -91,6 +91,7 @@ struct GpuHalf {
   void dec_hc_mix(int W, int HC, int H, size_t nrm_f_off, size_t up_f_off, uint32_t ld_up, size_t mix_h_off, size_t mix_f_off);
   void dec_hc_add(int W, int HC, int H, size_t hyp_off, size_t blk_f_off, uint32_t ld_blk, size_t inj_off,
                   size_t bias_off = ~(size_t)0);
+  void dec_copy_tap(int n, int H, int src_stride, int n_tap, int ti, size_t src_f, size_t dst_f);
   bool dec_gdn_conv(int W, int C, int CK, void* conv_in, void* conv_out, size_t conv_bytes, size_t qkv_off, uint32_t ld_qkv,
                     size_t wc_coff, size_t cv_off);
   bool dec_gdn(int W, int NKH, int NVH, int C, uint32_t ldp, uint32_t zoff, uint32_t boff, uint32_t aoff, uint32_t ldo, bool sig,
@@ -190,6 +191,7 @@ struct GpuHalf {
   void dec_hc_lo(int, int, int, size_t, uint32_t, size_t, size_t, uint32_t, size_t) {}
   void dec_hc_mix(int, int, int, size_t, size_t, uint32_t, size_t, size_t) {}
   void dec_hc_add(int, int, int, size_t, size_t, uint32_t, size_t, size_t = ~(size_t)0) {}
+  void dec_copy_tap(int, int, int, int, int, size_t, size_t) {}
   bool dec_gdn_conv(int, int, int, void*, void*, size_t, size_t, uint32_t, size_t, size_t) { return false; }
   bool dec_gdn(int, int, int, int, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, bool, float, void*, void*, size_t, size_t,
                size_t, size_t, size_t, size_t, size_t) { return false; }

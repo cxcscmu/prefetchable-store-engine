@@ -715,6 +715,7 @@ dm_engine* dm_open(const char* model_dir, const dm_open_opts* opts) {
       e->df->hidden = [ep]() { return ep->M->dflash_tap(-1); };
       e->df->embed = [ep](int32_t t, float* o) { return ep->M->embed_row(t, o); };
       e->df->head = [ep](const float* z, float* c) { return ep->M->head_argmax(z, c); };
+      e->df->head_n = [ep](const float* hns, int n, int32_t* oi, float* oc) { return ep->M->head_argmax_n(hns, n, oi, oc); };
       e->df->prefetch = [ep](int l, const int32_t* pk, int k) { for (int i = 0; i < k; i++) ep->C->cache.name(l, pk[i], false, ep->C->ra_reserve); };
       dr.extra.push_back(e->df.get());
       if (dr.o.max < e->df->block_len - 1) dr.o.max = std::min(7, e->df->block_len - 1);

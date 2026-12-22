@@ -148,6 +148,34 @@ DATA_SYNTH=1 SEQ=64 BATCH=4 TRAIN_TOKENS=12800 N_HELD=8 RECALL_WINDOWS=4 GRID_WI
   store's bytes. One 48 GB GPU, about 1.3 hours. The 4-bit expert records themselves are made by the converter in
   `python/convert/qwen4_exp/`, not trained.
 
+### DFlash block-diffusion drafter (`train_dflash.py`)
+
+`train/train_dflash.py` trains a 5-tap parallel block-diffusion drafter across all four model families and exports a
+`DMDF1` binary (`*.dmdf1.bin`) for `--dflash` in `dmeng` and `dmserve`:
+
+```bash
+# Synthetic parity self-check across all 4 families (CPU, no download needed)
+python train/train_dflash.py --tiny
+
+# Full training run (example for Qwen4-35B-A3B)
+python train/train_dflash.py --family qwen4_moe --model Qwen/Qwen4-35B-A3B \
+  --taps 5 --layers 5 --with-union --data-pt mixed.pt \
+  --out dflash_q4.dmdf1.bin --json-out dflash_q4.json
+```
+
+Key flags: `--family` (`qwen4_moe`, `inkling2_loop`, `qwen4_exp`, `deepseek_v41`), `--taps` (default `5`), `--layers`
+(default `5`), `--with-union` (adds the `t=0` union expert-prefetch loss), `--data-pt` (optional mixed token tensor
+combined with WikiText), `--rollout-seqs` / `--eval-rollout-seqs` (on-policy rollout mix), and `--steps`.
+
+### Resident residual compensator (`train_rescomp.py`)
+
+`train/train_rescomp.py` trains compact low-rank residual compensators (`DMC1`) for dropped experts under cache-aware
+`fast` routing and exports `comp_*.bin`:
+
+```bash
+python train/train_rescomp.py --family qwen4_moe --model MODEL_DIR --rank 128 --out comp_q4_i128.bin
+```
+
 ## From a trainer's export to the engine
 
 | trainer output | step | published file | engine file |

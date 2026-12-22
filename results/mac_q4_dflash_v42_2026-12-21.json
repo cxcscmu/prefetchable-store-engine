@@ -1,0 +1,301 @@
+{
+  "model": "Qwen4-35B-A3B",
+  "dflash": "dflash_q4_v42.dmdf1.bin",
+  "exact_64_parity": true,
+  "runs": [
+    {
+      "prompt": "code",
+      "cache_gb": 6.6,
+      "mode": "exact",
+      "label": "none",
+      "tok_s": 19.52,
+      "ms_tok": 51.23,
+      "wait_ms": 15.33,
+      "tok_step": 2.065,
+      "verifies": 39,
+      "accepted": 49,
+      "by_depth_kept": [
+        34,
+        14,
+        1,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "prompt": "code",
+      "cache_gb": 6.6,
+      "mode": "exact",
+      "label": "dflash",
+      "tok_s": 6.57,
+      "ms_tok": 152.15,
+      "wait_ms": 20.28,
+      "tok_step": 1.338,
+      "verifies": 60,
+      "accepted": 24,
+      "by_depth_kept": [
+        23,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "prompt": "code",
+      "cache_gb": 6.6,
+      "mode": "exact",
+      "label": "both",
+      "tok_s": 9.16,
+      "ms_tok": 109.17,
+      "wait_ms": 19.69,
+      "tok_step": 1.377,
+      "verifies": 64,
+      "accepted": 26,
+      "by_depth_kept": [
+        25,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "prompt": "code",
+      "cache_gb": 6.6,
+      "mode": "fast",
+      "label": "none",
+      "tok_s": 30.08,
+      "ms_tok": 33.25,
+      "wait_ms": 3.17,
+      "tok_step": 2.209,
+      "verifies": 38,
+      "accepted": 52,
+      "by_depth_kept": [
+        34,
+        17,
+        1,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "prompt": "code",
+      "cache_gb": 6.6,
+      "mode": "fast",
+      "label": "dflash",
+      "tok_s": 10.38,
+      "ms_tok": 96.29,
+      "wait_ms": 1.9,
+      "tok_step": 1.284,
+      "verifies": 33,
+      "accepted": 21,
+      "by_depth_kept": [
+        18,
+        3,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "prompt": "code",
+      "cache_gb": 6.6,
+      "mode": "fast",
+      "label": "both",
+      "tok_s": 15.51,
+      "ms_tok": 64.47,
+      "wait_ms": 2.97,
+      "tok_step": 1.439,
+      "verifies": 61,
+      "accepted": 29,
+      "by_depth_kept": [
+        25,
+        3,
+        1,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "prompt": "code",
+      "cache_gb": 5.5,
+      "mode": "fast",
+      "label": "both_gpu1",
+      "tok_s": 19.26,
+      "ms_tok": 51.91,
+      "wait_ms": 0.0,
+      "tok_step": 1.827,
+      "verifies": 38,
+      "accepted": 43,
+      "by_depth_kept": [
+        25,
+        16,
+        1,
+        1,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "prompt": "prose",
+      "cache_gb": 6.6,
+      "mode": "fast",
+      "label": "none",
+      "tok_s": 22.6,
+      "ms_tok": 44.24,
+      "wait_ms": 2.13,
+      "tok_step": 1.61,
+      "verifies": 45,
+      "accepted": 36,
+      "by_depth_kept": [
+        31,
+        5,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "prompt": "prose",
+      "cache_gb": 6.6,
+      "mode": "fast",
+      "label": "dflash",
+      "tok_s": 12.92,
+      "ms_tok": 77.4,
+      "wait_ms": 1.89,
+      "tok_step": 1.079,
+      "verifies": 83,
+      "accepted": 7,
+      "by_depth_kept": [
+        7,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "prompt": "prose",
+      "cache_gb": 6.6,
+      "mode": "fast",
+      "label": "both",
+      "tok_s": 14.77,
+      "ms_tok": 67.71,
+      "wait_ms": 1.4,
+      "tok_step": 1.173,
+      "verifies": 21,
+      "accepted": 14,
+      "by_depth_kept": [
+        7,
+        3,
+        2,
+        1,
+        1,
+        0,
+        0
+      ]
+    },
+    {
+      "prompt": "code",
+      "cache_gb": 2.2,
+      "mode": "fast",
+      "label": "none",
+      "tok_s": 22.08,
+      "ms_tok": 45.3,
+      "wait_ms": 14.6,
+      "tok_step": 1.792,
+      "verifies": 41,
+      "accepted": 42,
+      "by_depth_kept": [
+        28,
+        13,
+        1,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "prompt": "code",
+      "cache_gb": 2.2,
+      "mode": "fast",
+      "label": "both",
+      "tok_s": 17.18,
+      "ms_tok": 58.22,
+      "wait_ms": 9.53,
+      "tok_step": 1.979,
+      "verifies": 28,
+      "accepted": 47,
+      "by_depth_kept": [
+        18,
+        7,
+        5,
+        5,
+        5,
+        4,
+        3
+      ]
+    },
+    {
+      "prompt": "code",
+      "cache_gb": 1.4,
+      "mode": "fast",
+      "label": "none",
+      "tok_s": 22.5,
+      "ms_tok": 44.44,
+      "wait_ms": 18.37,
+      "tok_step": 2.159,
+      "verifies": 34,
+      "accepted": 51,
+      "by_depth_kept": [
+        32,
+        15,
+        4,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "prompt": "code",
+      "cache_gb": 1.4,
+      "mode": "fast",
+      "label": "both",
+      "tok_s": 14.76,
+      "ms_tok": 67.74,
+      "wait_ms": 14.71,
+      "tok_step": 1.863,
+      "verifies": 24,
+      "accepted": 44,
+      "by_depth_kept": [
+        19,
+        6,
+        5,
+        5,
+        4,
+        3,
+        2
+      ]
+    }
+  ]
+}

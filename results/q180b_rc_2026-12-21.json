@@ -1,0 +1,16 @@
+{
+  "model": "Qwen/Qwen3.8-Flash-Next",
+  "base": {
+    "name": "p2_dynk0.80_beta0.15_noc",
+    "kl": 0.22547,
+    "dnll": 0.03086,
+    "top1": 0.85026
+  },
+  "rescomp_final": {
+    "name": "p2_dynk0.80_beta0.15_rescomp_final",
+    "kl": 0.45832,
+    "dnll": -0.05608,
+    "top1": 0.79686
+  },
+  "improved_kl": false
+}
