@@ -1,0 +1,110 @@
+{
+  "model": "deepseek-ai/DeepSeek-V4.1-Flash",
+  "layers": 40,
+  "hidden": 5120,
+  "exact": {
+    "name": "exact",
+    "nll": 1.37251,
+    "kl": 0.0,
+    "top1": 1.0,
+    "tokens": 4080
+  },
+  "w3_g64": {
+    "name": "W3_g64",
+    "nll": 1.47017,
+    "kl": 0.23812,
+    "top1": 0.86471,
+    "tokens": 4080,
+    "dnll": 0.09766
+  },
+  "sweep": [
+    {
+      "name": "p2_dynk0.85_beta0.15",
+      "nll": 1.47049,
+      "kl": 0.21496,
+      "top1": 0.86985,
+      "tokens": 4080,
+      "dnll": 0.09798,
+      "beta": 0.15,
+      "dynk": 0.85,
+      "avg_k": 4.6461,
+      "beats_w3g64": true
+    },
+    {
+      "name": "p2_dynk0.85_beta0.10",
+      "nll": 1.46171,
+      "kl": 0.19294,
+      "top1": 0.88701,
+      "tokens": 4080,
+      "dnll": 0.0892,
+      "beta": 0.1,
+      "dynk": 0.85,
+      "avg_k": 4.7375,
+      "beats_w3g64": true
+    },
+    {
+      "name": "p2_dynk0.88_beta0.10",
+      "nll": 1.4151,
+      "kl": 0.15158,
+      "top1": 0.89559,
+      "tokens": 4080,
+      "dnll": 0.04259,
+      "beta": 0.1,
+      "dynk": 0.88,
+      "avg_k": 4.976,
+      "beats_w3g64": true
+    },
+    {
+      "name": "p2_dynk0.90_beta0.10",
+      "nll": 1.42405,
+      "kl": 0.13737,
+      "top1": 0.89926,
+      "tokens": 4080,
+      "dnll": 0.05154,
+      "beta": 0.1,
+      "dynk": 0.9,
+      "avg_k": 5.2419,
+      "beats_w3g64": true
+    },
+    {
+      "name": "p2_dynk0.88_beta0.15",
+      "nll": 1.45648,
+      "kl": 0.19113,
+      "top1": 0.88701,
+      "tokens": 4080,
+      "dnll": 0.08397,
+      "beta": 0.15,
+      "dynk": 0.88,
+      "avg_k": 4.8775,
+      "beats_w3g64": true
+    }
+  ],
+  "selected_winner": {
+    "name": "p2_dynk0.85_beta0.15",
+    "nll": 1.47049,
+    "kl": 0.21496,
+    "top1": 0.86985,
+    "tokens": 4080,
+    "dnll": 0.09798,
+    "beta": 0.15,
+    "dynk": 0.85,
+    "avg_k": 4.6461,
+    "beats_w3g64": true
+  },
+  "selected_winner_msb2": {
+    "name": "p2_dynk0.85_beta0.15_msb2",
+    "nll": 5.08076,
+    "kl": 4.0721,
+    "top1": 0.25245,
+    "tokens": 4080,
+    "dnll": 3.70825
+  },
+  "mxfp4_msb2": {
+    "name": "mxfp4_msb2",
+    "nll": 5.15022,
+    "kl": 4.14168,
+    "top1": 0.24436,
+    "tokens": 4080,
+    "dnll": 3.77771
+  }
+}

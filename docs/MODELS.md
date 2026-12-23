@@ -34,7 +34,7 @@ serves one model at a time; run separate processes and ports to serve multiple m
 | `qwen4_moe` | `approx:drop:w=0.15:beta=0.15:depth=1:unbiasw=1:dynk=0.80` |
 | `inkling2_loop` | `approx:drop:w=0.15:beta=0.05:depth=1:unbiasw=1:dynk=0.80:nvi8=1` |
 | `qwen4_exp` | `approx:drop:w=0.12:mass=0.13:late=-1:beta=0.15:depth=1:unbiasw=1:dynk=0.80` |
-| `deepseek_v41` | `approx:drop:w=0.12:beta=0.35:depth=1:unbiasw=1:dynk=0.72` |
+| `deepseek_v41` | `approx:drop:w=0.12:beta=0.15:depth=1:unbiasw=1:dynk=0.85` |
 
 All four families support batched `prefill` with `drop_upto: 64` and Metal half-precision `prefill.fast: 1`,
 hardware-adaptive Metal GPU decode (`--model-opt gpu_decode=0|1`), speculative `verify()`/`commit()`, `ScreenHead` exact
@@ -51,9 +51,9 @@ strings before downloading.
   asynchronous SSD reads; every selected expert is read, awaited if missing, and computed. Profiles that use quantized
   weights (such as `phone-small`) still carry that weight quantization error in `exact` mode.
 - **`fast`: cache-aware speed/quality preset.** Sticky expert reuse, dynamic expert count (`dynk`), missing-expert
-  dropping, and progressive precision reduce SSD traffic. On `qwen4_moe`, `inkling2_loop`, and `qwen4_exp`, the
-  published `fast` presets achieve lower KL divergence and cleaner ΔNLL than 3-bit, group-size-64 quantization (`W3_g64`)
-  on the evaluation corpus.
+  dropping, and progressive precision reduce SSD traffic. Across all four model families (`qwen4_moe`, `inkling2_loop`,
+  `qwen4_exp`, and `deepseek_v41`), the published `fast` presets achieve lower KL divergence and higher top-1 agreement
+  than 3-bit, group-size-64 quantization (`W3_g64`) on the evaluation corpus.
 
 ## Download and run
 
@@ -105,8 +105,8 @@ build instructions.
 |---|---|---|---|
 | **Qwen4-35B-A3B** (`qwen4_moe`) | `18.72–21.44 tok/s` exact (`22.23` `MTP3`) → **`32.12`** plain fast / **`39.57 tok/s`** `MTP3+lookup`; `DFlash v4.2` (`exact_64_parity: true`): `19.26` (`5.5G`, `gpu_decode=1`, `1.827 tok/step`), `17.18` (`2.2G`, `1.979 tok/step`) (`results/mac_q4_dflash_v42_2026-12-21.json`); `W=8` Metal verify **`95.21 ms`** (`2.65×`); `2048`-tok Metal prefill **`202.86 tok/s`** (`2.08×`); `dmserve` TTFT `6.87 → 4.03 s` (`results/mac_q4_metal_2026-12-20.json`, `results/mac_q4_unified_2026-12-20.json`). | `phone-small` requires `20.35 GB` free storage (`results/ios_iphone15_inkling_unified_2026-12-20.json`). | `W4_g64` `0.05266` KL; `W3_g64` `0.12211` KL (`88.92%` top-1); **`fast` `0.08729` KL (`-0.00223` ΔNLL, `89.79%` top-1)** (`results/q4_kl_p2_2026-12-14.json`). |
 | **Inkling 2 Mini** (`inkling2_loop`) | `14.75–19.42 tok/s` exact → **`22.69–22.99 tok/s`** plain/lookup (`21.11` `DSpark5`); `DFlash v4.2` (`exact_64_parity: true`): `7.42 tok/s` `both` (`1.301 tok/step`) vs `14.15` plain fast (`results/mac_inkling_dflash_v42_2026-12-21.json`); `NVFP4` Metal prefill `577` tok **`80.09 tok/s`** (`+15.6%`); `dmserve` TTFT `11.15 → 4.29 s` (`results/mac_inkling_metal_2026-12-20.json`, `results/mac_inkling_unified_2026-12-20.json`). | `1.50 tok/s` exact (`6.69 s` prefill) → **`5.62 tok/s` `fast` (`3.75×`)**, **`2.19 s` prefill (`3.05×`)**, `3.01 s` UI TTFT; **Metal GPU + Metal `DSpark`:** **`4.94 tok/s`** (`+11%` over CPU `DSpark`, `1.985 tok/step`, `0` warnings) (`results/ios_iphone15_inkling_metal_dspark_2026-12-20.json`). | `W3_g64` `0.03632` KL (`92.02%` top-1); **`fast` `0.03375` KL (`93.63%` top-1)** (`results/inkling_paper2_2026-12-14.json`). |
-| **Qwen3.8-Flash-Next 180B** (`qwen4_exp`) | Prior Base M4 (16 GB, `3.0 GB` cache): `4.3–4.4` exact / `5.9–6.0` fast tok/s; hardware-calibrated sim: `14.69–17.88` (M4 32 GB), `31.38–38.82 tok/s` (M4 Max 64 GB) (`results/mac_180b_510b_calibrated_2026-12-20.json`). | Workstation class (`126.5 GB` footprint). | `W4_g64` `0.14360` KL; `W3_g64` `0.28951` KL (`83.77%` top-1); **`fast` `0.22547` KL (`85.03%` top-1)** (`results/q180b_rc_2026-12-21.json`, `results/q180b_paper2_2026-12-14.json`). |
-| **DeepSeek-V4.1-Flash 510B** (`deepseek_v41`) | Calibrated workstation sweeps (`results/dsv41_paper2_2026-12-14.json`): M4 Max 64 GB `6.83 → 11.00 tok/s`, M4 Max 128 GB `15.88 → 21.01` (`code 32.2`), M4 Ultra 192 GB `33.91 → 39.83` (`code 62.3`). | Workstation class. | `8×H200` router eval `+0.0016` ΔNLL (`96.14%` mass, `results/deepseek_v41/router_eval_summary.json`). |
+| **Qwen3.8-Flash-Next 180B** (`qwen4_exp`) | Prior Base M4 (16 GB, `3.0 GB` cache): `4.3–4.4` exact / `5.9–6.0` fast tok/s; hardware-calibrated sim: `14.69–17.88` (M4 32 GB), `31.38–38.82 tok/s` (M4 Max 64 GB); `DFlash v4.2` `tau=1.30/8` (`results/dflash_q180b_v42.json`, `results/mac_180b_510b_calibrated_2026-12-23.json`). | Workstation class (`126.5 GB` footprint). | `W4_g64` `0.14360` KL; `W3_g64` `0.28951` KL (`83.77%` top-1); **`fast` `0.22547` KL (`85.03%` top-1)** (`results/q180b_rc_2026-12-21.json`, `results/q180b_paper2_2026-12-14.json`). |
+| **DeepSeek-V4.1-Flash 510B** (`deepseek_v41`) | Calibrated workstation sweeps (`results/dsv41_paper2_2026-12-14.json`, `results/mac_180b_510b_calibrated_2026-12-23.json`): M4 Max 64 GB `6.83 → 11.00 tok/s`, M4 Max 128 GB `15.88 → 21.01` (`code 32.2`), M4 Ultra 192 GB `33.91 → 39.83` (`code 62.3`). | Workstation class. | `W3_g64` `0.23812` KL (`86.47%` top-1); **`fast` (`dynk=0.85:beta=0.15`) `0.21496` KL (`86.99%` top-1)**; `dynk=0.90:beta=0.10` `0.13737` KL (`89.93%` top-1) (`results/dsv41_p2_kl_sweep_2026-12-23.json`). |
 
 ## Release validation
 

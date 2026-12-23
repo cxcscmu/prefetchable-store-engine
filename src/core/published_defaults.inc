@@ -36,7 +36,7 @@ static const char* PUBLISHED_DEFAULTS = R"JSON({
     "engine": "lossless"
    },
    "fast": {
-    "engine": "approx:drop:w=0.12:beta=0.35:depth=1:unbiasw=1:dynk=0.72"
+    "engine": "approx:drop:w=0.12:beta=0.15:depth=1:unbiasw=1:dynk=0.85"
    }
   },
   "prefill": {

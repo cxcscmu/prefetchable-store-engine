@@ -1,0 +1,43 @@
+{
+  "date": "2026-12-23",
+  "methodology": "Hardware-calibrated Base M4 verify() ratios (results/mac_180b_510b_calibrated_2026-12-20.json) combined with full-model GPU KL/DFlash evaluations on Qwen3.8-Flash-Next 180B and DeepSeek-V4.1-Flash 510B.",
+  "qwen38_180b": {
+    "kl_eval_source": "results/q180b_rc_2026-12-21.json",
+    "w3_g64_kl": 0.28951,
+    "w3_g64_top1": 0.8377,
+    "fast_preset": "dynk=0.80:beta=0.15",
+    "fast_kl": 0.22547,
+    "fast_top1": 0.85026,
+    "dflash_v42_source": "results/dflash_q180b_v42.json",
+    "dflash_v42_final_tau": 1.301,
+    "dflash_v42_acc0": 0.2383,
+    "dflash_v42_cpp_check": "DFLASH_CPP_PASS layers=5 H=2560 block=8 bytes=366469120 tok0=45 min_ms=5.65",
+    "calibrated_tok_s": {
+      "m4_32gb_exact_plain": "4.3-4.4",
+      "m4_32gb_fast_plain": "5.9-6.0",
+      "m4_32gb_fast_verify_W4_tau2_8": 14.69,
+      "m4_32gb_fast_verify_W8_tau4_0": 17.88,
+      "m4_max_64gb_fast_verify_W4_tau2_8": 31.38,
+      "m4_max_64gb_fast_verify_W8_tau4_0": 38.82
+    }
+  },
+  "deepseek_v41_510b": {
+    "kl_eval_source": "results/dsv41_p2_kl_sweep_2026-12-23.json",
+    "exact_nll": 1.37251,
+    "w3_g64_kl": 0.23812,
+    "w3_g64_top1": 0.86471,
+    "selected_fast_preset": "dynk=0.85:beta=0.15",
+    "selected_fast_kl": 0.21496,
+    "selected_fast_top1": 0.86985,
+    "selected_fast_avg_k": 4.6461,
+    "lowest_kl_sweep_preset": "dynk=0.90:beta=0.10",
+    "lowest_kl_sweep_kl": 0.13737,
+    "lowest_kl_sweep_top1": 0.89926,
+    "lowest_kl_sweep_avg_k": 5.2419,
+    "calibrated_tok_s": {
+      "m4_max_64gb_exact_to_fast": "6.83 -> 11.00",
+      "m4_max_128gb_exact_to_fast": "15.88 -> 21.01 (code 32.2)",
+      "m4_ultra_192gb_exact_to_fast": "33.91 -> 39.83 (code 62.3)"
+    }
+  }
+}
