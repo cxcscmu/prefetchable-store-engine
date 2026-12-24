@@ -340,7 +340,7 @@ enum SelfCheck {
                 if model.engineState == .ready {
                     r["resolved"] = resolved(d.selfCheckStats)
                     let th = thermal()
-                    if let g = try? await d.selfCheckGreedy(Array((codeRowIds ?? codeIds).prefix(48)), n: 1) {
+                    if let g = try? await d.selfCheckGreedy(Array((codeRowIds ?? pittIds).prefix(48)), n: 1) {
                         r["short_prefill_s"] = g.prefillSeconds
                         r["short_prefill"] = json(g.prefillJSON)
                     }
