@@ -302,7 +302,7 @@ void* GpuHalf::dec_ptr(size_t off) {
   return (uint8_t*)g.dec.st.contents + off;
 }
 
-bool GpuHalf::dec_cb_open() {
+bool GpuHalf::dec_cb_open(bool concurrent) {
   @autoreleasepool {
     HImpl& g = *(HImpl*)impl;
     HImpl::Dec& d = g.dec;
@@ -314,13 +314,19 @@ bool GpuHalf::dec_cb_open() {
     d.pmats.clear();
     d.padd.on = d.bad = false;
     d.cb = [g.q commandBuffer];
-    d.en = [d.cb computeCommandEncoder];
+    d.conc = concurrent;
+    d.en = [d.cb computeCommandEncoderWithDispatchType:concurrent ? MTLDispatchTypeConcurrent : MTLDispatchTypeSerial];
     if (!d.cb || !d.en) return false;
     [d.en setBuffer:d.st offset:0 atIndex:1];
     [d.en setBuffer:d.jb offset:0 atIndex:2];
     [d.en setBuffer:d.tt offset:0 atIndex:3];
     return true;
   }
+}
+
+// before a dispatch that reads what earlier ones wrote (a serial encoder orders them itself)
+static void dec_fence(HImpl::Dec& d) {
+  if (d.conc) [d.en memoryBarrierWithScope:MTLBarrierScopeBuffers];
 }
 
 static void dec_emit_add(HImpl& g) {  // the add held back by dec_hc_add, on its own
@@ -332,6 +338,7 @@ static void dec_emit_add(HImpl& g) {  // the add held back by dec_hc_add, on its
   [d.en setComputePipelineState:g.hc_add];
   [d.en setBuffer:d.st offset:0 atIndex:0];
   [d.en setBytes:&p length:sizeof(p) atIndex:1];
+  dec_fence(d);
   [d.en dispatchThreadgroups:MTLSizeMake((NSUInteger)((a.H + 127) / 128), (NSUInteger)a.W, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
   [d.en setBuffer:d.st offset:0 atIndex:1];
   d.padd.on = false;
@@ -341,6 +348,7 @@ static void dec_flush_mats(HImpl& g) {  // everything held back, in order
   HImpl::Dec& d = g.dec;
   dec_emit_add(g);
   if (d.pmats.empty() || !d.en) return;
+  dec_fence(d);  // (the products held back do not read each other's outputs)
   [d.en setBuffer:d.st offset:0 atIndex:1];
   [d.en setBuffer:d.jb offset:0 atIndex:2];
   [d.en setBuffer:d.tt offset:0 atIndex:3];
@@ -388,7 +396,7 @@ bool GpuHalf::dec_mat(const Weight& w, int R, int n, size_t x_off, size_t y_off,
   const int wbi = g.find_w(w, allow_dense);
   if (wbi < 0) return !(d.bad = true);
   const int var = w_variant(w, n);
-  const int mode = post == POST_NONE ? 0 : 3;
+  const int mode = post == POST_NONE ? 0 : post == POST_HC_MIX ? 4 : 3;
   HJob j{};
   j.ps = post == POST_HC_INJ ? 1u : post == POST_HALF ? 2u : 0u;
   const uint8_t* B = g.wb[wbi].base;
@@ -430,6 +438,7 @@ void GpuHalf::dec_hc_norm(int W, int HC, int H, float eps, size_t hyp_off, size_
     [d.en setBuffer:d.st offset:0 atIndex:0];
     [d.en setBuffer:d.cbuf offset:0 atIndex:1];
     [d.en setBytes:&p length:sizeof(p) atIndex:2];
+    dec_fence(d);
     [d.en dispatchThreadgroups:MTLSizeMake((NSUInteger)(W * HC), 1, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
     [d.en setBuffer:d.st offset:0 atIndex:1];
     [d.en setBuffer:d.jb offset:0 atIndex:2];
@@ -442,6 +451,7 @@ void GpuHalf::dec_hc_norm(int W, int HC, int H, float eps, size_t hyp_off, size_
   [d.en setBuffer:d.st offset:0 atIndex:0];
   [d.en setBuffer:d.cbuf offset:0 atIndex:1];
   [d.en setBytes:&p length:sizeof(p) atIndex:2];
+  dec_fence(d);
   [d.en dispatchThreadgroups:MTLSizeMake((NSUInteger)(W * HC), 1, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
   [d.en setBuffer:d.st offset:0 atIndex:1];
   [d.en setBuffer:d.jb offset:0 atIndex:2];
@@ -456,8 +466,23 @@ void GpuHalf::dec_hc_mix(int W, int HC, int H, size_t nrm_f_off, size_t up_f_off
   [d.en setComputePipelineState:g.hc_mix];
   [d.en setBuffer:d.st offset:0 atIndex:0];
   [d.en setBytes:&p length:sizeof(p) atIndex:1];
+  dec_fence(d);
   [d.en dispatchThreadgroups:MTLSizeMake((NSUInteger)((H + 127) / 128), (NSUInteger)W, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
   [d.en setBuffer:d.st offset:0 atIndex:1];
+}
+
+void GpuHalf::dec_hc_up_mix(const Weight& up, int W, int HC, int H, size_t lo_h_off, size_t nrm_f_off, size_t up_f_off, size_t mix_h_off,
+                            size_t mix_f_off) {
+  HImpl::Dec& d = ((HImpl*)impl)->dec;
+  if (HC == 4 && H % 4 == 0 && W <= 8) {
+    if (!dec_mat(up, HC * H, W, lo_h_off, mix_h_off, (uint32_t)H, true, POST_HC_MIX)) return;  // (the pass is marked bad)
+    HJob& j = ((HJob*)d.jb.contents)[d.nj - 1];
+    j.co2 = nrm_f_off, j.ym = mix_f_off, j.ps = (uint32_t)H;
+    return;
+  }
+  dec_mat(up, HC * H, W, lo_h_off, up_f_off, (uint32_t)(HC * H));
+  dec_barrier();
+  dec_hc_mix(W, HC, H, nrm_f_off, up_f_off, (uint32_t)(HC * H), mix_h_off, mix_f_off);
 }
 
 void GpuHalf::dec_hc_add(int W, int HC, int H, size_t hyp_off, size_t blk_f_off, uint32_t ld_blk, size_t inj_off, size_t bias_off) {
@@ -476,6 +501,7 @@ void GpuHalf::dec_copy_tap(int n, int H, int src_stride, int n_tap, int ti, size
   [d.en setComputePipelineState:g.df_tap_copy];
   [d.en setBuffer:d.st offset:0 atIndex:0];
   [d.en setBytes:&p length:sizeof(p) atIndex:1];
+  dec_fence(d);
   [d.en dispatchThreads:MTLSizeMake((NSUInteger)H, (NSUInteger)n, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
   [d.en setBuffer:d.st offset:0 atIndex:1];
 }
@@ -504,6 +530,7 @@ bool GpuHalf::dec_gdn_conv(int W, int C, int CK, void* conv_in, void* conv_out, 
   [d.en setBuffer:bo offset:0 atIndex:2];
   [d.en setBuffer:d.cbuf offset:0 atIndex:3];
   [d.en setBytes:&p length:sizeof(p) atIndex:4];
+  dec_fence(d);
   [d.en dispatchThreadgroups:MTLSizeMake((NSUInteger)((C + 127) / 128), 1, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
   [d.en setBuffer:d.st offset:0 atIndex:1];
   [d.en setBuffer:d.jb offset:0 atIndex:2];
@@ -529,6 +556,7 @@ bool GpuHalf::dec_gdn(int W, int NKH, int NVH, int C, uint32_t ldp, uint32_t zof
   [d.en setBuffer:bo offset:0 atIndex:2];
   [d.en setBuffer:d.cbuf offset:0 atIndex:3];
   [d.en setBytes:&p length:sizeof(p) atIndex:4];
+  dec_fence(d);
   [d.en dispatchThreadgroups:MTLSizeMake((NSUInteger)NVH, 1, 1) threadsPerThreadgroup:MTLSizeMake((NSUInteger)(W == 1 ? 128 : 512), 1, 1)];
   [d.en setBuffer:d.st offset:0 atIndex:1];
   [d.en setBuffer:d.jb offset:0 atIndex:2];
@@ -614,18 +642,22 @@ bool GpuHalf::dec_qsa(const DecQsaCfg& c) {
   [d.en setBytes:&p length:sizeof(p) atIndex:2];
   [d.en setBuffer:ixk.b offset:ixk.off atIndex:3];
   caches();
+  dec_fence(d);
   [d.en dispatchThreadgroups:MTLSizeMake((NSUInteger)(c.NQ + c.NKV + c.IXH + 1), n, 1) threadsPerThreadgroup:t128];
   if (c.blocks() > 0) {
     [d.en setComputePipelineState:g.qsa_pool];
     [d.en setBuffer:ixp.b offset:ixp.off atIndex:4];
+    dec_fence(d);
     [d.en dispatchThreadgroups:MTLSizeMake((NSUInteger)c.blocks(), 1, 1) threadsPerThreadgroup:t128];
   }
   [d.en setBytes:&p length:sizeof(p) atIndex:1];
   if (c.pos + c.n > c.budget) {  // a position past the budget: its blocks scored and selected
     [d.en setComputePipelineState:g.qsa_score];
     [d.en setBuffer:ixp.b offset:ixp.off atIndex:2];
+    dec_fence(d);
     [d.en dispatchThreadgroups:MTLSizeMake((NSUInteger)((complete + 31) / 32), n, 1) threadsPerThreadgroup:t128];
     [d.en setComputePipelineState:g.qsa_select];
+    dec_fence(d);
     [d.en dispatchThreadgroups:MTLSizeMake(n, 1, 1) threadsPerThreadgroup:t128];
   }
   const int G = c.NQ / c.NKV, QB = (int)qsa_qb(G);
@@ -633,9 +665,11 @@ bool GpuHalf::dec_qsa(const DecQsaCfg& c) {
   const NSUInteger hb = (NSUInteger)(c.NKV * ((G + QB - 1) / QB));
   [d.en setComputePipelineState:at.ps];
   caches();
+  dec_fence(d);
   [d.en dispatchThreadgroups:MTLSizeMake(hb, n, (NSUInteger)c.parts()) threadsPerThreadgroup:t128];
   if (c.parts() > 1) {
     [d.en setComputePipelineState:at.merge];
+    dec_fence(d);
     [d.en dispatchThreadgroups:MTLSizeMake(hb, n, 1) threadsPerThreadgroup:t128];
   }
   [d.en setBuffer:d.st offset:0 atIndex:1];
@@ -1067,9 +1101,12 @@ bool GpuHalf::dec_moe(int W, int H, int K, int I, int SI, int act, float gcap, f
     }
   };
   if (!g_jobs.empty()) {
+    dec_fence(d);
     disp(g_jobs, 1);
+    dec_fence(d);
     disp(d_jobs, 2);
   }
+  dec_fence(d);
   [d.en setComputePipelineState:g.comb];
   const uint32_t cd[4] = {(uint32_t)H, (uint32_t)K, (uint32_t)W, 0x80000000u | (uint32_t)sh_cnt};
   const uint64_t co[4] = {oe, ow, osw, y_f_off};
@@ -1256,6 +1293,7 @@ bool GpuHalf::dec_route_moe(const DecRouteCfg& c) {
   [d.en setBuffer:d.jb offset:0 atIndex:1];
   [d.en setBytes:&rp length:sizeof(rp) atIndex:2];
   [d.en setBuffer:g.wb[wbi].b offset:0 atIndex:3];
+  dec_fence(d);
   [d.en dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
   [d.en memoryBarrierWithScope:MTLBarrierScopeBuffers];
 
@@ -1299,9 +1337,11 @@ bool GpuHalf::dec_route_moe(const DecRouteCfg& c) {
   disp_ind(1, 0, g1_j0, max_u, r_tr_g1, ind_off);
   if (max_u2) disp_ind(1, 1, g2_j0, max_u2, r_tr_g2, ind_off + 16);
   disp(g_jobs, 1);
+  dec_fence(d);
   disp_ind(2, 0, d1_j0, max_u, r_tr_d1, ind_off + 32);
   if (max_u2) disp_ind(2, 1, d2_j0, max_u2, r_tr_d2, ind_off + 48);
   disp(d_jobs, 2);
+  dec_fence(d);
   [d.en setComputePipelineState:g.comb];
   const uint32_t cd[4] = {(uint32_t)c.H, (uint32_t)c.K, (uint32_t)c.W, 0x80000000u | (uint32_t)sh_cnt};
   const uint64_t co[4] = {oe, ow, osw, c.y_f_off};

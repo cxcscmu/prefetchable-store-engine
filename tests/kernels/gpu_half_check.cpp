@@ -1520,12 +1520,15 @@ int main(int argc, char** argv) {
            eo / ro, es / rs, ok ? "true" : "false", ms);
   }
   // ---- the decode encoder's fused hyper-connection pieces: the products' post steps against the plain products, the add and
-  // the norm in one kernel against the two on their own (the same bits)
-  for (int n : {1, 2, 3, 8}) {
+  // the norm in one kernel, and the up product and the mix in one, against the two on their own (the same bits), in a serial and
+  // a concurrent encoder
+  for (int n : {1, 2, 3, 8})
+  for (bool conc : {false, true}) {
     const int HC = 4, H = 1024, N = HC * H, LOW = 320;
-    Weight dn, inj;
+    Weight dn, inj, up[2];
     off += make(reg + off, 8, LOW, N, rng, dn);
     off += make(reg + off, 8, HC, N, rng, inj);
+    for (int b = 0; b < 2; b++) off += make(reg + off, b ? 4 : 8, N, LOW, rng, up[b]);
     std::vector<float> nw(N), hy0((size_t)n * N), blk((size_t)n * H), bias((size_t)n * H), ij((size_t)n * HC);
     for (auto& v : nw) v = 1.f + 0.1f * nd(rng);
     for (auto* a : {&hy0, &blk, &bias, &ij})
@@ -1545,7 +1548,12 @@ int main(int argc, char** argv) {
     size_t hy[2][2], nf[2][2], nh[2][2];
     for (int b = 0; b < 2; b++)
       for (int f = 0; f < 2; f++) hy[b][f] = put(hy0), nf[b][f] = g.dec_alloc((size_t)n * N * 4), nh[b][f] = g.dec_alloc((size_t)n * N * 2);
-    ran = ran && g.dec_cb_open();
+    const size_t uf = g.dec_alloc((size_t)n * N * 4);
+    size_t mh[2][2], mf[2][2];
+    for (int b = 0; b < 2; b++)
+      for (int f = 0; f < 2; f++) mh[b][f] = g.dec_alloc((size_t)n * H * 2), mf[b][f] = g.dec_alloc((size_t)n * H * 4);
+    for (int b = 0; b < 2; b++) std::memset(g.dec_ptr(mf[b][1]), 0, (size_t)n * H * 4);
+    ran = ran && g.dec_cb_open(conc);
     ran = ran && g.dec_mat(dn, LOW, n, xh, y1, LOW) && g.dec_mat(inj, HC, n, xh, y2, HC);
     ran = ran && g.dec_mat(dn, LOW, n, xh, lo, LOW, true, GpuHalf::POST_HC_LO, (float)HC) &&
           g.dec_mat(inj, HC, n, xh, ig, HC, true, GpuHalf::POST_HC_INJ, (float)HC);
@@ -1556,7 +1564,20 @@ int main(int argc, char** argv) {
         g.dec_barrier();
         g.dec_hc_norm(n, HC, H, 1e-6f, hy[b][f], nwc, nf[b][f], nh[b][f]);
       }
+    for (int b = 0; ran && b < 2; b++) {
+      g.dec_barrier();
+      ran = g.dec_mat(up[b], N, n, lo, uf, N);
+      g.dec_barrier();
+      g.dec_hc_mix(n, HC, H, nf[b][1], uf, N, mh[b][0], mf[b][0]);
+      g.dec_hc_up_mix(up[b], n, HC, H, lo, nf[b][1], uf, mh[b][1], mf[b][1]);
+    }
     ran = g.dec_cb_commit_wait() && ran;
+    bool mixed = true;
+    for (int b = 0; b < 2; b++) {
+      const float* m = (const float*)g.dec_ptr(mf[b][1]);
+      mixed = mixed && !std::memcmp(g.dec_ptr(mh[b][0]), g.dec_ptr(mh[b][1]), (size_t)n * H * 2) && !std::memcmp(g.dec_ptr(mf[b][0]), m, (size_t)n * H * 4) &&
+              std::any_of(m, m + (size_t)n * H, [](float v) { return v != 0.f; });
+    }
     double el = 0, ei = 0;
     for (int i = 0; i < n * LOW; i++) {
       const double v = (double)((float*)g.dec_ptr(y1))[i] / HC, r = v / (1 + std::exp(-v));
@@ -1578,10 +1599,10 @@ int main(int argc, char** argv) {
       for (int i = 0; i < H; i++)
         en = worst(en, std::fabs(v[i] / std::sqrt(ss / H + 1e-6) * nw[(size_t)(s % HC) * H + i] - (double)((float*)g.dec_ptr(nf[1][1]))[(size_t)s * H + i]));
     }
-    const bool ok = ran && same && moved && el < 1e-3 && ei < 1e-5 && en < 1e-4;
+    const bool ok = ran && same && mixed && moved && el < 1e-3 && ei < 1e-5 && en < 1e-4;
     fail += !ok;
-    printf("{\"dec_hc\":%d,\"ran\":%s,\"add_norm_identical\":%s,\"norm_err\":%.2e,\"lo_err\":%.2e,\"inj_err\":%.2e,\"ok\":%s}\n", n, ran ? "true" : "false",
-           same ? "true" : "false", en, el, ei, ok ? "true" : "false");
+    printf("{\"dec_hc\":%d,\"concurrent\":%s,\"ran\":%s,\"add_norm_identical\":%s,\"up_mix_identical\":%s,\"norm_err\":%.2e,\"lo_err\":%.2e,\"inj_err\":%.2e,\"ok\":%s}\n", n, conc ? "true" : "false", ran ? "true" : "false",
+           same ? "true" : "false", mixed ? "true" : "false", en, el, ei, ok ? "true" : "false");
   }
   // ---- QSA attention in the decode encoder against the CPU path's arithmetic (Flash::qsa_kv, pool_key, qsa_select, qsa_head),
   // over the budget and within it, and a pass of n positions against n passes of one (the same bits)

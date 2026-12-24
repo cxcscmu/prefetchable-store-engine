@@ -57,7 +57,6 @@ struct Flash::Ver {
   int n = 0, pos0 = 0;
   bool live = false;
   Want want = Want::LAST;
-  std::vector<AlignedVec<float>> altc, alts;   // [NL] Gated DeltaNet layers: B (conv state, recurrent state)
   std::vector<std::vector<float>> gp, cvp;     // [NL] Gated DeltaNet layers: [TMAX][PW] projections, [TMAX][C] convolved
   std::vector<float> pconv0, ple_in;           // the PLE's conv state at the pass's start; its inputs [TMAX][N]
   int32_t hist[TMAX + 2] = {0};                // the n-gram history: the two ids before the pass, then the pass's ids
@@ -365,7 +364,7 @@ bool Flash::span_run(const int32_t* ids, int n, bool want_last, const std::vecto
         // verify pass, the committed state read only and the second buffers written
         float* cst = S->ls[L].conv.data();
         const float* cin = cst;
-        float* cout = ver ? ver->altc[L].data() : cst;
+        float* cout = ver ? altc[L].data() : cst;
         const int CK = c.CK, CB = 256;
         parallel_for(pool, (C + CB - 1) / CB, [&](int b) {  // the convolution: channel blocks, positions in order
           for (int i = 0; i < m; i++) {
@@ -376,7 +375,7 @@ bool Flash::span_run(const int32_t* ids, int n, bool want_last, const std::vecto
           }
         });
         const float* Sin = S->ls[L].S.data();
-        float* Sst = ver ? ver->alts[L].data() : S->ls[L].S.data();
+        float* Sst = ver ? alts[L].data() : S->ls[L].S.data();
         // the fast path: the heads on the GPU (fp32, positions in order); else head by head on the CPU
         const bool gpu_heads = !ver && GH && GH->gdn(pool, m, c.NKH, c.NVH, c.DK, c.DV, Sst, CV, C, PJ, (int)PW, C, C + ZD, C + ZD + c.NVH, P.att.data(), ZD,
                                              W.g.A_log, W.g.dt_bias, W.g.gnorm, gd.sigmoid_gate, gd.eps);
@@ -882,6 +881,17 @@ int Flash::head_argmax_n(const float* hns, int n, int32_t* out_ids, float* out_c
 
 const float* Flash::logits_at(int i) const { return V && i >= 0 && i < V->n ? V->lg.data() + (size_t)i * c.V : nullptr; }
 
+void Flash::lin_alts() {
+  altc.resize(c.NL), alts.resize(c.NL);
+  for (int L = 0; L < c.NL; L++)
+    if (lw[L].lin) altc[L].resize(S->ls[L].conv.size()), alts[L].resize(S->ls[L].S.size());
+}
+
+void Flash::lin_swap() {
+  for (int L = 0; L < c.NL; L++)
+    if (lw[L].lin) S->ls[L].conv.swap(altc[L]), S->ls[L].S.swap(alts[L]);
+}
+
 bool Flash::gpu_pass(const int32_t* ids, int n, Want want, Ver* ver) {
   auto decline = [&](std::string why) { return gpu_stats.gpu_decline(std::move(why)); };
   if (ref) return decline("reference kernels");
@@ -1091,7 +1101,7 @@ bool Flash::gpu_pass(const int32_t* ids, int n, Want want, Ver* ver) {
   };
   auto open_cb = [&]() -> bool {
     if (cb_open) return true;
-    cb_open = GH->dec_cb_open();
+    cb_open = GH->dec_cb_open(true);
     return cb_open || decline("no command buffer");
   };
   auto keep_gdn = [&](int L) {  // a verify's projections and convolved inputs of a Gated DeltaNet layer, for commit()
@@ -1183,33 +1193,14 @@ bool Flash::gpu_pass(const int32_t* ids, int n, Want want, Ver* ver) {
     return true;
   };
 
-  // Single-token GPU decode updates S->ls[L].conv / S->ls[L].S / S->pconv in place; snapshot them and restore in place
-  // (keeping buffer addresses intact for Metal's wrap_state cache) on a mid-pass CB fallback.
-  struct LinRollback {
-    bool active = false;
-    FState* st = nullptr;
-    const std::vector<Lw>* lw = nullptr;
-    std::vector<AlignedVec<float>> conv, S;
-    std::vector<float> pconv;
-    void capture(FState& state, const std::vector<Lw>& layers) {
-      active = true, st = &state, lw = &layers;
-      conv.resize(state.ls.size()), S.resize(state.ls.size());
-      for (size_t L = 0; L < state.ls.size(); L++)
-        if (layers[L].lin) conv[L] = state.ls[L].conv, S[L] = state.ls[L].S;
-      pconv.assign(state.pconv.begin(), state.pconv.end());
-    }
-    void commit() { active = false; }
-    ~LinRollback() {
-      if (!active) return;
-      for (size_t L = 0; L < st->ls.size(); L++)
-        if ((*lw)[L].lin) {
-          std::memcpy(st->ls[L].conv.data(), conv[L].data(), conv[L].size() * sizeof(float));
-          std::memcpy(st->ls[L].S.data(), S[L].data(), S[L].size() * sizeof(float));
-        }
-      if (!pconv.empty()) std::memcpy(st->pconv.data(), pconv.data(), pconv.size() * sizeof(float));
-    }
-  } lin_guard;
-  if (!ver) lin_guard.capture(*S, lw);
+  // Every pass writes the Gated DeltaNet states to the alternate buffers (lin_alts), so a pass that falls back leaves them as
+  // they were; one position swaps them in at its end, a verify in commit(). Only the PLE's conv state moves in place
+  struct PconvRollback {
+    std::vector<float>* st;
+    std::vector<float> was;
+    ~PconvRollback() { if (st) std::memcpy(st->data(), was.data(), was.size() * sizeof(float)); }
+  } pconv_guard{ver ? nullptr : &S->pconv, ver ? std::vector<float>() : S->pconv};
+  lin_alts();
 
   for (int L = 0; ;) {
     while (L < NL) {
@@ -1242,9 +1233,7 @@ bool Flash::gpu_pass(const int32_t* ids, int n, Want want, Ver* ver) {
     GH->dec_mat(W.ahc.down, LOW, n, nrm_h, lo_h, LOW, true, GpuHalf::POST_HC_LO, (float)HC);
     GH->dec_mat(W.ahc.inj, HC, n, nrm_h, inj_f, HC, true, GpuHalf::POST_HC_INJ, (float)HC);
     GH->dec_barrier();
-    GH->dec_mat(W.ahc.up, N, n, lo_h, up_f, N);
-    GH->dec_barrier();
-    GH->dec_hc_mix(n, HC, H, nrm_f, up_f, N, mix_h, ~(size_t)0);
+    GH->dec_hc_up_mix(W.ahc.up, n, HC, H, lo_h, nrm_f, up_f, mix_h);
     GH->dec_barrier();
 
     if (W.lin) {
@@ -1253,14 +1242,10 @@ bool Flash::gpu_pass(const int32_t* ids, int n, Want want, Ver* ver) {
       GH->dec_mat(W.wb, c.NVH, n, mix_h, qkv_f + (size_t)(C + ZD) * 4, (uint32_t)PW);
       GH->dec_mat(W.wa, c.NVH, n, mix_h, qkv_f + (size_t)(C + ZD + c.NVH) * 4, (uint32_t)PW);
       GH->dec_barrier();
-      void* cin = S->ls[L].conv.data();
-      void* cout = ver ? ver->altc[L].data() : cin;
-      void* sin = S->ls[L].S.data();
-      void* sout = ver ? ver->alts[L].data() : sin;
-      GH->dec_gdn_conv(n, C, c.CK, cin, cout, S->ls[L].conv.size() * 4, qkv_f, (uint32_t)PW, dc_.lw[L].g_conv, cv_f);
+      GH->dec_gdn_conv(n, C, c.CK, S->ls[L].conv.data(), altc[L].data(), S->ls[L].conv.size() * 4, qkv_f, (uint32_t)PW, dc_.lw[L].g_conv, cv_f);
       GH->dec_barrier();
       GH->dec_gdn(n, c.NKH, c.NVH, C, (uint32_t)PW, (uint32_t)C, (uint32_t)(C + ZD), (uint32_t)(C + ZD + c.NVH), (uint32_t)ZD,
-                  c.sigmoid_gate, c.eps, sin, sout, S->ls[L].S.size() * 4, cv_f, qkv_f, att_h, dc_.lw[L].g_A, dc_.lw[L].g_dt,
+                  c.sigmoid_gate, c.eps, S->ls[L].S.data(), alts[L].data(), S->ls[L].S.size() * 4, cv_f, qkv_f, att_h, dc_.lw[L].g_A, dc_.lw[L].g_dt,
                   dc_.lw[L].g_gn);
       GH->dec_barrier();
       GH->dec_mat(W.o, H, n, att_h, blk_f, H);
@@ -1315,9 +1300,7 @@ bool Flash::gpu_pass(const int32_t* ids, int n, Want want, Ver* ver) {
     GH->dec_mat(W.mhc.down, LOW, n, nrm_h, lo_h, LOW, true, GpuHalf::POST_HC_LO, (float)HC);
     GH->dec_mat(W.mhc.inj, HC, n, nrm_h, inj_f, HC, true, GpuHalf::POST_HC_INJ, (float)HC);
     GH->dec_barrier();
-    GH->dec_mat(W.mhc.up, N, n, lo_h, up_f, N);
-    GH->dec_barrier();
-    GH->dec_hc_mix(n, HC, H, nrm_f, up_f, N, mix_h, mix_f);
+    GH->dec_hc_up_mix(W.mhc.up, n, HC, H, lo_h, nrm_f, up_f, mix_h, mix_f);
     GH->dec_barrier();
     GH->dec_mat(W.router, NE, n, mix_h, rlog_f, NE + 1);
     if (W.shgate.kind != Weight::NONE) GH->dec_mat(W.shgate, 1, n, mix_h, rlog_f + (size_t)NE * 4, NE + 1);
@@ -1400,9 +1383,7 @@ bool Flash::gpu_pass(const int32_t* ids, int n, Want want, Ver* ver) {
       GH->dec_barrier();
       GH->dec_mat(fin.down, LOW, n, nrm_h, lo_h, LOW, true, GpuHalf::POST_HC_LO, (float)HC);
       GH->dec_barrier();
-      GH->dec_mat(fin.up, N, n, lo_h, up_f, N);
-      GH->dec_barrier();
-      GH->dec_hc_mix(n, HC, H, nrm_f, up_f, N, mix_h_shared, mix_f_shared);
+      GH->dec_hc_up_mix(fin.up, n, HC, H, lo_h, nrm_f, up_f, mix_h_shared, mix_f_shared);
       if (gpu_head_ok) {
         GH->dec_barrier();
         GH->dec_mat(head, c.V, n, mix_h_shared, lg_f, c.V);
@@ -1490,7 +1471,8 @@ bool Flash::gpu_pass(const int32_t* ids, int n, Want want, Ver* ver) {
   } else if (mtp) {
     mtp_tap(S->pos, hyp_p);
   }
-  lin_guard.commit();
+  pconv_guard.st = nullptr;
+  if (!ver) lin_swap();
   S->ng_ctx[0] = ver ? ver->hist[n] : S->ng_ctx[1];
   S->ng_ctx[1] = ver ? ver->hist[n + 1] : ids[0];
   S->pos += n;
@@ -1515,8 +1497,6 @@ bool Flash::verify(State& s0, const int32_t* ids, int n, Want want) {
   if (!V) {
     V = std::make_shared<Ver>();
     Ver& W8 = *V;
-    W8.altc.resize(c.NL);
-    W8.alts.resize(c.NL);
     W8.gp.resize(c.NL);
     W8.cvp.resize(c.NL);
     for (int L = 0; L < c.NL; L++)
@@ -1532,11 +1512,7 @@ bool Flash::verify(State& s0, const int32_t* ids, int n, Want want) {
   }
   Ver& W8 = *V;
   const GpuCbScope gpu_cbs(gpu_stats, gpu);
-  for (int L = 0; L < c.NL; L++)  // B at the state's sizes
-    if (lw[L].lin) {
-      if (W8.altc[L].size() != S->ls[L].conv.size()) W8.altc[L].resize(S->ls[L].conv.size());
-      if (W8.alts[L].size() != S->ls[L].S.size()) W8.alts[L].resize(S->ls[L].S.size());
-    }
+  lin_alts();
   W8.want = want;
   W8.pos0 = S->pos;
   if (gpu_stats.gpu_decode_wanted(gpu_decode, core->ns.on, c.H) && gpu_stats.gpu_count(gpu_pass(ids, n, want, &W8))) {
@@ -1576,7 +1552,7 @@ void Flash::commit(State& s0, int a) {
     if (a < n) {  // B again from A for positions 0..a-1
       // the conv state after a positions: the last CK - 1 rows of [A's rows, inputs 0 .. a-1]
       const int R = CK - 1;
-      float* Bc = W8.altc[L].data();
+      float* Bc = altc[L].data();
       for (int r = 0; r < R; r++) {
         const int idx = a + r;  // index into [A rows 0 .. R-1, inputs 0 ..]
         if (idx < R) std::memcpy(Bc + (size_t)r * C, St.conv.data() + (size_t)idx * C, sizeof(float) * C);
@@ -1584,7 +1560,7 @@ void Flash::commit(State& s0, int a) {
       }
       const Lw& W = lw[L];
       const float* Asn = St.S.data();
-      float* Bs = W8.alts[L].data();
+      float* Bs = alts[L].data();
       const float* gp = W8.gp[L].data();
       const float* cvp = W8.cvp[L].data();
       parallel_for(pool, c.NVH, [&](int h) {  // the heads again on the kept positions' inputs (state only, as decode's)
@@ -1595,9 +1571,8 @@ void Flash::commit(State& s0, int a) {
         }
       });
     }
-    St.conv.swap(W8.altc[L]);
-    St.S.swap(W8.alts[L]);
   }
+  lin_swap();
   if (a < n) {
     // the PLE's conv state: the pass's start, moved by the kept positions' inputs (ple_conv's commit)
     S->pconv = W8.pconv0;

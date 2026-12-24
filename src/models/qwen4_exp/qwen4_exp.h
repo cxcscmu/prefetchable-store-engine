@@ -247,6 +247,10 @@ struct Flash : Model {
   // multi-position verify of drafted tokens (prefill.cpp): the batched pass over n <= TMAX positions, every position's
   // logits kept, the Gated DeltaNet's states written to second buffers so commit(a) keeps a positions without a copy
   static constexpr int TMAX = 8;
+  // the Gated DeltaNet layers' second state buffers [NL]: a GPU or verify pass writes them, lin_swap makes them the state's
+  std::vector<AlignedVec<float>> altc, alts;
+  void lin_alts();  // sized as the state's
+  void lin_swap();
   struct Ver;
   std::shared_ptr<Ver> V;
   int gpu_decode = -1;
@@ -341,6 +345,7 @@ struct Flash : Model {
   // GatedResidual, after its products: normed (per-stream norms) -> mixed [H] and inj [HC] from down / up / inject rows
   void hc_norm(const HCw& w, const float* hyper, float* normed) const;
   void hc_lo(float* lo) const;  // silu(lo / HC), in place
+  bool fast_sigm() const { return !ref && core->ns.on; }  // fast mode: the mixers' sigmoid in NEON lanes (exact mode keeps expf's bits)
   void hc_mix(const float* normed, const float* up, const float* inj_raw, float* mixed, float* inj) const;
   // the PLE after its products: key [HC H] (raw), value [H], hyper -> gated and normed [HC H]; then per channel the
   // convolution over [state, normed] (silu), the state moving by one (commit) or not

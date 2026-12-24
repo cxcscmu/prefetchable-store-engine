@@ -63,7 +63,7 @@ struct HImpl {
   id<MTLCommandQueue> q;
   id<MTLLibrary> lib = nil;
   id<MTLComputePipelineState> ps[3][4];          // hg [mode][variant 0..3]
-  id<MTLComputePipelineState> ps_hmv[12][4][3];  // hmv_k [fmt_idx][mode][wb_idx 0..2] (lazy function-constant)
+  id<MTLComputePipelineState> ps_hmv[12][5][3];  // hmv_k [fmt_idx][mode][wb_idx 0..2] (lazy function-constant)
   id<MTLComputePipelineState> comb, qa, gd, df_norm, df_add, df_silu, df_attn, df_tap_copy;
   id<MTLComputePipelineState> hc_norm, hc_mix, hc_add, hc_add_norm, gd_conv, gd_dec, gd_dec1, route_pick;
   id<MTLComputePipelineState> qsa_prep, qsa_pool, qsa_score, qsa_select;
@@ -127,6 +127,7 @@ struct HImpl {
     uint32_t nj = 0, nt = 0;
     id<MTLCommandBuffer> cb = nil;
     id<MTLComputeCommandEncoder> en = nil;
+    bool conc = false;  // en runs dispatches concurrently between dec_fence's barriers
     std::vector<id<MTLBuffer>> keep;
     std::unordered_map<const void*, std::pair<size_t, id<MTLBuffer>>> state_bufs;
     struct PMat { uint32_t jidx, wb, fmt, var, nt, mode; float arg; };

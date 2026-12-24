@@ -566,15 +566,37 @@ void Flash::hc_norm(const HCw& w, const float* hyper, float* normed) const {  //
 void Flash::hc_lo(float* l) const {
   for (int i = 0; i < c.LOW; i++) l[i] = silu(l[i] / (float)c.HC);
 }
-// mixed[i] = (sum over the streams of sigmoid(up) normed) / HC, the products added in stream order (explicit fused
-// multiply-adds); inj[s] = 2 sigmoid(r_s / HC)
-void Flash::hc_mix(const float* normed, const float* u, const float* inj_raw, float* mixed, float* inj_out) const {
-  const int H = c.H;
-  for (int i = 0; i < H; i++) {
-    float acc = 0;
-    for (int s = 0; s < c.HC; s++) acc = __builtin_fmaf(sigm(u[(size_t)s * H + i]), normed[(size_t)s * H + i], acc);
-    mixed[i] = acc / (float)c.HC;
+// sigmoid, four lanes: 1 / (1 + 2^n p(r)), p the degree-5 Taylor polynomial of e^r on |r| <= ln 2 / 2 (within 1e-6 of sigm)
+static inline float32x4_t v_sigm4(float32x4_t x) {
+  const float32x4_t t = vnegq_f32(vminq_f32(vmaxq_f32(x, vdupq_n_f32(-87.f)), vdupq_n_f32(87.f)));
+  const float32x4_t n = vrndnq_f32(vmulq_n_f32(t, 1.44269504f)), one = vdupq_n_f32(1.f);
+  const float32x4_t r = vfmsq_n_f32(vfmsq_n_f32(t, n, 0.693145752f), n, 1.42860677e-6f);
+  float32x4_t p = vfmaq_n_f32(vdupq_n_f32(1.f / 24.f), r, 1.f / 120.f);
+  p = vfmaq_f32(vdupq_n_f32(1.f / 6.f), p, r);
+  p = vfmaq_f32(vdupq_n_f32(0.5f), p, r);
+  p = vfmaq_f32(one, p, r);
+  p = vfmaq_f32(one, p, r);
+  const float32x4_t e = vreinterpretq_f32_s32(vaddq_s32(vreinterpretq_s32_f32(p), vshlq_n_s32(vcvtq_s32_f32(n), 23)));
+  return vdivq_f32(one, vaddq_f32(one, e));
+}
+// mixed[i] = (sum over the streams of sigmoid(up) normed) / HC for i in [i0, i1), the products added in stream order
+// (explicit fused multiply-adds). fast (fast mode only): v_sigm4 for sigm
+static void hc_mix_rows(const float* u, const float* normed, int H, int HC, int i0, int i1, bool fast, float* mixed) {
+  int i = i0;
+  for (; fast && i + 4 <= i1; i += 4) {
+    float32x4_t acc = vdupq_n_f32(0.f);
+    for (int s = 0; s < HC; s++) acc = vfmaq_f32(acc, v_sigm4(vld1q_f32(u + (size_t)s * H + i)), vld1q_f32(normed + (size_t)s * H + i));
+    vst1q_f32(mixed + i, vdivq_f32(acc, vdupq_n_f32((float)HC)));
   }
+  for (; i < i1; i++) {
+    float acc = 0;
+    for (int s = 0; s < HC; s++) acc = __builtin_fmaf(sigm(u[(size_t)s * H + i]), normed[(size_t)s * H + i], acc);
+    mixed[i] = acc / (float)HC;
+  }
+}
+// the mix of one position; inj[s] = 2 sigmoid(r_s / HC)
+void Flash::hc_mix(const float* normed, const float* u, const float* inj_raw, float* mixed, float* inj_out) const {
+  hc_mix_rows(u, normed, c.H, c.HC, 0, c.H, fast_sigm(), mixed);
   if (inj_raw)
     for (int s = 0; s < c.HC; s++) inj_out[s] = 2.f * sigm(inj_raw[s] / (float)c.HC);
 }
@@ -807,6 +829,7 @@ struct HcB {
   float *u, *mixed;
   const float* nrm;
   int H, HC, ob, ncl;
+  bool fast;
   alignas(128) std::atomic<int> next{0};
 };
 void phase_hc_b(void* p, int, int) {
@@ -816,11 +839,7 @@ void phase_hc_b(void* p, int, int) {
     if (rows_stop()) break;
     const int i0 = ch * X.ob, i1 = std::min(H, i0 + X.ob);
     for (int s = 0; s < X.HC; s++) mv(*X.up, s * H + i0, s * H + i1, X.xq, nullptr, X.u + (size_t)s * H + i0);
-    for (int i = i0; i < i1; i++) {
-      float acc = 0;
-      for (int s = 0; s < X.HC; s++) acc = __builtin_fmaf(sigm(X.u[(size_t)s * H + i]), X.nrm[(size_t)s * H + i], acc);
-      X.mixed[i] = acc / (float)X.HC;
-    }
+    hc_mix_rows(X.u, X.nrm, H, X.HC, i0, i1, X.fast, X.mixed);
   }
 }
 }  // namespace
@@ -855,7 +874,7 @@ void Flash::hc_step(const HCw& w, const float* hyper, float* mixed, float* inj_o
     xlo.prep(lo.data(), c.LOW);
     HcB B;
     B.up = &w.up, B.xq = &xlo.q, B.u = up.data(), B.mixed = mixed, B.nrm = nrm.data();
-    B.H = H, B.HC = c.HC, B.ob = 32, B.ncl = (H + 31) / 32;
+    B.H = H, B.HC = c.HC, B.ob = 32, B.ncl = (H + 31) / 32, B.fast = fast_sigm();
     T->bytes_res += (double)w.up.bytes();
     core->pool->run_any(phase_hc_b, &B);
     if (inj_out)
@@ -888,12 +907,7 @@ void Flash::hc_step(const HCw& w, const float* hyper, float* mixed, float* inj_o
   const float* un = up.data();
   const float* nn = nrm.data();
   parallel_for(*core->pool, nb, [&](int b) {
-    const int i1 = std::min(H, (b + 1) * 256);
-    for (int i = b * 256; i < i1; i++) {
-      float acc = 0;
-      for (int s = 0; s < c.HC; s++) acc = __builtin_fmaf(sigm(un[(size_t)s * H + i]), nn[(size_t)s * H + i], acc);
-      mixed[i] = acc / (float)c.HC;
-    }
+    hc_mix_rows(un, nn, H, c.HC, b * 256, std::min(H, (b + 1) * 256), false, mixed);
   });
   if (inj_out)
     for (int s = 0; s < c.HC; s++) inj_out[s] = 2.f * sigm(r[s] / (float)c.HC);
@@ -959,6 +973,7 @@ struct HcBN {
   float* const* mixed;
   float* const* nrm;
   int m, H, HC, ob, ncl;
+  bool fast;
   alignas(128) std::atomic<int> next{0};
 };
 void phase_hc_bn(void* p, int, int) {
@@ -972,12 +987,7 @@ void phase_hc_bn(void* p, int, int) {
       for (int q = 0; q < m; q++) ys[q] = X.u[q] + (size_t)s * H + i0;
       mv_multi(*X.up, s * H + i0, s * H + i1, X.xq, nullptr, m, ys);
     }
-    for (int q = 0; q < m; q++)
-      for (int i = i0; i < i1; i++) {
-        float acc = 0;
-        for (int s = 0; s < X.HC; s++) acc = __builtin_fmaf(sigm(X.u[q][(size_t)s * H + i]), X.nrm[q][(size_t)s * H + i], acc);
-        X.mixed[q][i] = acc / (float)X.HC;
-      }
+    for (int q = 0; q < m; q++) hc_mix_rows(X.u[q], X.nrm[q], H, X.HC, i0, i1, X.fast, X.mixed[q]);
   }
 }
 }  // namespace
@@ -1015,7 +1025,7 @@ void Flash::hc_multi(const HCw& w, int m, const float* const* hyper, float* cons
   }
   HcBN B;
   B.up = &w.up, B.xq = xlq, B.u = up_o, B.mixed = mixed, B.nrm = nrm_o;
-  B.m = m, B.H = H, B.HC = c.HC, B.ob = 32, B.ncl = (H + 31) / 32;
+  B.m = m, B.H = H, B.HC = c.HC, B.ob = 32, B.ncl = (H + 31) / 32, B.fast = fast_sigm();
   T->bytes_res += (double)w.up.bytes();
   core->pool->run_any(phase_hc_bn, &B);
   if (inj_out)

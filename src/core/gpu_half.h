@@ -168,15 +168,22 @@ struct GpuHalf {
   void dec_state_reset();  // forget the wrapped state memory (a pass over another state: its addresses may be reused ones)
   size_t dec_alloc(size_t bytes);
   void* dec_ptr(size_t off);
-  bool dec_cb_open();
+  // concurrent: products with no dec_barrier between them overlap on the GPU, whatever their format or buffer. For passes of the
+  // products, the hyper-connection, Gated DeltaNet, QSA and MoE steps only (the ink and ds steps need the serial encoder)
+  bool dec_cb_open(bool concurrent = false);
   void dec_barrier();
   // post (n <= 8): what is written of the product y. NONE: y, fp32; HC_LO: silu(y / arg), half; HC_INJ: 2 sigmoid(y / arg), fp32
   // (a hyper-connection's low-rank and injection outputs, arg its streams); HALF: y, half
-  enum DecPost { POST_NONE = 0, POST_HC_LO = 1, POST_HC_INJ = 2, POST_HALF = 3 };
+  // HC_MIX: dec_hc_up_mix's own
+  enum DecPost { POST_NONE = 0, POST_HC_LO = 1, POST_HC_INJ = 2, POST_HALF = 3, POST_HC_MIX = 4 };
   bool dec_mat(const Weight& w, int R, int n, size_t x_off, size_t y_off, uint32_t ld_y, bool allow_dense = true,
                DecPost post = POST_NONE, float arg = 0.f);
   void dec_hc_norm(int W, int HC, int H, float eps, size_t hyp_off, size_t nw_coff, size_t nrm_f_off, size_t nrm_h_off);
   void dec_hc_mix(int W, int HC, int H, size_t nrm_f_off, size_t up_f_off, uint32_t ld_up, size_t mix_h_off, size_t mix_f_off);
+  // the up product (its rows [HC H] of the low-rank lo_h) and dec_hc_mix: with 4 streams one dispatch and the same bits (up_f_off
+  // then not written), else the two
+  void dec_hc_up_mix(const Weight& up, int W, int HC, int H, size_t lo_h_off, size_t nrm_f_off, size_t up_f_off, size_t mix_h_off,
+                     size_t mix_f_off = ~(size_t)0);
   // (encoded with the dec_hc_norm that follows, if one does: the same bits in one dispatch)
   void dec_hc_add(int W, int HC, int H, size_t hyp_off, size_t blk_f_off, uint32_t ld_blk, size_t inj_off,
                   size_t bias_off = ~(size_t)0);
@@ -370,12 +377,13 @@ struct GpuHalf {
   void dec_state_reset() {}
   size_t dec_alloc(size_t) { return 0; }
   void* dec_ptr(size_t) { return nullptr; }
-  bool dec_cb_open() { return false; }
+  bool dec_cb_open(bool = false) { return false; }
   void dec_barrier() {}
   enum DecPost { POST_NONE = 0, POST_HC_LO = 1, POST_HC_INJ = 2, POST_HALF = 3 };
   bool dec_mat(const Weight&, int, int, size_t, size_t, uint32_t, bool = true, DecPost = POST_NONE, float = 0.f) { return false; }
   void dec_hc_norm(int, int, int, float, size_t, size_t, size_t, size_t) {}
   void dec_hc_mix(int, int, int, size_t, size_t, uint32_t, size_t, size_t) {}
+  void dec_hc_up_mix(const Weight&, int, int, int, size_t, size_t, size_t, size_t, size_t = ~(size_t)0) {}
   void dec_hc_add(int, int, int, size_t, size_t, uint32_t, size_t, size_t = ~(size_t)0) {}
   void dec_copy_tap(int, int, int, int, int, size_t, size_t) {}
   bool dec_gdn_conv(int, int, int, void*, void*, size_t, size_t, uint32_t, size_t, size_t) { return false; }

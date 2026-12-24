@@ -14,6 +14,8 @@ inline uint hr_tile(HRun hr, uint x) { return (hr.act & 0x40000000u) ? hr.t0 - x
 // a hyper-connection's low-rank and injection outputs over its HC streams (KMODE 3)
 inline float post_silu(float y, float hc) { const float v = y / hc; return v / (1.0f + exp(-v)); }
 inline float post_sig2(float y, float hc) { return 2.0f / (1.0f + exp(-y / hc)); }
+// one more stream of a hyper-connection's mix: its up product's output u through the sigmoid, times its normed value
+inline float hc_mix_add(float acc, float u, float nrm) { return fma(1.0f / (1.0f + exp(-u)), nrm, acc); }
 inline float apply_act(float g, float u, uint act, float gcap, float ucap) {
   if (act == 1u) return (gcap * tanh(g / gcap)) * (1.0f / (1.0f + exp(-g))) * (ucap * tanh(u / ucap));
   if (act == 2u) {
@@ -217,7 +219,9 @@ HG(hg_d2, 64, 8, 4, 1, 2)
 // Unified vectorized Matvec kernel (16 elems/lane = 512 elems/iter) specialized via Metal function constants + template WB.
 // KFMT: 4=AFF4, 8=AFF8, 2=AFF4_MSB2, 14=NVFP4, 12=NVFP4_MSB2, 24=MXFP4, 22=MXFP4_MSB2, 28=MXFP8, 16=BF16, 32=F32,
 // 9=AFF8S (hmv_w8 in KMODE 0 only: head_argmax_n)
-// KMODE: 0=fp32 out, 1=fused gate+up SwiGLU half out, 2=half out, 3=by job.ps: 0 silu(y / gcap) half, 1 2 sigmoid(y / gcap) fp32, 2 y half
+// KMODE: 0=fp32 out, 1=fused gate+up SwiGLU half out, 2=half out, 3=by job.ps: 0 silu(y / gcap) half, 1 2 sigmoid(y / gcap) fp32, 2 y half,
+// 4=a hyper-connection's up product and hc_mix_k in one: a tile holds its outputs' rows of all 4 streams (job.ps rows apart), the
+//   normed streams (fp32) at st + co2, the mix to y (half) and, unless NOMAP, ym (fp32)
 constant uint KFMT [[function_constant(0)]];
 constant uint KMODE [[function_constant(1)]];
 
@@ -289,9 +293,14 @@ inline float dot8_f(device const uchar* w, uint k, float4 x0, float4 x1) {
          dot(as_type<float4>(uint4(*(device const ushort4*)(w + (ulong)(k + 4u) * 2u)) << 16u), x1);
 }
 
+inline void hc_mix_out(device uchar* st, HJob j, ulong at, float m) {
+  ((device half*)(st + j.y))[at] = half(m);
+  if (j.ym != NOMAP) ((device float*)(st + j.ym))[at] = m;
+}
+
 template <uint WB>
 inline void hmv_impl(device const uchar* w, device uchar* st, device const HJob* jobs, device const uint* tj, HRun hr,
-                     uint3 tgi, uint tid, uint sg) {
+                     uint3 tgi, uint tid, uint sg, threadgroup float* up) {  // up: KMODE 4's outputs of a tile [row][position]
   const uint lane = tid & 31u;
   const uint tile = hr_tile(hr, tgi.x);
   const HJob j = jobs[tj[tile]];
@@ -299,7 +308,7 @@ inline void hmv_impl(device const uchar* w, device uchar* st, device const HJob*
   const uint act = hr.act & 0xFFu;
   const uint local = tile - j.tbase, rt = local % j.tr, rest = local / j.tr, qt = rest % j.nq, kp = rest / j.nq;
   constexpr uint R_PER_SG = 2u;
-  const uint r0 = rt * (4u * R_PER_SG) + sg * R_PER_SG;
+  const uint r0 = KMODE == 4u ? sg * j.ps + rt * R_PER_SG : rt * (4u * R_PER_SG) + sg * R_PER_SG;
   if (r0 >= j.R) return;
   const bool has_r1 = (R_PER_SG == 2u) && (r0 + 1u < j.R);
   const uint r1 = r0 + 1u;
@@ -595,6 +604,9 @@ inline void hmv_impl(device const uchar* w, device uchar* st, device const HJob*
         device float* Y = (device float*)(st + j.y) + (ulong)kp * j.ps + (ulong)q0 * j.ld;              \
         _Pragma("unroll")                                                                               \
         for (uint q = 0u; q < WB; q++) if (q < n) Y[(ulong)q * j.ld + (R_EXPR)] = ys[q];                \
+      } else if (KMODE == 4u) {                                                                         \
+        _Pragma("unroll")                                                                               \
+        for (uint q = 0u; q < WB; q++) up[(sg * R_PER_SG + ((R_EXPR) - r0)) * WB + q] = ys[q];          \
       } else if (KMODE == 3u) {                                                                         \
         device half* Yh = (device half*)(st + j.y) + (ulong)q0 * j.ld;                                  \
         device float* Yf = (device float*)(st + j.y) + (ulong)q0 * j.ld;                                \
@@ -618,13 +630,23 @@ inline void hmv_impl(device const uchar* w, device uchar* st, device const HJob*
   HMV_EMIT_ROW(r0, a0, u0);
   if (R_PER_SG == 2u && has_r1) HMV_EMIT_ROW(r1, a1, u1);
 #undef HMV_EMIT_ROW
+  if (KMODE == 4u) {
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    const uint o = tid / WB, q = tid % WB, i = rt * R_PER_SG + o;
+    if (o >= R_PER_SG || q >= n) return;
+    device const float* nf = (device const float*)(st + j.co2) + (ulong)(q0 + q) * j.R + i;
+    float acc = 0.0f;
+    for (uint s = 0u; s < 4u; s++) acc = hc_mix_add(acc, up[(s * R_PER_SG + o) * WB + q], nf[(ulong)s * j.ps]);
+    hc_mix_out(st, j, (ulong)(q0 + q) * j.ld + i, acc / 4.0f);
+  }
 }
 
 #define HMV_K(NAME, WB)                                                                                                      \
   kernel void NAME(device const uchar* w [[buffer(0)]], device uchar* st [[buffer(1)]], device const HJob* jobs [[buffer(2)]], \
                    device const uint* tj [[buffer(3)]], constant HRun& hr [[buffer(4)]], uint3 tgi [[threadgroup_position_in_grid]], \
                    uint tid [[thread_index_in_threadgroup]], uint sg [[simdgroup_index_in_threadgroup]]) {                   \
-    hmv_impl<WB>(w, st, jobs, tj, hr, tgi, tid, sg);                                                                         \
+    threadgroup float up[8u * WB];                                                                                           \
+    hmv_impl<WB>(w, st, jobs, tj, hr, tgi, tid, sg, up);                                                                     \
   }
 HMV_K(hmv_w1, 1u)
 HMV_K(hmv_w2, 2u)
@@ -743,7 +765,7 @@ inline void hmx_impl(device const uchar* w, device uchar* st, device const HJob*
   // the lane's half row of weights
   const uint row = lane / 2u, wk = (lane & 1u) * (BK / 2u);
   const bool up = gu && row >= RP, rec2 = up && !fused;
-  const uint r = min(r0 + (up ? row - RP : row), j.R - 1u);
+  const uint r = KMODE == 4u ? row / 4u * j.ps + rt * 4u + row % 4u : min(r0 + (up ? row - RP : row), j.R - 1u);
   const ulong wr = fused ? 2ul * r + (up ? 1u : 0u) : (ulong)r;
   const ulong cb = KFMT == 32u ? K * 4ul : (KFMT == 16u || KFMT == 15u) ? K * 2ul : (KFMT == 8u || KFMT == 28u) ? K : K / 2u;
   const ulong sb = (KFMT == 14u || KFMT == 12u) ? K / 16u : K / 32u;  // (affine: a half per 64)
@@ -795,6 +817,17 @@ inline void hmx_impl(device const uchar* w, device uchar* st, device const HJob*
 #pragma unroll
   for (uint a = 0u; a < NR / 8u; a++) simdgroup_store(acc[a], C + a * 8u * WB, WB);
   simdgroup_barrier(mem_flags::mem_threadgroup);
+  if (KMODE == 4u) {
+    if (lane >= 4u) return;
+    const uint i = rt * 4u + lane;
+    for (uint q = 0u; q < n; q++) {
+      device const float* nf = (device const float*)(st + j.co2) + (ulong)(q0 + q) * j.R + i;
+      float acc = 0.0f;
+      for (uint s = 0u; s < 4u; s++) acc = hc_mix_add(acc, C[(s * 4u + lane) * WB + q] * Op::post(as_type<float>(j.pad0)), nf[(ulong)s * j.ps]);
+      hc_mix_out(st, j, (ulong)(q0 + q) * j.ld + i, acc / 4.0f);
+    }
+    return;
+  }
   const uint ro = r0 + lane;
   if (lane >= RP || ro >= j.R) return;
   const float p1 = Op::post(as_type<float>(j.pad0)), p2 = fused ? p1 : Op::post(as_type<float>(j.pad1));
@@ -1156,7 +1189,7 @@ kernel void hc_mix_k(device uchar* st [[buffer(0)]], constant HCMixP& p [[buffer
   device const float* nf = (device const float*)(st + p.nrm_f) + (ulong)w * p.HC * p.H + i;
   device const float* uf = (device const float*)(st + p.up_f) + (ulong)w * p.ld_up + i;
   float acc = 0.0f;
-  for (uint s = 0; s < p.HC; s++) acc = fma(1.0f / (1.0f + exp(-uf[(ulong)s * p.H])), nf[(ulong)s * p.H], acc);
+  for (uint s = 0; s < p.HC; s++) acc = hc_mix_add(acc, uf[(ulong)s * p.H], nf[(ulong)s * p.H]);
   const float m = acc / float(p.HC);
   ((device half*)(st + p.mix_h))[(ulong)w * p.H + i] = half(m);
   if (p.mix_f != NOMAP) ((device float*)(st + p.mix_f))[(ulong)w * p.H + i] = m;
