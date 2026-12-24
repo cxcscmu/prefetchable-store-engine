@@ -71,6 +71,11 @@ if(DM_METAL)
   target_link_libraries(gpu_half_check PRIVATE dmengcore)
   target_compile_options(gpu_half_check PRIVATE ${DM_ARCH})
   target_compile_definitions(gpu_half_check PRIVATE DM_METAL=1)
+  # the decode kernels' sustained weight bandwidth per format and width, one command buffer past the SLC; --check: against fp64
+  add_executable(gpu_bw_bench tests/kernels/gpu_bw_bench.cpp)
+  target_link_libraries(gpu_bw_bench PRIVATE dmengcore)
+  target_compile_options(gpu_bw_bench PRIVATE ${DM_ARCH} -Wall)
+  target_compile_definitions(gpu_bw_bench PRIVATE DM_METAL=1)
   # Paper 2 Step 2A: whole-pass & per-layer Metal GPU verify benchmark on Qwen3.8-Flash-Next (180B) shapes
   add_executable(bench_verify_180b tests/kernels/bench_verify_180b.cpp)
   target_link_libraries(bench_verify_180b PRIVATE dmengcore)

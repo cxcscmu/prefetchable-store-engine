@@ -27,19 +27,17 @@ struct HRun {
 };
 static_assert(sizeof(HJob) == 128, "HJob layout");
 constexpr uint64_t NOMAP = ~0ull;
-constexpr int TRv[3][8] = {
-  {64, 128, 128, 64, 8, 8, 8, 4},
-  {32,  32,  32, 32, 8, 8, 8, 4},
-  {64, 128, 128, 64, 8, 8, 8, 4},
+// output rows / positions per tile [mode][variant]: hg_a..d, then hmv_w1, hmv_w2, hmv_w8
+constexpr int TRv[3][7] = {
+  {64, 128, 128, 64, 8, 8, 16},
+  {32,  32,  32, 32, 8, 8,  8},
+  {64, 128, 128, 64, 8, 8, 16},
 };
-constexpr int TQv[8] = {64, 32, 16, 8, 1, 2, 4, 8};  // output rows/positions per tile [mode][variant]
+constexpr int TQv[7] = {64, 32, 16, 8, 1, 2, 8};
 inline int variant(int n) { return n > 32 ? 0 : n > 16 ? 1 : n > 8 ? 2 : n >= 3 ? 3 : n == 2 ? 5 : 4; }
-inline int hmv_variant(int n) { return n >= 5 ? 7 : n >= 3 ? 6 : n == 2 ? 5 : 4; }
-inline int dec_variant(int n, int R) {
-  if (n <= 4) return hmv_variant(n);
-  if (n <= 8 && R < 256) return hmv_variant(n);
-  return variant(n);
-}
+inline int hmv_variant(int n) { return n >= 3 ? 6 : n == 2 ? 5 : 4; }
+inline int dec_variant(int n) { return n <= 8 ? hmv_variant(n) : variant(n); }
+inline MTLSize tg_threads(int var) { return MTLSizeMake(var == 6 ? 32 : 128, 1, 1); }  // (hmv_w8: a simdgroup is a tile)
 inline int hmv_fmt_idx(uint32_t fmt) {
   switch (fmt) {
     case 4: return 0;
@@ -64,7 +62,7 @@ struct HImpl {
   id<MTLCommandQueue> q;
   id<MTLLibrary> lib = nil;
   id<MTLComputePipelineState> ps[3][4];          // hg [mode][variant 0..3]
-  id<MTLComputePipelineState> ps_hmv[10][3][4];  // hmv_k [fmt_idx][mode][wb_idx 0..3] (lazy function-constant)
+  id<MTLComputePipelineState> ps_hmv[10][3][3];  // hmv_k [fmt_idx][mode][wb_idx 0..2] (lazy function-constant)
   id<MTLComputePipelineState> comb, qa, gd, df_norm, df_add, df_silu, df_attn, df_tap_copy;
   id<MTLComputePipelineState> hc_norm, hc_lo, hc_mix, hc_add, gd_conv, gd_dec, gd_dec1, route_pick;
   size_t page = 16384, max_len = 0;
@@ -243,7 +241,7 @@ struct HImpl {
   id<MTLComputePipelineState> get_hmv(uint32_t fmt, int mode, int var) {
     const int fi = hmv_fmt_idx(fmt), wi = var - 4;
     if (ps_hmv[fi][mode][wi]) return ps_hmv[fi][mode][wi];
-    static NSString* const names[4] = {@"hmv_w1", @"hmv_w2", @"hmv_w4", @"hmv_w8"};
+    static NSString* const names[3] = {@"hmv_w1", @"hmv_w2", @"hmv_w8"};
     MTLFunctionConstantValues* fv = [MTLFunctionConstantValues new];
     const uint32_t kfmt = fmt, kmode = (uint32_t)mode;
     [fv setConstantValue:&kfmt type:MTLDataTypeUInt atIndex:0];
@@ -277,7 +275,7 @@ struct HImpl {
         const HRun hr{G.t0 + a, (uint32_t)(G.mode == 1 ? moe.act : 0), moe.gcap, moe.ucap};
         const uint32_t nt = std::min<uint32_t>(65535, G.nt - a);
         [en setBytes:&hr length:sizeof(hr) atIndex:4];
-        [en dispatchThreadgroups:MTLSizeMake(nt, 1, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+        [en dispatchThreadgroups:MTLSizeMake(nt, 1, 1) threadsPerThreadgroup:tg_threads(G.var)];
       }
     }
   }

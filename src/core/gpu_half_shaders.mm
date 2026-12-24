@@ -256,7 +256,7 @@ inline void hmv_impl(device const uchar* w, device uchar* st, device const HJob*
   if (((hr.act & 0x80000000u) && *(device const uint*)st != 0u) || j.N == 0u) return;
   const uint act = hr.act & 0x7FFFFFFFu;
   const uint local = (hr.t0 + tgi.x) - j.tbase, rt = local % j.tr, rest = local / j.tr, qt = rest % j.nq, kp = rest / j.nq;
-  constexpr uint R_PER_SG = (WB >= 8u) ? 1u : 2u;
+  constexpr uint R_PER_SG = 2u;
   const uint r0 = rt * (4u * R_PER_SG) + sg * R_PER_SG;
   if (r0 >= j.R) return;
   const bool has_r1 = (R_PER_SG == 2u) && (r0 + 1u < j.R);
@@ -588,8 +588,170 @@ inline void hmv_impl(device const uchar* w, device uchar* st, device const HJob*
   }
 HMV_K(hmv_w1, 1u)
 HMV_K(hmv_w2, 2u)
-HMV_K(hmv_w4, 4u)
-HMV_K(hmv_w8, 8u)
+
+// Matvec on 3..8 positions: a 32-thread threadgroup multiplies NR = 16 rows (mode 1: 8 gate rows, then the same 8 of up) by up
+// to 8 positions with simdgroup matrices. A step unpacks BK columns of the rows and of the inputs into threadgroup memory; the
+// next step's codes and inputs are in flight meanwhile. Unrolled fmas over registers, as hmv_impl has them, stop at a third of
+// the ALUs' rate from 4 positions on. HmxQuant / HmxDense: the operands as half / float, one lane's part of a step (half a row).
+struct HmxQuant {
+  using E = half;
+  static constant constexpr uint BK = 64;
+  uint4 c0, c1;
+  half s0, s1, b;
+  inline void fetch(device const uchar* c, device const uchar* s, device const uchar* o, uint k, uint) {
+    c0 = *(device const uint4*)(c + (KFMT == 8u ? k : k / 2u));
+    c1 = KFMT == 8u ? *(device const uint4*)(c + k + 16u) : uint4(0u);
+    b = 0.h;
+    if (KFMT == 14u || KFMT == 12u) {
+      s0 = half(nv_e4m3_x256_inv(s[k / 16u]) * 32768.f);
+      s1 = half(nv_e4m3_x256_inv(s[k / 16u + 1u]) * 32768.f);
+    } else if (KFMT == 24u || KFMT == 22u) {
+      s0 = s1 = half(mx_ue8m0(s[k / 32u]) * 256.f);
+    } else {
+      s0 = s1 = ((device const half*)s)[k / 64u];
+      b = ((device const half*)o)[k / 64u];
+      if (KFMT == 2u) b += 1.5h * s0;
+    }
+  }
+  inline void store(threadgroup half4* T) const {
+    if (KFMT == 8u) {
+#pragma unroll
+      for (uint i = 0u; i < 4u; i++) {
+        T[i] = fma(half4(as_type<uchar4>(c0[i])), s0, b);
+        T[i + 4u] = fma(half4(as_type<uchar4>(c1[i])), s0, b);
+      }
+      return;
+    }
+#pragma unroll
+    for (uint h = 0u; h < 2u; h++) {
+      const uint2 c = h ? c0.zw : c0.xy;
+      half4 w[4];
+#pragma unroll
+      for (uint t = 0u; t < 4u; t++) {  // codes t, t + 4, t + 8, t + 12, two to a word
+        const uint2 v = c >> (4u * t);
+        if (KFMT == 4u || KFMT == 2u) w[t] = fma(half4(as_type<ushort4>(v & (KFMT == 4u ? 0x000F000Fu : 0x000C000Cu))), s0, b);
+        else if (KFMT == 14u || KFMT == 24u)  // E2M1's exponent and mantissa as half's: the value x 2^-14 (0.5: a subnormal)
+          w[t] = as_type<half4>(((v & 0x00070007u) << 9) | ((v & 0x00080008u) << 12)) * (h ? s1 : s0);
+        else w[t] = as_type<half4>(((v & 0x00040004u) << 9) | ((v & 0x00080008u) << 12) | 0x04000400u) * (h ? s1 : s0);
+      }
+#pragma unroll
+      for (uint e = 0u; e < 4u; e++) T[h * 4u + e] = half4(w[0][e], w[1][e], w[2][e], w[3][e]);
+    }
+  }
+  static inline float post(float gmul) {  // what fetch's scales and the 2^-14 leave
+    return (KFMT == 14u || KFMT == 12u) ? 128.f * gmul : (KFMT == 24u || KFMT == 22u) ? 64.f : 1.f;
+  }
+};
+struct HmxDense {
+  using E = float;
+  static constant constexpr uint BK = 32;
+  float4 v[4];
+  inline void fetch(device const uchar* c, device const uchar*, device const uchar*, uint k, uint kb) {
+#pragma unroll
+    for (uint i = 0u; i < 4u; i++) {
+      const uint kk = k + 4u * i;  // (a row's length is a multiple of 8, not of BK)
+      if (kk >= kb) v[i] = float4(0.f);
+      else if (KFMT == 32u) v[i] = *(device const float4*)(c + (ulong)kk * 4u);
+      else if (KFMT == 16u) v[i] = as_type<float4>(uint4(*(device const ushort4*)(c + (ulong)kk * 2u)) << 16u);
+      else v[i] = float4(*(device const half4*)(c + (ulong)kk * 2u));
+    }
+  }
+  inline void store(threadgroup float4* T) const {
+#pragma unroll
+    for (uint i = 0u; i < 4u; i++) T[i] = v[i];
+  }
+  static inline float post(float) { return 1.f; }
+};
+
+constant constexpr uint HMX_NR = 16, HMX_WB = 8;
+template <typename Op>
+inline void hmx_impl(device const uchar* w, device uchar* st, device const HJob* jobs, device const uint* tj, HRun hr, uint t, uint lane,
+                     threadgroup typename Op::E* T) {
+  using E = typename Op::E;
+  using E4 = vec<E, 4>;
+  constexpr uint NR = HMX_NR, WB = HMX_WB, BK = Op::BK, XN = BK / 32u;
+  const HJob j = jobs[tj[t]];
+  if (((hr.act & 0x80000000u) && *(device const uint*)st != 0u) || j.N == 0u) return;
+  const uint local = t - j.tbase, rt = local % j.tr, rest = local / j.tr, qt = rest % j.nq, kp = rest / j.nq;
+  const bool gu = KMODE == 1u, fused = gu && j.ps != 0u;
+  const uint RP = gu ? NR / 2u : NR, r0 = rt * RP;  // output rows per tile
+  const uint K = j.K, Kp = K / j.ks, ka = kp * Kp, kb = ka + Kp;
+  const uint q0 = qt * WB, n = min(j.N - q0, WB);
+  // the lane's half row of weights
+  const uint row = lane / 2u, wk = (lane & 1u) * (BK / 2u);
+  const bool up = gu && row >= RP, rec2 = up && !fused;
+  const uint r = min(r0 + (up ? row - RP : row), j.R - 1u);
+  const ulong wr = fused ? 2ul * r + (up ? 1u : 0u) : (ulong)r;
+  const ulong cb = KFMT == 32u ? K * 4ul : (KFMT == 16u || KFMT == 15u) ? K * 2ul : KFMT == 8u ? K : K / 2u;
+  const ulong sb = (KFMT == 14u || KFMT == 12u) ? K / 16u : K / 32u;  // (affine: a half per 64)
+  device const uchar* c = w + (rec2 ? j.co2 : j.co) + wr * cb;
+  device const uchar* s = w + (rec2 ? j.so2 : j.so) + wr * sb;
+  device const uchar* o = w + (rec2 ? j.bo2 : j.bo) + wr * sb;
+  // and its 8 of every 32 inputs of one position
+  const uint xq = lane / 4u, xk = (lane & 3u) * 8u, qi = min(q0 + xq, j.N - 1u);
+  device const half* x = (device const half*)(st + j.x) + (ulong)(j.xm != NOMAP ? ((device const uint*)(st + j.xm))[qi] : qi) * K + xk;
+  threadgroup E* X = T + NR * BK;
+  threadgroup E4* Tl = (threadgroup E4*)(T + row * BK + wk);
+  threadgroup E4* Xl = (threadgroup E4*)(X + xq * BK + xk);
+  Op op;
+  uint4 xv[XN];
+  op.fetch(c, s, o, ka + wk, kb);
+#pragma unroll
+  for (uint u = 0u; u < XN; u++) xv[u] = ka + xk + 32u * u < kb ? *(device const uint4*)(x + ka + 32u * u) : uint4(0u);
+  simdgroup_float8x8 acc[NR / 8u];
+#pragma unroll
+  for (uint a = 0u; a < NR / 8u; a++) acc[a] = make_filled_simdgroup_matrix<float, 8, 8>(0.f);
+  for (uint k = ka; k < kb; k += BK) {
+    op.store(Tl);
+#pragma unroll
+    for (uint u = 0u; u < XN; u++) {
+      Xl[8u * u] = E4(as_type<half4>(xv[u].xy));
+      Xl[8u * u + 1u] = E4(as_type<half4>(xv[u].zw));
+    }
+    if (k + BK < kb) {
+      op.fetch(c, s, o, k + BK + wk, kb);
+#pragma unroll
+      for (uint u = 0u; u < XN; u++) xv[u] = k + BK + xk + 32u * u < kb ? *(device const uint4*)(x + k + BK + 32u * u) : uint4(0u);
+    }
+    simdgroup_barrier(mem_flags::mem_threadgroup);
+#pragma unroll
+    for (uint k8 = 0u; k8 < BK; k8 += 8u) {
+      simdgroup_matrix<E, 8, 8> A, B;
+      simdgroup_load(B, X + k8, BK, ulong2(0, 0), true);
+#pragma unroll
+      for (uint a = 0u; a < NR / 8u; a++) {
+        simdgroup_load(A, T + a * 8u * BK + k8, BK);
+        simdgroup_multiply_accumulate(acc[a], A, B, acc[a]);
+      }
+    }
+    simdgroup_barrier(mem_flags::mem_threadgroup);
+  }
+  threadgroup float* C = (threadgroup float*)T;  // [row][position], over the operands
+#pragma unroll
+  for (uint a = 0u; a < NR / 8u; a++) simdgroup_store(acc[a], C + a * 8u * WB, WB);
+  simdgroup_barrier(mem_flags::mem_threadgroup);
+  const uint ro = r0 + lane;
+  if (lane >= RP || ro >= j.R) return;
+  const float p1 = Op::post(as_type<float>(j.pad0)), p2 = fused ? p1 : Op::post(as_type<float>(j.pad1));
+  for (uint q = 0u; q < n; q++) {
+    const float y = C[lane * WB + q] * p1;
+    if (KMODE == 0u) {
+      ((device float*)(st + j.y))[(ulong)kp * j.ps + (ulong)(q0 + q) * j.ld + ro] = y;
+      continue;
+    }
+    const uint d = ((device const uint*)(st + j.ym))[q0 + q];
+    if (d == 0xFFFFFFFFu) continue;
+    ((device half*)(st + j.y))[(ulong)d * j.ld + ro] =
+        half(gu ? apply_act(y, C[(lane + RP) * WB + q] * p2, hr.act & 0x7FFFFFFFu, hr.gcap, hr.ucap) : y);
+  }
+}
+kernel void hmv_w8(device const uchar* w [[buffer(0)]], device uchar* st [[buffer(1)]], device const HJob* jobs [[buffer(2)]],
+                   device const uint* tj [[buffer(3)]], constant HRun& hr [[buffer(4)]], uint3 tgi [[threadgroup_position_in_grid]],
+                   uint lane [[thread_index_in_threadgroup]]) {
+  threadgroup float4 T[(HMX_NR + HMX_WB) * HmxDense::BK / 4];  // (HmxQuant: twice the columns at half the size)
+  if (KFMT == 16u || KFMT == 15u || KFMT == 32u) hmx_impl<HmxDense>(w, st, jobs, tj, hr, hr.t0 + tgi.x, lane, (threadgroup float*)T);
+  else hmx_impl<HmxQuant>(w, st, jobs, tj, hr, hr.t0 + tgi.x, lane, (threadgroup half*)T);
+}
 
 // Attention over listed keys (QSA's selected positions; a dense prefix is the list 0..p): one threadgroup per (position,
 // key head), its G <= 16 query heads at once, the keys in chunks of 32 (half keys and values as the cache holds them,

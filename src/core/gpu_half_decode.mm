@@ -105,7 +105,7 @@ bool GpuHalf::dflash_forward(int n_layers, int W, int S_ctx, int H, int NH, int 
         [en setBuffer:g.tt offset:0 atIndex:3];
         const HRun hr{j.tbase, 0, 0.f, 0.f};
         [en setBytes:&hr length:sizeof(hr) atIndex:4];
-        [en dispatchThreadgroups:MTLSizeMake(nt, 1, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+        [en dispatchThreadgroups:MTLSizeMake(nt, 1, 1) threadsPerThreadgroup:tg_threads(var)];
       }
     };
     struct DFNormP { uint32_t W, K; uint64_t x, nw, out_h, out_f; };
@@ -261,7 +261,7 @@ static void dec_flush_mats(HImpl& g) {
       [d.en setBuffer:g.wb[r0.wb].b offset:0 atIndex:0];
       const HRun hr{jb0.tbase, 0x80000000u, 0.f, 0.f};
       [d.en setBytes:&hr length:sizeof(hr) atIndex:4];
-      [d.en dispatchThreadgroups:MTLSizeMake(nt, 1, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+      [d.en dispatchThreadgroups:MTLSizeMake(nt, 1, 1) threadsPerThreadgroup:tg_threads((int)r0.var)];
     }
     i = j;
   }
@@ -286,7 +286,7 @@ bool GpuHalf::dec_mat(const Weight& w, int R, int n, size_t x_off, size_t y_off,
   const int wbi = g.find_w(w, allow_dense);
   if (wbi < 0) return false;
   const bool hmv_only = (w.kind == Weight::BF16 || w.kind == Weight::F16 || w.kind == Weight::F32 || (w.cols % 64 != 0));
-  const int var = hmv_only ? hmv_variant(n) : dec_variant(n, R);
+  const int var = hmv_only ? hmv_variant(n) : dec_variant(n);
   HJob j{};
   const uint8_t* B = g.wb[wbi].base;
   if (w.kind == Weight::BF16 || w.kind == Weight::F16 || w.kind == Weight::F32) {
@@ -522,7 +522,7 @@ bool GpuHalf::dec_moe(int W, int H, int K, int I, int SI, int act, float gcap, f
     uint32_t* dp = (uint32_t*)(S + mp);
     uint32_t* dr = (uint32_t*)(S + mr);
     for (size_t t = 0; t < e.pos.size(); t++) dp[t] = (uint32_t)e.pos[t], dr[t] = (uint32_t)e.row[t];
-    const int vg = (e.gate->cols % 64 != 0) ? hmv_variant((int)e.pos.size()) : dec_variant((int)e.pos.size(), I);
+    const int vg = (e.gate->cols % 64 != 0) ? hmv_variant((int)e.pos.size()) : dec_variant((int)e.pos.size());
     pend.push_back({e.gate, e.up, e.down, I, (int)e.pos.size(), g.find_w(*e.gate, true), vg, hjob_fmt(*e.gate), oact, mp, mr, mr});
   }
   if (sh) {
@@ -531,7 +531,7 @@ bool GpuHalf::dec_moe(int W, int H, int K, int I, int SI, int act, float gcap, f
     uint32_t* dp = (uint32_t*)(S + mp);
     uint32_t* dr = (uint32_t*)(S + mr);
     for (int i = 0; i < W; i++) dp[i] = (uint32_t)i, dr[i] = (uint32_t)(W * K + i);
-    const int vg = (sg->cols % 64 != 0) ? hmv_variant(W) : dec_variant(W, SI);
+    const int vg = (sg->cols % 64 != 0) ? hmv_variant(W) : dec_variant(W);
     pend.push_back({sg, su, sd, SI, W, g.find_w(*sg, true), vg, hjob_fmt(*sg), oact_sh, mp, mr, mp});
   }
   if (rc) {
@@ -553,7 +553,7 @@ bool GpuHalf::dec_moe(int W, int H, int K, int I, int SI, int act, float gcap, f
   }
   for (const Pending& P : pend) {
     const bool dense_d = (P.dw->kind == Weight::BF16 || P.dw->kind == Weight::F16 || P.dw->kind == Weight::F32);
-    const int vd = (dense_d || P.dw->cols % 64 != 0) ? hmv_variant(P.n) : dec_variant(P.n, H);
+    const int vd = (dense_d || P.dw->cols % 64 != 0) ? hmv_variant(P.n) : dec_variant(P.n);
     if (push_m(*P.dw, nullptr, H, P.n, 2, vd, P.oact_buf, P.mact, oe, P.mrow, (uint32_t)H, false) < 0) return false;
     flops += 2.0 * P.n * 3.0 * P.inter * H;
   }
@@ -577,7 +577,7 @@ bool GpuHalf::dec_moe(int W, int H, int K, int I, int SI, int act, float gcap, f
         [d.en setBuffer:g.wb[r0.wb].b offset:0 atIndex:0];
         const HRun hr{jb0.tbase, 0x80000000u | (uint32_t)(mode == 1 ? act : 0), gcap, ucap};
         [d.en setBytes:&hr length:sizeof(hr) atIndex:4];
-        [d.en dispatchThreadgroups:MTLSizeMake(nt, 1, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+        [d.en dispatchThreadgroups:MTLSizeMake(nt, 1, 1) threadsPerThreadgroup:tg_threads((int)r0.var)];
       }
       i = j;
     }
@@ -718,8 +718,8 @@ bool GpuHalf::dec_route_moe(const DecRouteCfg& c) {
   };
   if (sh) {
     const bool fused = (!c.su || c.su->kind == Weight::NONE);
-    const int vg = (c.sg->cols % 64 != 0) ? hmv_variant(c.W) : dec_variant(c.W, c.SI);
-    const int vd = (c.sd->cols % 64 != 0) ? hmv_variant(c.W) : dec_variant(c.W, c.H);
+    const int vg = (c.sg->cols % 64 != 0) ? hmv_variant(c.W) : dec_variant(c.W);
+    const int vd = (c.sd->cols % 64 != 0) ? hmv_variant(c.W) : dec_variant(c.W);
     if (!push_extra(*c.sg, fused ? nullptr : c.su, c.SI, 1, vg, c.x_h_off, sh_mp, oact_sh, sh_mp, (uint32_t)c.SI, fused) ||
         !push_extra(*c.sd, nullptr, c.H, 2, vd, oact_sh, sh_mp, oe, sh_mr, (uint32_t)c.H, false))
       return false;
@@ -768,7 +768,7 @@ bool GpuHalf::dec_route_moe(const DecRouteCfg& c) {
     [d.en setBuffer:g.wb[wbi].b offset:0 atIndex:0];
     const HRun hr{jb0.tbase, 0x80000000u | (uint32_t)(mode == 1 ? c.act : 0), c.gcap, c.ucap};
     [d.en setBytes:&hr length:sizeof(hr) atIndex:4];
-    [d.en dispatchThreadgroupsWithIndirectBuffer:d.st indirectBufferOffset:ioff threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+    [d.en dispatchThreadgroupsWithIndirectBuffer:d.st indirectBufferOffset:ioff threadsPerThreadgroup:tg_threads(var)];
   };
   auto disp = [&](const std::vector<JRef>& list, int mode) {
     size_t i = 0;
@@ -787,7 +787,7 @@ bool GpuHalf::dec_route_moe(const DecRouteCfg& c) {
         [d.en setBuffer:g.wb[r0.wb].b offset:0 atIndex:0];
         const HRun hr{jb0.tbase, 0x80000000u | (uint32_t)(mode == 1 ? c.act : 0), c.gcap, c.ucap};
         [d.en setBytes:&hr length:sizeof(hr) atIndex:4];
-        [d.en dispatchThreadgroups:MTLSizeMake(nt, 1, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+        [d.en dispatchThreadgroups:MTLSizeMake(nt, 1, 1) threadsPerThreadgroup:tg_threads((int)r0.var)];
       }
       i = j;
     }
