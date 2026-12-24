@@ -296,12 +296,12 @@ ModelMem Flash::mem(const State& st) const {
 GpuHalf* Flash::dec_gpu(int n) {
   (void)n;
   if (ref || gpu_decode == 0) return nullptr;
-  if (gpu_decode < 0 && (H < 512 || !GpuHalf::device_is_high_bw())) return nullptr;
+  if (!GpuDecodeStats::gpu_decode_pick(gpu_decode, core->ns.on, H)) return nullptr;
   if (!gpu.half() && !gpu_dec_tried) {
     gpu_dec_tried = true;
     bool handled = false;
-    std::string e;
-    prefill_option("prefill_fast", "1", po, gpu, R.base, R.size, core, handled, e);
+    gpu_stats.gpu_setup_error.clear();
+    prefill_option("prefill_fast", "1", po, gpu, R.base, R.size, core, handled, gpu_stats.gpu_setup_error);
   }
   GpuHalf* gh = gpu.half();
   return (gh && gh->dec_ready()) ? gh : nullptr;
@@ -585,7 +585,8 @@ void Flash::step(State& st,int32_t tok,Want want) {
   if(s.pos>=s.ctx || tok<0 || tok>=mi.vocab) throw std::out_of_range("DeepSeek token/context outside bounds");
   if(s.f16!=f16) throw std::logic_error("DeepSeek state made for another KV precision (before bind?)");
   ver.live=false; greedy_=-1;
-  if(gpu_decode_on(1) && gpu_pass(s,&tok,1,want,false)) return;
+  const GpuCbScope gpu_cbs(gpu_stats,gpu);
+  if(gpu_stats.gpu_decode_wanted(gpu_decode,core->ns.on,H) && gpu_stats.gpu_count(gpu_pass(s,&tok,1,want,false))) return;
   embeddings.row(tok,emb.data()); core->token_start(s.pos,tok,emb.data());
   for(int a=0;a<4;++a) std::copy(emb.begin(),emb.end(),h.begin()+a*H);
   float pre[4]={.25f,.25f,.25f,.25f},next[4],post[4],comb[16],z[24];
@@ -1084,10 +1085,6 @@ bool Flash::prefill(State& st,const int32_t* ids,int n,bool want_logits,const st
 // weights and inputs with fp32 sums, fp32 for the rest: the CPU path's arithmetic, not its bits.
 // The slots written lie at or past pos, and pos and the Engram history move only once the whole pass is done, so after `false`
 // the CPU path computes the same positions from an untouched state.
-bool Flash::gpu_decode_on(int n) const {
-  if (n < 1 || n > TMAX || ref || !f16) return false;
-  return gpu_decode >= 0 ? gpu_decode > 0 : (H >= 512 && GpuHalf::device_is_high_bw());
-}
 // rows [r0, r0 + n) of w as a matrix of their own
 static Weight rows_of(const Weight& w, int r0, int n) {
   Weight v = w;
@@ -1110,21 +1107,28 @@ static Weight rows_of(const Weight& w, int r0, int n) {
 bool Flash::gpu_const(GpuHalf& G) {
   if (gc_.ready) return gc_.ok;
   gc_.ready = true;
-  gc_.ok = G.dec_ds_ready() && mi.experts <= 512 && mi.top_k <= 16;
+  gc_.why = G.dec_ds_why();
+  if (gc_.why.empty() && (mi.experts > 512 || mi.top_k > 16)) gc_.why = "routing of " + std::to_string(mi.experts) + " experts, " + std::to_string(mi.top_k) + " picks";
+  gc_.ok = gc_.why.empty();
   G.dec_const_reset();
   gc_.lw.resize(NL);
   for (int l = 0; l < NL && gc_.ok; ++l) {
     const Layer& w = layers[l];
     GpuConst::L& g = gc_.lw[l];
     const bool src = w.ratio && w.source == l, idx = w.ratio && w.index_source == l;
-    std::vector<const Weight*> ws = {&w.hc[0], &w.hc[1], &w.qa, &w.qb, &w.kv, &w.ob, &w.router, &w.sg, &w.su, &w.sd};
-    if (src) ws.insert(ws.end(), {&w.ckv, &w.ik});
-    if (src && w.ratio > 1) ws.push_back(&w.cgate);
-    if (idx) ws.insert(ws.end(), {&w.iq, &w.iw});
-    if (w.table) ws.push_back(&w.ekv);
+    std::vector<std::pair<const char*, const Weight*>> ws = {{"hc 0", &w.hc[0]}, {"hc 1", &w.hc[1]}, {"wq_a", &w.qa}, {"wq_b", &w.qb}, {"wkv", &w.kv},
+                                                            {"wo_b", &w.ob}, {"router", &w.router}, {"shared gate", &w.sg}, {"shared up", &w.su},
+                                                            {"shared down", &w.sd}};
+    if (src) ws.insert(ws.end(), {{"ckv", &w.ckv}, {"index key", &w.ik}});
+    if (src && w.ratio > 1) ws.push_back({"cgate", &w.cgate});
+    if (idx) ws.insert(ws.end(), {{"index query", &w.iq}, {"index weight", &w.iw}});
+    if (w.table) ws.push_back({"engram kv", &w.ekv});
     for (int o = 0; o < OG; ++o) g.oa.push_back(rows_of(w.oa, o * OR, OR));
-    for (auto& o : g.oa) ws.push_back(&o);
-    for (const Weight* m : ws) gc_.ok = gc_.ok && G.dec_supports(*m), gc_.bytes += (double)m->bytes();
+    for (auto& o : g.oa) ws.push_back({"wo_a group", &o});
+    for (const auto& [name, m] : ws) {
+      if (gc_.ok && !G.dec_supports(*m)) gc_.ok = false, gc_.why = gpu_weight_why("layer " + std::to_string(l) + " " + name, *m);
+      gc_.bytes += (double)m->bytes();
+    }
     for (int j = 0; j < 2; ++j) g.norm[j] = G.dec_const(w.norm[j], (size_t)H * 4);
     g.qn = G.dec_const(w.qn, (size_t)QR * 4), g.kn = G.dec_const(w.kn, (size_t)D * 4), g.sink = G.dec_const(w.sink, (size_t)NH * 4);
     if (src) g.cn = G.dec_const(w.cn, (size_t)D * 4), g.ikn = G.dec_const(w.ikn, (size_t)ID * 4);
@@ -1140,15 +1144,23 @@ bool Flash::gpu_const(GpuHalf& G) {
 
 bool Flash::gpu_pass(Sequence& s, const int32_t* ids, int n, Want want, bool verify) {
   const int pos0 = s.pos, NE = mi.experts, K = mi.top_k, I = core->mi.formats[0].I, SI = mi.shared_inter, V = mi.vocab;
-  if (!gpu_decode_on(n) || !s.f16 || (core->force && pos0 < core->force_n) || pos0 + n > s.ctx || core->cache.mem == Mem::FILE) return false;
+  auto decline = [&](std::string why) { return gpu_stats.gpu_decline(std::move(why)); };
+  if (ref) return decline("reference kernels");
+  if (n < 1 || n > TMAX) return decline("a pass of " + std::to_string(n) + " positions");
+  if (!f16 || !s.f16) return decline("keys and values not half precision");
+  if (core->force && pos0 < core->force_n) return decline("forced routing");
+  if (pos0 + n > s.ctx) return decline("the context is full");
+  if (core->cache.mem == Mem::FILE) return decline("expert memory: file (no slab)");
   GpuHalf* const GH = dec_gpu(n);
-  if (!GH || (gc_.ready && !gc_.ok)) return false;
+  if (!GH) return gpu_stats.gpu_decline_setup(gpu);
+  if (gc_.ready && !gc_.ok) return decline(gc_.why);
   GpuHalf& G = *GH;
   for (int l = 0; l < NL; ++l) {  // every layer's records in one slab the GPU reads
     const SlotPool& P = core->cache.pool(l);
-    if (!P.preg.empty() || !P.slab || !G.wrap(P.slab, P.slab_bytes)) return false;
+    if (!P.preg.empty() || !P.slab) return decline("layer " + std::to_string(l) + ": its expert slots are not one slab");
+    if (!G.wrap(P.slab, P.slab_bytes)) return decline("layer " + std::to_string(l) + ": its expert slab could not be wrapped");
   }
-  if (!gpu_const(G)) return false;
+  if (!gpu_const(G)) return decline(gc_.why);
   // fast mode's compensator, its three matrices a layer beside the experts; where the GPU does not take them, the CPU path
   const bool comp = core->ns.on && core->comp.loaded;
   if (comp && gc_.rc != core->comp.w.data()) {
@@ -1163,7 +1175,7 @@ bool Flash::gpu_pass(Sequence& s, const int32_t* ids, int n, Want want, bool ver
       g.rc_d = {Weight::F16, H, c.inter, nullptr, nullptr, nullptr, b + 2 * m};
       ok = G.dec_supports(g.rc_g) && G.dec_supports(g.rc_u) && G.dec_supports(g.rc_d);
     }
-    if (!ok) return false;
+    if (!ok) return decline("compensator matrices (" + std::to_string(c.inter) + " x " + std::to_string(c.d) + ")");
     gc_.rc = c.w.data();
   }
   const int RI = comp ? core->comp.inter : 0;
@@ -1204,7 +1216,7 @@ bool Flash::gpu_pass(Sequence& s, const int32_t* ids, int n, Want want, bool ver
     if (c.src) c.o_ckv = w.ratio > 1 ? w.o_ckv : 0, c.o_gate = w.ratio > 1 ? w.o_gate : 0, c.ik = &w.ik;
     if (w.ratio) c.o_c = layers[w.source].o_c, c.o_ik = layers[w.source].o_ik;
     c.kn_coff = g.kn, c.cn_coff = g.cn, c.ikn_coff = g.ikn, c.sink_coff = g.sink;
-    if (!G.dec_ds_attn_ok(c)) return false;
+    if (std::string why = G.dec_ds_attn_why(c); !why.empty()) return decline("layer " + std::to_string(l) + " attention: " + why);
     attn_bytes = std::max(attn_bytes, c.scratch_bytes());
   }
 
@@ -1246,7 +1258,7 @@ bool Flash::gpu_pass(Sequence& s, const int32_t* ids, int n, Want want, bool ver
   const size_t mats = 2 * tl(24) + tl(QR) + 3 * tl(D) + 2 * tl(IH) + tl((size_t)NH * D) + tl((size_t)IH * ID) + tl(ID) + OG * tl(OR) + tl(H) + tl(NE) +
                       tl((size_t)5 * H) + tl(SI) + tl(RI) + 2 * tl(H);
   const size_t tiles = (size_t)(NL + 1) * (mats + (mu + mu2) * (tl(I) + tl(H)) + 256) + tl(V);
-  if (!G.dec_begin_pass(ws, (size_t)(NL + 1) * (2 * (mu + mu2) + OG + 32) + 32, tiles)) return false;
+  if (!G.dec_begin_pass(ws, (size_t)(NL + 1) * (2 * (mu + mu2) + OG + 32) + 32, tiles)) return decline("a workspace of " + std::to_string(ws >> 20) + " MB");
   for (auto& r : regs) *r.first = G.dec_alloc(r.second);
   if (!hooked) for (int l = 1; l < NL; ++l) ap[l].x_f = ap[0].x_f;  // (what need not outlive the layer is shared)
   auto fp = [&](size_t off) { return static_cast<float*>(G.dec_ptr(off)); };
@@ -1370,16 +1382,13 @@ bool Flash::gpu_pass(Sequence& s, const int32_t* ids, int n, Want want, bool ver
       tab[e] = sl >= 0 && sl < P.n && cache.ready(l, sl) ? sl : -1;
       if (tiers && tab[e] >= 0 && cache.tp_tier[cache.layer_pool[l]][sl] != 2) tab[e] |= GpuHalf::SLOT_COARSE;
     }
-    auto fmt_id = [](Weight::Kind k) -> uint32_t {  // (gpu_half_decode.mm hjob_fmt)
-      return k == Weight::MXFP4 ? 24 : k == Weight::MXFP4_MSB2 ? 22 : k == Weight::AFF8 ? 8 : k == Weight::AFF4_MSB2 ? 2 : 4;
-    };
     const Weight::Kind kind = (Weight::Kind)(int)F.fmt, coarse = Weight::msb2_of(kind);
     GpuHalf::DecRouteCfg q{};
     q.layer = l, q.W = n, q.H = H, q.NE = NE, q.K = K, q.I = I, q.SI = SI, q.RI = RI;
     q.act = (int)mv.act, q.gcap = mv.gate_cap, q.ucap = mv.up_cap;
     q.renorm = true, q.sigmoid = true, q.sqrtsoftplus = true, q.route_scale = mv.route_scale, q.router_bias = mv.router_bias;
     resolve_layer(l, NL, ns, K).to_gpu(q, coarse != kind);
-    q.exp_fmt = fmt_id(kind), q.exp_fmt_coarse = fmt_id(coarse), q.exp_gmul = 1.f;
+    q.exp_fmt = weight_fmt_id(kind), q.exp_fmt_coarse = weight_fmt_id(coarse), q.exp_gmul = 1.f;
     q.slab_base = P.slab, q.slab_bytes = P.slab_bytes, q.rec_bytes = P.rec, q.fused_gu = F.fused;
     q.gu_c = F.gu_c, q.gu_s = F.gu_s, q.gu_b = F.gu_b, q.up_c = F.up_c, q.up_s = F.up_s, q.up_b = F.up_b, q.dn_c = F.dn_c, q.dn_s = F.dn_s, q.dn_b = F.dn_b;
     q.slot_tab = tab.data(), q.rlog_f_off = rlog_f, q.x_h_off = x_h, q.y_f_off = blk_f, q.picked_out_off = ap[l].picked;
@@ -1393,13 +1402,14 @@ bool Flash::gpu_pass(Sequence& s, const int32_t* ids, int n, Want want, bool ver
   std::vector<int> routed;  // the layers the open command buffer routes
   int held = -1;            // one whose experts moe_chunk_gpu_prepare pinned for the open command buffer
   double moe_ms = 0;
-  auto fail = [&]() {  // the GPU did not run a command buffer: the CPU computes this pass and the ones after it
+  auto fail = [&](const char* what, int l) {  // the GPU did not run a command buffer: the CPU computes this pass and the ones after it
     G.dec_cb_commit_wait();
     if (held >= 0) core->moe_chunk_gpu_finish(held, n, views[held], 0);
     core->chunk_named = false;
     gc_.ok = false;
+    gc_.why = std::string("off since a pass did not complete: ") + what + (l < NL ? ", layer " + std::to_string(l) : "");
     fprintf(stderr, "dmeng: deepseek_v41's GPU decode is off (a pass did not complete)\n");
-    return false;
+    return decline(gc_.why);
   };
   auto commit_cb = [&](int& miss) -> bool {  // runs what is encoded; miss: the layer it stopped at, -1
     miss = -1;
@@ -1453,7 +1463,7 @@ bool Flash::gpu_pass(Sequence& s, const int32_t* ids, int n, Want want, bool ver
   };
 
   if (gpu_win_ <= 0) gpu_win_ = NL;
-  if (!G.dec_cb_open()) return fail();
+  if (!G.dec_cb_open()) return fail("no command buffer", 0);
   for (int l = 0;; ++l) {
     bool run = l == NL, cpu_route = false;
     if (l < NL) {
@@ -1462,7 +1472,7 @@ bool Flash::gpu_pass(Sequence& s, const int32_t* ids, int n, Want want, bool ver
         if (!core->cache.floor_keys.empty()) core->cache.expire_floors();
         if (core->cache.tier_due()) core->cache.tier_step();
       }
-      if (!encode_pre(l)) return fail();
+      if (!encode_pre(l)) return fail("encoding", l);
       if (route(l)) routed.push_back(l), run = (int)routed.size() >= gpu_win_ && l + 1 < NL;
       else run = cpu_route = true;
     } else if (need_hn) {
@@ -1471,15 +1481,15 @@ bool Flash::gpu_pass(Sequence& s, const int32_t* ids, int n, Want want, bool ver
     }
     if (!run) continue;
     int at;
-    if (!commit_cb(at)) return fail();
+    if (!commit_cb(at)) return fail("command buffer", l);
     if (at < 0 && cpu_route) at = l;
     if (at >= 0) {  // layer `at` up to its router's logits is done: its experts, then on from behind it
-      if (!moe_read(at)) return fail();
+      if (!moe_read(at)) return fail("experts read on a miss", at);
       l = at;
       continue;
     }
     if (l == NL) break;
-    if (!G.dec_cb_open()) return fail();
+    if (!G.dec_cb_open()) return fail("no command buffer", l);
   }
   core->t.bytes_res += gc_.bytes;
 
@@ -1557,7 +1567,8 @@ bool Flash::verify(State& st,const int32_t* ids,int n,Want want) {
   if(ver.embs.size()!=size_t(TMAX)*H) ver.embs.assign(size_t(TMAX)*H,0.f);
   ver.want=want; ver.pos0=s.pos; ver.n=0; ver.live=false;
   const double r0=core->t.bytes_res;
-  if(!gpu_decode_on(n) || !gpu_pass(s,ids,n,want,true)) {
+  const GpuCbScope gpu_cbs(gpu_stats,gpu);
+  if(!gpu_stats.gpu_decode_wanted(gpu_decode,core->ns.on,H) || !gpu_stats.gpu_count(gpu_pass(s,ids,n,want,true))) {
     const bool prev_fast=pf_fast;
     bool fast=po.fast && core->ns.on && !ref && n>=16;
     if(fast && !gpu.half()) {
@@ -1630,14 +1641,14 @@ bool Flash::set_option(const std::string& name,const std::string& value,std::str
 }
 std::string Flash::stats_json(int) const {  // the screened head's and the verify passes' statistics
   std::ostringstream o;
-  o<<"{";
+  o<<"{\"gpu_decode\":"<<gpu_stats.gpu_decode_json();
   if(fast_head) {
     const double n=std::max(1.0,sh.n_calls);
-    o<<"\"fast_head\":{\"candidates_per_token\":"<<sh.n_cand/n<<",\"coarse_ms\":"<<sh.ms_coarse/n<<",\"exact_ms\":"<<sh.ms_exact/n<<"}";
+    o<<",\"fast_head\":{\"candidates_per_token\":"<<sh.n_cand/n<<",\"coarse_ms\":"<<sh.ms_coarse/n<<",\"exact_ms\":"<<sh.ms_exact/n<<"}";
   }
   if(ver.passes>0) {
     const double p=ver.passes;
-    o<<(fast_head?",":"")<<"\"verify\":{\"steps\":"<<ver.passes<<",\"positions\":"<<ver.positions<<",\"rollbacks\":"<<ver.rollbacks
+    o<<",\"verify\":{\"steps\":"<<ver.passes<<",\"positions\":"<<ver.positions<<",\"rollbacks\":"<<ver.rollbacks
      <<",\"mb_per_pass\":{\"resident\":"<<ver.res_bytes/1e6/p<<",\"head\":"<<ver.head_bytes/1e6/p<<",\"touched\":"
      <<(ver.res_bytes+ver.head_bytes)/1e6/p<<"}}";
   }
@@ -1646,6 +1657,7 @@ std::string Flash::stats_json(int) const {  // the screened head's and the verif
 }
 void Flash::reset_stats() {
   sh.reset_stats();
+  gpu_stats.gpu_decode_reset();
   ver.passes=ver.positions=ver.rollbacks=ver.res_bytes=ver.head_bytes=0;
 }
 int Flash::run_ahead_step(int l,const float* ypart,int32_t* picks,int maxk) {

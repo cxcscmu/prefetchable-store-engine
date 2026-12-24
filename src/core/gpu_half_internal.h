@@ -2,7 +2,6 @@
 #pragma once
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
-#include <TargetConditionals.h>
 #include "gpu_half.h"
 #include <unistd.h>
 #include <algorithm>

@@ -216,10 +216,27 @@ bool GpuHalf::dflash_forward(int n_layers, int W, int S_ctx, int H, int NH, int 
   }
 }
 
-bool GpuHalf::dec_ready() const {
-  if (!impl) return false;
+// the first of the kernels that is not there (its device takes too few threads a group: GpuHalf::init)
+struct NamedPso {
+  const char* name;
+  id<MTLComputePipelineState> p;
+};
+static std::string missing_kernel(std::initializer_list<NamedPso> ks) {
+  for (auto& k : ks)
+    if (!k.p) return std::string("no kernel ") + k.name;
+  return "";
+}
+
+std::string GpuHalf::dec_why() const {
+  if (!impl) return init_error.empty() ? "GpuHalf not initialised" : init_error;
+  return missing_kernel({{"route_pick_k", ((const HImpl*)impl)->route_pick}});
+}
+
+std::string GpuHalf::dec_qwen_why() const {
+  if (std::string w = dec_why(); !w.empty()) return w;
   const HImpl& g = *(const HImpl*)impl;
-  return g.hc_norm && g.hc_mix && g.hc_add && g.hc_add_norm && g.gd_conv && g.gd_dec && g.gd_dec1 && g.route_pick;
+  return missing_kernel({{"hc_norm_k", g.hc_norm}, {"hc_mix_k", g.hc_mix}, {"hc_add_k", g.hc_add}, {"hc_add_norm_k", g.hc_add_norm},
+                         {"gdn_conv_dec", g.gd_conv}, {"gdn_dec", g.gd_dec}, {"gdn_dec1", g.gd_dec1}});
 }
 
 bool GpuHalf::dec_supports(const Weight& w, bool allow_dense) const {
@@ -356,12 +373,6 @@ void GpuHalf::dec_barrier() {
   if (!g.dec.pmats.empty()) dec_flush_mats(g);  // (an add waits for its norm)
 }
 
-static uint32_t hjob_fmt(const Weight& w) {
-  return w.kind == Weight::BF16 ? 16 : w.kind == Weight::F16 ? 15 : w.kind == Weight::F32 ? 32 : w.kind == Weight::AFF8 ? 8
-       : w.kind == Weight::AFF4_MSB2 ? 2 : w.kind == Weight::NVFP4 ? 14 : w.kind == Weight::NVFP4_MSB2 ? 12
-       : w.kind == Weight::MXFP4 ? 24 : w.kind == Weight::MXFP4_MSB2 ? 22
-       : w.kind == Weight::MXFP8 ? 28 : 4;
-}
 // the kernel for w against n positions: the hmv family for up to 8, and for what the hg_* kernels do not read
 static int w_variant(const Weight& w, int n) {
   const bool hmv_only = w.kind == Weight::BF16 || w.kind == Weight::F16 || w.kind == Weight::F32 || w.kind == Weight::MXFP8 || w.cols % 64 != 0;
@@ -383,13 +394,13 @@ bool GpuHalf::dec_mat(const Weight& w, int R, int n, size_t x_off, size_t y_off,
   const uint8_t* B = g.wb[wbi].base;
   if (w.kind == Weight::BF16 || w.kind == Weight::F16 || w.kind == Weight::F32) {
     j.co = (uint64_t)((const uint8_t*)w.w - B);
-    j.fmt = hjob_fmt(w);
+    j.fmt = weight_fmt_id(w.kind);
   } else {
     j.co = (uint64_t)(w.c - B);
     j.so = w.s ? (uint64_t)((const uint8_t*)w.s - B) : 0;
     j.bo = w.b ? (uint64_t)((const uint8_t*)w.b - B) : 0;
     std::memcpy(&j.pad0, &w.gmul, 4);
-    j.fmt = hjob_fmt(w);
+    j.fmt = weight_fmt_id(w.kind);
   }
   j.R = (uint32_t)R; j.K = (uint32_t)w.cols; j.N = (uint32_t)n;
   j.tr = (uint32_t)((R + TRv[0][var] - 1) / TRv[0][var]);
@@ -640,10 +651,11 @@ static void ink_rebind(HImpl::Dec& d) {  // the products' buffers back where the
   [d.en setBuffer:d.tt offset:0 atIndex:3];
 }
 
-bool GpuHalf::dec_ink_ready() const {
-  if (!dec_ready()) return false;
+std::string GpuHalf::dec_ink_why() const {
+  if (std::string w = dec_why(); !w.empty()) return w;
   const HImpl& g = *(const HImpl*)impl;
-  return g.ink_norm && g.ink_depth && g.ink_gate && g.ink_sconv && g.ink_prep && g.ink_attn && g.ink_merge && g.df_tap_copy;
+  return missing_kernel({{"ink_norm_k", g.ink_norm}, {"ink_depth_k", g.ink_depth}, {"ink_gate_k", g.ink_gate}, {"ink_sconv_k", g.ink_sconv},
+                         {"ink_prep_k", g.ink_prep}, {"ink_attn_k", g.ink_attn}, {"ink_merge_k", g.ink_merge}, {"df_tap_copy_k", g.df_tap_copy}});
 }
 
 void GpuHalf::dec_ink_norm(const DecNormCfg& c) {
@@ -702,10 +714,18 @@ void GpuHalf::dec_ink_sconv(int n, int C, int SC, size_t x_off, size_t w_coff, s
   ink_rebind(d);
 }
 
-bool GpuHalf::dec_ink_attn_ok(const DecInkAttnCfg& c) const {
-  return dec_ink_ready() && c.n >= 1 && c.n <= 8 && c.NKV >= 1 && c.NKV <= 8 && c.NH % c.NKV == 0 && c.NH / c.NKV >= 1 && c.NH / c.NKV <= 4 &&
-         c.HD >= 4 && c.HD % 4 == 0 && c.HD <= 256 && c.DREL >= 1 && c.REXT >= 1 && c.SC >= 2 && c.pos >= 0 &&
-         (c.win > 0 ? c.cap >= std::min(c.pos + c.n, c.win + c.n - 1) : c.pos + c.n <= c.cap);
+std::string GpuHalf::dec_ink_attn_why(const DecInkAttnCfg& c) const {
+  if (std::string w = dec_ink_why(); !w.empty()) return w;
+  auto s = [](int v) { return std::to_string(v); };
+  if (c.n < 1 || c.n > 8 || c.pos < 0) return "n " + s(c.n) + " at " + s(c.pos) + " (1..8 positions)";
+  if (c.NKV < 1 || c.NKV > 8 || c.NH % c.NKV || c.NH / c.NKV < 1 || c.NH / c.NKV > 4)
+    return "heads " + s(c.NH) + " / kv " + s(c.NKV) + " (kv 1..8, 1..4 heads each)";
+  if (c.HD < 4 || c.HD % 4 || c.HD > 256) return "head size " + s(c.HD) + " (4..256, a multiple of 4)";
+  if (c.DREL < 1 || c.REXT < 1 || c.SC < 2) return "drel " + s(c.DREL) + ", rext " + s(c.REXT) + ", sc " + s(c.SC);
+  // a sliding layer's ring keeps the window of the pass's first position while its last one is written; a global one all positions
+  if (c.cap < (c.win > 0 ? std::min(c.pos + c.n, c.win + c.n - 1) : c.pos + c.n))
+    return "kv capacity " + s(c.cap) + " at position " + s(c.pos) + " + " + s(c.n) + (c.win > 0 ? ", window " + s(c.win) : ", global");
+  return "";
 }
 
 bool GpuHalf::dec_ink_attn(const DecInkAttnCfg& c) {
@@ -770,10 +790,12 @@ bool GpuHalf::dec_ink_attn(const DecInkAttnCfg& c) {
 }
 
 // ---- DeepSeek-V4.1's layer
-bool GpuHalf::dec_ds_ready() const {
-  if (!dec_ink_ready()) return false;
+std::string GpuHalf::dec_ds_why() const {
+  if (std::string w = dec_ink_why(); !w.empty()) return w;
   const HImpl& g = *(const HImpl*)impl;
-  return g.ds_mix && g.ds_norm && g.ds_engram && g.ds_prep && g.ds_pool && g.ds_group && g.ds_score && g.ds_bmax && g.ds_select && g.ds_attn && g.ds_merge;
+  return missing_kernel({{"ds_mix_k", g.ds_mix}, {"ds_norm_k", g.ds_norm}, {"ds_engram_k", g.ds_engram}, {"ds_prep_k", g.ds_prep},
+                         {"ds_pool_k", g.ds_pool}, {"ds_group_k", g.ds_group}, {"ds_score_k", g.ds_score}, {"ds_bmax_k", g.ds_bmax},
+                         {"ds_select_k", g.ds_select}, {"ds_attn_k", g.ds_attn}, {"ds_merge_k", g.ds_merge}});
 }
 
 void GpuHalf::dec_ds_mix(const DsMixCfg& c) {
@@ -815,13 +837,16 @@ void GpuHalf::dec_ds_engram(int n, int H, float eps, size_t h_off, size_t kv_off
   ink_rebind(d);
 }
 
-bool GpuHalf::dec_ds_attn_ok(const DsAttnCfg& c) const {
-  if (!dec_ds_ready() || c.n < 1 || c.n > 8 || c.pos < 0 || c.pos + c.n > c.ctx) return false;
-  if (c.NH < 1 || c.OG < 1 || c.NH % c.OG || c.D < 4 || c.D % 4 || c.D > 512 || c.RD < 0 || c.RD % 2 || c.RD > c.D || c.window < 1 || c.stride % 4) return false;
-  if (c.ratio < 0 || (c.src && !c.idx) || (c.idx && c.ratio < 1)) return false;
-  if (c.ratio > 0 && (c.topk < 1 || c.ID < 4 || c.ID % 4 || c.ID < c.RD || c.IH < 1)) return false;
-  if (c.idx && c.cmode && (c.block < 1 || (size_t)((c.groups() + c.block - 1) / c.block) > c.cand_ld)) return false;
-  return !c.src || (c.ik && dec_supports(*c.ik) && c.ik->rows == c.ID && c.ik->cols == c.D);
+std::string GpuHalf::dec_ds_attn_why(const DsAttnCfg& c) const {
+  if (std::string w = dec_ds_why(); !w.empty()) return w;
+  if (c.n < 1 || c.n > 8 || c.pos < 0 || c.pos + c.n > c.ctx) return "positions (1..8, inside the context)";
+  if (c.NH < 1 || c.OG < 1 || c.NH % c.OG || c.D < 4 || c.D % 4 || c.D > 512 || c.RD < 0 || c.RD % 2 || c.RD > c.D || c.window < 1 || c.stride % 4)
+    return "head sizes";
+  if (c.ratio < 0 || (c.src && !c.idx) || (c.idx && c.ratio < 1)) return "compression ratio";
+  if (c.ratio > 0 && (c.topk < 1 || c.ID < 4 || c.ID % 4 || c.ID < c.RD || c.IH < 1)) return "index sizes";
+  if (c.idx && c.cmode && (c.block < 1 || (size_t)((c.groups() + c.block - 1) / c.block) > c.cand_ld)) return "candidate blocks";
+  if (c.src && !(c.ik && dec_supports(*c.ik) && c.ik->rows == c.ID && c.ik->cols == c.D)) return "index key projection";
+  return "";
 }
 
 bool GpuHalf::dec_ds_attn(const DsAttnCfg& c) {
@@ -951,7 +976,7 @@ bool GpuHalf::dec_moe(int W, int H, int K, int I, int SI, int act, float gcap, f
       }
       std::memcpy(&j.pad0, &mw.gmul, 4);
     }
-    j.fmt = hjob_fmt(mw);
+    j.fmt = weight_fmt_id(mw.kind);
     j.R = (uint32_t)inter; j.K = (uint32_t)mw.cols; j.N = (uint32_t)n;
     j.tr = (uint32_t)((inter + TRv[mode][var] - 1) / TRv[mode][var]);
     j.nq = (uint32_t)((n + TQv[var] - 1) / TQv[var]);
@@ -983,7 +1008,7 @@ bool GpuHalf::dec_moe(int W, int H, int K, int I, int SI, int act, float gcap, f
     uint32_t* dr = (uint32_t*)(S + mr);
     for (size_t t = 0; t < e.pos.size(); t++) dp[t] = (uint32_t)e.pos[t], dr[t] = (uint32_t)e.row[t];
     const int vg = w_variant(*e.gate, (int)e.pos.size());
-    pend.push_back({e.gate, e.up, e.down, I, (int)e.pos.size(), g.find_w(*e.gate, true), vg, hjob_fmt(*e.gate), oact, mp, mr, mr});
+    pend.push_back({e.gate, e.up, e.down, I, (int)e.pos.size(), g.find_w(*e.gate, true), vg, weight_fmt_id(e.gate->kind), oact, mp, mr, mr});
   }
   if (sh) {
     const size_t mp = alloc_map(W), mr = alloc_map(W);
@@ -992,7 +1017,7 @@ bool GpuHalf::dec_moe(int W, int H, int K, int I, int SI, int act, float gcap, f
     uint32_t* dr = (uint32_t*)(S + mr);
     for (int i = 0; i < W; i++) dp[i] = (uint32_t)i, dr[i] = (uint32_t)(W * K + i);
     const int vg = w_variant(*sg, W);
-    pend.push_back({sg, su, sd, SI, W, g.find_w(*sg, true), vg, hjob_fmt(*sg), oact_sh, mp, mr, mp});
+    pend.push_back({sg, su, sd, SI, W, g.find_w(*sg, true), vg, weight_fmt_id(sg->kind), oact_sh, mp, mr, mp});
   }
   if (rc) {
     const size_t mp = alloc_map(W), mr = alloc_map(W);
@@ -1001,7 +1026,7 @@ bool GpuHalf::dec_moe(int W, int H, int K, int I, int SI, int act, float gcap, f
     uint32_t* dr = (uint32_t*)(S + mr);
     for (int i = 0; i < W; i++) dp[i] = (uint32_t)i, dr[i] = (uint32_t)(W * K + (sh ? W : 0) + i);
     const int vg = hmv_variant(W);
-    pend.push_back({rc_g, rc_u, rc_d, RI, W, g.find_w(*rc_g, true), vg, hjob_fmt(*rc_g), oact_rc, mp, mr, mp});
+    pend.push_back({rc_g, rc_u, rc_d, RI, W, g.find_w(*rc_g, true), vg, weight_fmt_id(rc_g->kind), oact_rc, mp, mr, mp});
   }
   std::sort(pend.begin(), pend.end(), [](const Pending& a, const Pending& b) {
     return std::tie(a.wb, a.fmt, a.vg) < std::tie(b.wb, b.fmt, b.vg);
@@ -1174,7 +1199,7 @@ bool GpuHalf::dec_route_moe(const DecRouteCfg& c) {
       }
       std::memcpy(&j.pad0, &mw.gmul, 4);
     }
-    j.fmt = hjob_fmt(mw);
+    j.fmt = weight_fmt_id(mw.kind);
     j.R = (uint32_t)inter; j.K = (uint32_t)mw.cols; j.N = (uint32_t)c.W;
     j.tr = (uint32_t)((inter + TRv[mode][var] - 1) / TRv[mode][var]);
     j.nq = (uint32_t)((c.W + TQv[var] - 1) / TQv[var]);
@@ -1308,6 +1333,7 @@ bool GpuHalf::dec_cb_commit_wait() {
     ms_gpu += wms;
     dec_wall_ms += wms;
     dec_cbs++;
+    dec_cbs_total++;
     if (d.cb.GPUEndTime > d.cb.GPUStartTime) dec_gpu_ms += (d.cb.GPUEndTime - d.cb.GPUStartTime) * 1000.0;
     d.en = nil;
     d.cb = nil;

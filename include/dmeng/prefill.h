@@ -7,6 +7,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "dmeng/lm.h"
@@ -83,6 +84,37 @@ struct GpuShare {
   explicit operator bool() const { return (bool)g; }
   GpuGemm* operator->() const { return g.get(); }
 };
+
+// Whether and how a model's decode and verify passes ran on the GPU (its stats_json's "gpu_decode"). gpu_passes: computed there;
+// gpu_fallbacks: the GPU was chosen, gpu_pass declined and the CPU computed the pass (its layers may still have put single
+// products on the GPU: gpu_cbs_total then counts); gpu_cbs_total: GpuHalf's decode command buffers inside step() and verify();
+// gpu_decline_reason: why the last pass that was not the GPU's was not ("": every pass was)
+struct GpuDecodeStats {
+  long gpu_passes = 0, gpu_fallbacks = 0, gpu_cbs_total = 0;
+  std::string gpu_decline_reason;
+  std::string gpu_setup_error;  // prefill_option's, from setting the GPU up for decoding (not a statistic: kept by a reset)
+  bool gpu_decline(std::string why) { return gpu_decline_reason = std::move(why), false; }
+  bool gpu_decline_setup(const GpuShare& g);  // dec_gpu() gave none: the setup's error, or the kernel every pass needs
+  bool gpu_count(bool ran) { return ++(ran ? gpu_passes : gpu_fallbacks), ran; }
+  // the option gpu_decode (-1 auto, 0, 1): auto takes the GPU in fast mode only (its half-precision products are not exact
+  // mode's bits), for a model of its size, where the measured bandwidth favours it (GpuHalf::device_is_high_bw)
+  static bool gpu_decode_pick(int opt, bool fast, int hidden);
+  bool gpu_decode_wanted(int opt, bool fast, int hidden);  // ... recording why not
+  std::string gpu_decode_json() const;                     // {"passes":..,"fallbacks":..,"cbs":..,"decline_reason":".."}
+  void gpu_decode_reset() { gpu_passes = gpu_fallbacks = gpu_cbs_total = 0, gpu_decline_reason.clear(); }
+};
+// counts the command buffers of the scope
+struct GpuCbScope {
+  GpuDecodeStats& s;
+  const GpuShare& g;
+  const long n0;
+  GpuCbScope(GpuDecodeStats& stats, const GpuShare& gpu);
+  ~GpuCbScope();
+  GpuCbScope(const GpuCbScope&) = delete;
+  GpuCbScope& operator=(const GpuCbScope&) = delete;
+};
+// a matrix GpuHalf::dec_supports refuses: its name, format number and sizes, and the condition that fails
+std::string gpu_weight_why(const std::string& name, const Weight& w);
 
 // One prefill_* option (or run_ahead's family-independent ones) into o; the GPU shares also set up `gpu` (res_base /
 // res_size: the resident weights' region). false + err on a bad value; handled = false if the name is not a prefill option.

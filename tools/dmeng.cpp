@@ -813,6 +813,7 @@ int main(int argc, char** argv) {
     dso.mode = a.draft;
     dso.dflash_path = a.dflash_path;
     dso.ctl.max = a.draft_max;
+    dso.max_explicit = a.g.draft_max.has_value();
     dso.ctl.early = a.early;
     dso.ctl.probe_every = a.probe_every;
     dso.ctl.gate = a.draft_gate != 0;
@@ -1409,8 +1410,11 @@ int main(int argc, char** argv) {
     tgt.dfp = ds.dflash();
     std::string vcheck_json;
     if (a.verify_check > 0) {
+      bool gpu_asked = false;  // --model-opt gpu_decode=1 (the last one given): the check runs on what was asked for
+      for (auto& kv : a.model_opts)
+        if (kv.first == "gpu_decode") gpu_asked = std::atoi(kv.second.c_str()) != 0;
       std::string dummy_err;
-      M->set_option("gpu_decode", "0", dummy_err);  // keep bit-identical CPU I16 verify parity check
+      if (!gpu_asked) M->set_option("gpu_decode", "0", dummy_err);  // auto: the CPU's lossless I16 passes, bit for bit
       // reference: N single steps from the state after the prompt; then the same tokens through verify passes
       std::vector<uint8_t> f0(M->fixed_bytes(*S)), p0(M->pos_bytes() * (size_t)S->pos);
       const int pp = S->pos;

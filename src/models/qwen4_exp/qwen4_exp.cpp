@@ -1152,7 +1152,8 @@ void Flash::head_step(const float* xh, Want want) {
 void Flash::step(State& s0, int32_t tok, Want want) {
   S = (FState*)&s0;
   greedy_ = -1;
-  if (gpu_decode_on(1) && !ref && (!core->force || S->pos >= core->force_n) && gpu_pass(&tok, 1, want, nullptr)) return;
+  const GpuCbScope gpu_cbs(gpu_stats, gpu);
+  if (gpu_stats.gpu_decode_wanted(gpu_decode, core->ns.on, c.H) && gpu_stats.gpu_count(gpu_pass(&tok, 1, want, nullptr))) return;
   const int H = c.H, N = c.N();
   if (mtp) mtp_feed(S->pos, tok);  // the draft head's pending position (its next token is this one)
   auto t0 = clk::now();
@@ -1513,6 +1514,7 @@ std::string Flash::stats_json(int ntok) const {
     const double nc = std::max(1.0, sh.n_calls);
     o << ",\"fast_head\":{\"candidates_per_token\":" << sh.n_cand / nc << ",\"coarse_ms\":" << sh.ms_coarse / nc << ",\"exact_ms\":" << sh.ms_exact / nc << "}";
   }
+  o << ",\"gpu_decode\":" << gpu_stats.gpu_decode_json();
   if (V) o << ",\"verify\":" << verify_json();
   if (mtp) {
     const Mtp& M = *mtp;
@@ -1530,6 +1532,7 @@ std::string Flash::stats_json(int ntok) const {
 void Flash::reset_stats() {
   sh.reset_stats();
   ngs.reset_stats();
+  gpu_stats.gpu_decode_reset();
   if (mtp) {
     mtp->full = mtp->kvonly = mtp->calls = 0, mtp->ms = mtp->ms_feed = 0;
     mtp->t.zero();

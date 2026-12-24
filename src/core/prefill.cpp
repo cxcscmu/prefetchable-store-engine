@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <sstream>
 
 #include "dmeng/core.h"
 #include "gpu_gemm.h"
@@ -13,6 +14,54 @@ namespace dm {
 
 GpuShare::GpuShare() = default;
 GpuShare::~GpuShare() = default;
+
+bool GpuDecodeStats::gpu_decode_pick(int opt, bool fast, int hidden) {
+  return opt >= 0 ? opt > 0 : fast && hidden >= 512 && GpuHalf::device_is_high_bw();
+}
+
+bool GpuDecodeStats::gpu_decode_wanted(int opt, bool fast, int hidden) {
+  if (gpu_decode_pick(opt, fast, hidden)) return true;
+  if (opt == 0) return gpu_decline("gpu_decode=0");
+  if (!fast) return gpu_decline("auto: exact mode decodes on the CPU");
+  if (hidden < 512) return gpu_decline("auto: hidden size " + std::to_string(hidden) + " < 512");
+#if defined(DM_METAL)
+  const GpuHalf::BwProbe& p = GpuHalf::bw_probe();
+  char b[128];
+  snprintf(b, sizeof b, "auto: the bandwidth probe chose the CPU (GPU %.0f GB/s, CPU %.0f GB/s)", p.gpu_gb_s, p.cpu_gb_s);
+  return gpu_decline(b);
+#else
+  return gpu_decline("this build has no Metal (DM_METAL off)");
+#endif
+}
+
+bool GpuDecodeStats::gpu_decline_setup(const GpuShare& g) {
+  return gpu_decline(!gpu_setup_error.empty() ? gpu_setup_error : g.half() ? g.half()->dec_why() : "GpuHalf not set up");
+}
+
+std::string GpuDecodeStats::gpu_decode_json() const {
+  std::ostringstream o;
+  o << "{\"passes\":" << gpu_passes << ",\"fallbacks\":" << gpu_fallbacks << ",\"cbs\":" << gpu_cbs_total << ",\"decline_reason\":\"";
+  for (const char c : gpu_decline_reason) {
+    if (c == '"' || c == '\\') o << '\\' << c;
+    else o << ((unsigned char)c < 0x20 ? ' ' : c);
+  }
+  o << "\"}";
+  return o.str();
+}
+
+static long cbs_of(const GpuShare& g) { return g.half() ? g.half()->dec_cbs_total : 0; }
+GpuCbScope::GpuCbScope(GpuDecodeStats& stats, const GpuShare& gpu) : s(stats), g(gpu), n0(cbs_of(gpu)) {}
+GpuCbScope::~GpuCbScope() { s.gpu_cbs_total += cbs_of(g) - n0; }
+
+std::string gpu_weight_why(const std::string& name, const Weight& w) {
+  const bool dense = w.kind == Weight::BF16 || w.kind == Weight::F16 || w.kind == Weight::F32;
+  const int m = dense ? 8 : 64;
+  std::string r = name;
+  if (w.kind == Weight::NONE) return r + ": no such matrix";
+  if (w.kind == Weight::AFF8S || w.kind == Weight::FP8B) return r + ": a format the GPU does not read (kind " + std::to_string((int)w.kind) + ")";
+  r += " (format " + std::to_string(weight_fmt_id(w.kind)) + ", " + std::to_string(w.rows) + " x " + std::to_string(w.cols) + "): ";
+  return r + (w.cols % m ? "columns not a multiple of " + std::to_string(m) : "not inside one wrapped buffer");
+}
 
 static bool gpu_share(GpuShare& gs, double f, bool experts, const void* res_base, size_t res_size, Core* core, std::string& err) {
   if (!(f >= 0 && f < 1)) return (err = experts ? "prefill_gpu_experts must be in [0, 1)" : "prefill_gpu_frac must be in [0, 1)"), false;
@@ -69,7 +118,7 @@ bool prefill_option(const std::string& name, const std::string& value, PrefillOp
 #if defined(DM_METAL)
     if (!gpu.h) {
       std::unique_ptr<GpuHalf> h(new GpuHalf());
-      if (!h->init()) return (err = "prefill_fast: GPU (Metal) init failed"), false;
+      if (!h->init()) return (err = "prefill_fast: GPU (Metal) init failed: " + h->init_error), false;
       if (!h->wrap(res_base, res_size)) return (err = "prefill_fast: the resident weights could not be wrapped"), false;
       bool any = false;
       for (int p = 0; p < core->cache.npools; p++)

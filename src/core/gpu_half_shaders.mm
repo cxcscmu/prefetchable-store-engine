@@ -259,6 +259,29 @@ inline float dot16_h4(half4 w0, half4 w1, half4 w2, half4 w3, half4 x0, half4 x1
   return float(s.x) + float(s.y) + float(s.z) + float(s.w);
 }
 
+// 8 codes of a row (KFMT 4, 2, 14, 24, 12, 22, 28) from column kk against x0, x1. A function, not a lambda: those need Metal 3.2
+// (macOS 15, iOS 18), and one construct the language lacks costs the whole library
+inline float codes8_dot(device const uchar* wp, uint kk, float4 x0, float4 x1) {
+  if (KFMT == 28u)
+    return dot(float4(mx8_h4(*(device const uchar4*)(wp + kk))), x0) + dot(float4(mx8_h4(*(device const uchar4*)(wp + kk + 4u))), x1);
+  const uint pk = *(device const uint*)(wp + kk / 2u);
+  float4 c0, c1;
+  if (KFMT == 4u) {
+    c0 = float4(float(pk & 15u), float((pk >> 4) & 15u), float((pk >> 8) & 15u), float((pk >> 12) & 15u));
+    c1 = float4(float((pk >> 16) & 15u), float((pk >> 20) & 15u), float((pk >> 24) & 15u), float((pk >> 28) & 15u));
+  } else if (KFMT == 2u) {
+    c0 = float4(float(pk & 12u) + 1.5f, float((pk >> 4) & 12u) + 1.5f, float((pk >> 8) & 12u) + 1.5f, float((pk >> 12) & 12u) + 1.5f);
+    c1 = float4(float((pk >> 16) & 12u) + 1.5f, float((pk >> 20) & 12u) + 1.5f, float((pk >> 24) & 12u) + 1.5f, float((pk >> 28) & 12u) + 1.5f);
+  } else if (KFMT == 14u || KFMT == 24u) {
+    c0 = float4(float(E2M1X2_H[pk & 15u]), float(E2M1X2_H[(pk >> 4) & 15u]), float(E2M1X2_H[(pk >> 8) & 15u]), float(E2M1X2_H[(pk >> 12) & 15u]));
+    c1 = float4(float(E2M1X2_H[(pk >> 16) & 15u]), float(E2M1X2_H[(pk >> 20) & 15u]), float(E2M1X2_H[(pk >> 24) & 15u]), float(E2M1X2_H[(pk >> 28) & 15u]));
+  } else {
+    c0 = float4(float(E2M1X2_M2_H[pk & 15u]), float(E2M1X2_M2_H[(pk >> 4) & 15u]), float(E2M1X2_M2_H[(pk >> 8) & 15u]), float(E2M1X2_M2_H[(pk >> 12) & 15u]));
+    c1 = float4(float(E2M1X2_M2_H[(pk >> 16) & 15u]), float(E2M1X2_M2_H[(pk >> 20) & 15u]), float(E2M1X2_M2_H[(pk >> 24) & 15u]), float(E2M1X2_M2_H[(pk >> 28) & 15u]));
+  }
+  return dot(c0, x0) + dot(c1, x1);
+}
+
 // 8 values of a BF16 (KFMT 16) or F32 row from column k
 inline float dot8_f(device const uchar* w, uint k, float4 x0, float4 x1) {
   if (KFMT == 32u) return dot(*(device const float4*)(w + (ulong)k * 4u), x0) + dot(*(device const float4*)(w + (ulong)(k + 4u) * 4u), x1);
@@ -538,36 +561,16 @@ inline void hmv_impl(device const uchar* w, device uchar* st, device const HJob*
               a1[q] = fma(s1_, dot(float4(*(device const uchar4*)(w1p + kk)), x0) + dot(float4(*(device const uchar4*)(w1p + kk + 4u)), x1), fma(b1_, xs, a1[q]));
           } else {
             const float xs = is_aff ? ((x0.x + x0.y + x0.z + x0.w) + (x1.x + x1.y + x1.z + x1.w)) : 0.f;
-            auto d8 = [&](device const uchar* wp) {
-              if (KFMT == 28u)
-                return dot(float4(mx8_h4(*(device const uchar4*)(wp + kk))), x0) + dot(float4(mx8_h4(*(device const uchar4*)(wp + kk + 4u))), x1);
-              const uint pk = *(device const uint*)(wp + kk / 2u);
-              float4 c0, c1;
-              if (KFMT == 4u) {
-                c0 = float4(float(pk & 15u), float((pk >> 4) & 15u), float((pk >> 8) & 15u), float((pk >> 12) & 15u));
-                c1 = float4(float((pk >> 16) & 15u), float((pk >> 20) & 15u), float((pk >> 24) & 15u), float((pk >> 28) & 15u));
-              } else if (KFMT == 2u) {
-                c0 = float4(float(pk & 12u) + 1.5f, float((pk >> 4) & 12u) + 1.5f, float((pk >> 8) & 12u) + 1.5f, float((pk >> 12) & 12u) + 1.5f);
-                c1 = float4(float((pk >> 16) & 12u) + 1.5f, float((pk >> 20) & 12u) + 1.5f, float((pk >> 24) & 12u) + 1.5f, float((pk >> 28) & 12u) + 1.5f);
-              } else if (KFMT == 14u || KFMT == 24u) {
-                c0 = float4(float(E2M1X2_H[pk & 15u]), float(E2M1X2_H[(pk >> 4) & 15u]), float(E2M1X2_H[(pk >> 8) & 15u]), float(E2M1X2_H[(pk >> 12) & 15u]));
-                c1 = float4(float(E2M1X2_H[(pk >> 16) & 15u]), float(E2M1X2_H[(pk >> 20) & 15u]), float(E2M1X2_H[(pk >> 24) & 15u]), float(E2M1X2_H[(pk >> 28) & 15u]));
-              } else {
-                c0 = float4(float(E2M1X2_M2_H[pk & 15u]), float(E2M1X2_M2_H[(pk >> 4) & 15u]), float(E2M1X2_M2_H[(pk >> 8) & 15u]), float(E2M1X2_M2_H[(pk >> 12) & 15u]));
-                c1 = float4(float(E2M1X2_M2_H[(pk >> 16) & 15u]), float(E2M1X2_M2_H[(pk >> 20) & 15u]), float(E2M1X2_M2_H[(pk >> 24) & 15u]), float(E2M1X2_M2_H[(pk >> 28) & 15u]));
-              }
-              return dot(c0, x0) + dot(c1, x1);
-            };
-            a0[q] = fma(s0_, d8(w0p), is_aff ? fma(b0_, xs, a0[q]) : a0[q]);
-            if (R_PER_SG == 2u && has_r1) a1[q] = fma(s1_, d8(w1p), is_aff ? fma(b1_, xs, a1[q]) : a1[q]);
+            a0[q] = fma(s0_, codes8_dot(w0p, kk, x0, x1), is_aff ? fma(b0_, xs, a0[q]) : a0[q]);
+            if (R_PER_SG == 2u && has_r1) a1[q] = fma(s1_, codes8_dot(w1p, kk, x0, x1), is_aff ? fma(b1_, xs, a1[q]) : a1[q]);
             if (KMODE == 1u) {
               const float us0 = is_aff ? float(sp20[g]) : is_nv ? nv_e4m3_x256_inv(sc20[g]) : mx_ue8m0(sc20[g]);
               const float ub0 = is_aff ? float(bp20[g]) : 0.f;
-              u0[q] = fma(us0, d8(w20p), is_aff ? fma(ub0, xs, u0[q]) : u0[q]);
+              u0[q] = fma(us0, codes8_dot(w20p, kk, x0, x1), is_aff ? fma(ub0, xs, u0[q]) : u0[q]);
               if (R_PER_SG == 2u && has_r1) {
                 const float us1 = is_aff ? float(sp21[g]) : is_nv ? nv_e4m3_x256_inv(sc21[g]) : mx_ue8m0(sc21[g]);
                 const float ub1 = is_aff ? float(bp21[g]) : 0.f;
-                u1[q] = fma(us1, d8(w21p), is_aff ? fma(ub1, xs, u1[q]) : u1[q]);
+                u1[q] = fma(us1, codes8_dot(w21p, kk, x0, x1), is_aff ? fma(ub1, xs, u1[q]) : u1[q]);
               }
             }
           }

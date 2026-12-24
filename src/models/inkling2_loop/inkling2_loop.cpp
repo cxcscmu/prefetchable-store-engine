@@ -202,25 +202,26 @@ struct Inkling : Model {
   size_t draft_head_bytes() const override { return dh ? dh->weight_bytes() + dh->state_bytes() : 0; }
   int gpu_decode = -1;
   bool gpu_dec_tried = false;
+  GpuDecodeStats gpu_stats;
   GpuHalf* dec_gpu(int n = 1) {
     (void)n;
     if (ref || gpu_decode == 0) return nullptr;
-    if (gpu_decode < 0 && (c.H < 512 || !GpuHalf::device_is_high_bw())) return nullptr;
+    if (!GpuDecodeStats::gpu_decode_pick(gpu_decode, core->ns.on, c.H)) return nullptr;
     if (!gpu.half() && !gpu_dec_tried) {
       gpu_dec_tried = true;
       bool handled = false;
-      std::string e;
-      prefill_option("prefill_fast", "1", po, gpu, R.base, R.size, core, handled, e);
+      gpu_stats.gpu_setup_error.clear();
+      prefill_option("prefill_fast", "1", po, gpu, R.base, R.size, core, handled, gpu_stats.gpu_setup_error);
     }
     GpuHalf* gh = gpu.half();
     return (gh && gh->dec_ready()) ? gh : nullptr;
   }
   // decode and verify passes on the GPU (the section before "a chunk of positions"); false: not taken, the CPU path computes it
-  bool gpu_decode_on(int n) const;
   bool gpu_pass(const int32_t* ids, int n, Want want, bool rollback);
   bool gpu_const(GpuHalf& G);
   struct GpuConst {  // offsets of the small tensors in GpuHalf's constant buffer
     bool ready = false, ok = false;
+    std::string why;   // !ok: what the GPU does not take
     double bytes = 0;  // resident bytes a pass reads (the head aside)
     struct L {
       size_t aq = 0, mq = 0, ln = 0, mlnorm = 0, kw = 0, vw = 0, aconv = 0, mconv = 0, qclip = 0, rclip = 0, rel = 0;
@@ -233,16 +234,16 @@ struct Inkling : Model {
   bool load_draft_head(std::string& err);
   std::string stats_json(int) const override {  // the exact greedy head's and the draft head's statistics
     std::ostringstream o;
-    o << "{";
+    o << "{\"gpu_decode\":" << gpu_stats.gpu_decode_json();
     if (fast_head) {
       const double n = std::max(1.0, sh.n_calls);
-      o << "\"fast_head\":{\"candidates_per_token\":" << sh.n_cand / n << ",\"coarse_ms\":" << sh.ms_coarse / n << ",\"exact_ms\":"
+      o << ",\"fast_head\":{\"candidates_per_token\":" << sh.n_cand / n << ",\"coarse_ms\":" << sh.ms_coarse / n << ",\"exact_ms\":"
         << sh.ms_exact / n << ",\"full_head_fallbacks\":" << gh_fallback << "}";
     }
-    if (dh) o << (fast_head ? "," : "") << "\"draft_head\":" << dh->stats_json();
+    if (dh) o << ",\"draft_head\":" << dh->stats_json();
     if (ver_passes > 0) {
       const double p = ver_passes;
-      o << (fast_head || dh ? "," : "") << "\"verify\":{\"steps\":" << ver_passes << ",\"positions\":" << ver_positions
+      o << ",\"verify\":{\"steps\":" << ver_passes << ",\"positions\":" << ver_positions
         << ",\"mb_per_pass\":{\"resident\":" << ver_res_bytes / 1e6 / p << ",\"head\":"
         << ver_head_bytes / 1e6 / p << ",\"touched\":" << (ver_res_bytes + ver_head_bytes) / 1e6 / p << "}}";
     }
@@ -253,6 +254,7 @@ struct Inkling : Model {
     sh.reset_stats();
     gh_fallback = 0;
     ver_passes = ver_positions = ver_head_bytes = ver_res_bytes = 0;
+    gpu_stats.gpu_decode_reset();
     if (dh) dh->reset_stats();
   }
 
@@ -1486,7 +1488,8 @@ static void proj_replay(Inkling& M) {
 
 void Inkling::step(State& s0, int32_t tok, Want want) {
   S = (IState*)&s0;
-  if (gpu_decode_on(1) && gpu_pass(&tok, 1, want, false)) return;
+  const GpuCbScope gpu_cbs(gpu_stats, gpu);
+  if (gpu_stats.gpu_decode_wanted(gpu_decode, core->ns.on, c.H) && gpu_stats.gpu_count(gpu_pass(&tok, 1, want, false))) return;
 #if DM_COUNTERS
   proj_replay(*this);
 #endif
@@ -1628,32 +1631,32 @@ void Inkling::step(State& s0, int32_t tok, Want want) {
 // layer()'s arithmetic, not its bits.
 // The state's convolutions change only once the whole pass is done, and the key and value slots written are ones no earlier
 // position reads (RING_SLACK), so after `false` the CPU path computes the same positions from an untouched state.
-bool Inkling::gpu_decode_on(int n) const {
-  if (n < 1 || n > RING_SLACK + 1 || ref || dh || !taps_.empty()) return false;
-  return gpu_decode >= 0 ? gpu_decode > 0 : (c.H >= 512 && GpuHalf::device_is_high_bw());
-}
-
 // the constant tensors in the GPU's buffer and whether every matrix is one its kernels take; once per model
 bool Inkling::gpu_const(GpuHalf& G) {
   if (gc_.ready) return gc_.ok;
   gc_.ready = true;
   const int H = c.H, KVD = c.NKV * c.HD, QD = c.NH * c.HD, NC = c.CE - c.CS;
   span_blocks();
-  gc_.ok = G.dec_ink_ready() && c.NE <= 512 && c.K <= 16 && NC > 0 && c.NP > 0;
+  gc_.why = G.dec_ink_why();
+  if (gc_.why.empty() && (c.NE > 512 || c.K > 16)) gc_.why = "routing of " + std::to_string(c.NE) + " experts, " + std::to_string(c.K) + " picks";
+  if (gc_.why.empty() && (NC <= 0 || c.NP <= 0)) gc_.why = "no looped core";
+  gc_.ok = gc_.why.empty();
   G.dec_const_reset();
   auto k = [&](const float* p, size_t n) { return G.dec_const(p, n * 4); };
   gc_.lw.resize(c.NL);
   for (int L = 0; L < c.NL && gc_.ok; L++) {
     const Lw& W = lw[L];
     GpuConst::L& g = gc_.lw[L];
-    std::vector<const Weight*> ws = {&W.q, &W.k, &W.v, &W.r, &W.o, &W.g, &W.sink, &W.router};
-    if (W.global) ws.insert(ws.end(), {&W.kwp, &W.vwp});
+    std::vector<std::pair<const char*, const Weight*>> ws = {{"q", &W.q}, {"k", &W.k}, {"v", &W.v}, {"r", &W.r}, {"o", &W.o}, {"g", &W.g},
+                                                            {"sink", &W.sink}, {"router", &W.router}};
+    if (W.global) ws.insert(ws.end(), {{"kwp", &W.kwp}, {"vwp", &W.vwp}});
     const size_t ngate0 = ws.size();
     if (W.core)
-      for (const Gate& m : W.mg) ws.insert(ws.end(), {&m.down, &m.forget, &m.gain});
+      for (const Gate& m : W.mg) ws.insert(ws.end(), {{"gate down", &m.down}, {"gate forget", &m.forget}, {"gate gain", &m.gain}});
     for (size_t j = 0; j < ws.size(); j++) {
-      gc_.ok = gc_.ok && G.dec_supports(*ws[j]);
-      gc_.bytes += (double)ws[j]->bytes() * (j >= ngate0 ? c.NP - 1 : W.core ? c.NP : 1);  // (the gates: all passes but the first)
+      const Weight& w = *ws[j].second;
+      if (gc_.ok && !G.dec_supports(w)) gc_.ok = false, gc_.why = gpu_weight_why("layer " + std::to_string(L) + " " + ws[j].first, w);
+      gc_.bytes += (double)w.bytes() * (j >= ngate0 ? c.NP - 1 : W.core ? c.NP : 1);  // (the gates: all passes but the first)
     }
     if (L > 0) g.aq = k(W.aq, (size_t)(W.global ? 3 : 1) * H);
     g.mq = k(W.mq, H);
@@ -1682,17 +1685,26 @@ bool Inkling::gpu_const(GpuHalf& G) {
 
 bool Inkling::gpu_pass(const int32_t* ids, int n, Want want, bool rollback) {
   const int pos0 = S->pos;
-  if (!gpu_decode_on(n) || ra_mode || (core->force && pos0 < core->force_n) || pos0 + n > S->ctx || core->cache.mem == Mem::FILE ||
-      (core->ns.on && core->comp.loaded))  // (the compensator: the layers' own path adds it)
-    return false;
+  auto decline = [&](std::string why) { return gpu_stats.gpu_decline(std::move(why)); };
+  if (ref) return decline("reference kernels");
+  if (n < 1 || n > RING_SLACK + 1) return decline("a pass of " + std::to_string(n) + " positions");
+  if (dh) return decline("the released draft head is loaded (it reads the CPU path's features)");
+  if (!taps_.empty()) return decline("taps on (the CPU path's features are kept)");
+  if (ra_mode) return decline("run-ahead");
+  if (core->force && pos0 < core->force_n) return decline("forced routing");
+  if (pos0 + n > S->ctx) return decline("the context is full");
+  if (core->cache.mem == Mem::FILE) return decline("expert memory: file (no slab)");
+  if (core->ns.on && core->comp.loaded) return decline("compensator loaded");  // (the layers' own path adds it)
   GpuHalf* const GH = dec_gpu(n);
-  if (!GH || (gc_.ready && !gc_.ok)) return false;
+  if (!GH) return gpu_stats.gpu_decline_setup(gpu);
+  if (gc_.ready && !gc_.ok) return decline(gc_.why);
   GpuHalf& G = *GH;
   for (int L = 0; L < c.NL; L++) {  // every layer's records in one slab the GPU reads
     const SlotPool& P = core->cache.pool(L);
-    if (!P.preg.empty() || !P.slab || !G.wrap(P.slab, P.slab_bytes)) return false;
+    if (!P.preg.empty() || !P.slab) return decline("layer " + std::to_string(L) + ": its expert slots are not one slab");
+    if (!G.wrap(P.slab, P.slab_bytes)) return decline("layer " + std::to_string(L) + ": its expert slab could not be wrapped");
   }
-  if (!gpu_const(G)) return false;
+  if (!gpu_const(G)) return decline(gc_.why);
   if (gpu_state_ != S->uid) {  // (an address can come back with another state's memory)
     G.dec_state_reset();
     gpu_state_ = S->uid;
@@ -1758,7 +1770,8 @@ bool Inkling::gpu_pass(const int32_t* ids, int n, Want want, bool rollback) {
   };
   for (int v = 0; v < NV; v++) {
     attn_cfg(v);
-    if (!ac.K || !G.dec_ink_attn_ok(ac)) return false;
+    if (std::string w = ac.K ? G.dec_ink_attn_why(ac) : "keys and values not half precision"; !w.empty())
+      return decline("layer " + std::to_string(c.visits[v].first) + " attention: " + w);
     attn_bytes = std::max(attn_bytes, ac.scratch_bytes());
   }
   const bool need_hn = want != Want::NONE || !df_taps.empty();
@@ -1774,7 +1787,7 @@ bool Inkling::gpu_pass(const int32_t* ids, int n, Want want, bool rollback) {
   const size_t mu = N * K, mu2 = n > 1 ? mu / 2 : 0;
   const size_t mats = 2 * tl(QD) + 2 * tl(KVD) + tl(RD) + tl(c.NH) + 2 * tl((size_t)c.NKV * c.SC) + tl(H) + tl(NE) + 4 * (tl(RK) + 2 * tl(H));
   const size_t tiles = (size_t)(NV + 1) * (mats + (mu + mu2) * (tl(c.I) + tl(H)) + 256) + tl(c.V);
-  if (!G.dec_begin_pass(ws, (size_t)(NV + 1) * (2 * (mu + mu2) + 32) + 32, tiles)) return false;
+  if (!G.dec_begin_pass(ws, (size_t)(NV + 1) * (2 * (mu + mu2) + 32) + 32, tiles)) return decline("a workspace of " + std::to_string(ws >> 20) + " MB");
   for (auto& r : regs) *r.first = G.dec_alloc(r.second);
   for (int v = 1; v < NV; v++) {  // (what need not outlive the application is shared)
     if (!rollback) std::copy(ap[0].in, ap[0].in + 4, ap[v].in);
@@ -1909,17 +1922,13 @@ bool Inkling::gpu_pass(const int32_t* ids, int n, Want want, bool rollback) {
       tab[e] = sl >= 0 && sl < P.n && cache.ready(L, sl) ? sl : -1;
       if (tiers && tab[e] >= 0 && cache.tp_tier[pl][sl] != 2) tab[e] |= GpuHalf::SLOT_COARSE;
     }
-    auto fmt_id = [](Weight::Kind k) -> uint32_t {  // (gpu_half_decode.mm hjob_fmt)
-      return k == Weight::AFF8 ? 8 : k == Weight::AFF4_MSB2 ? 2 : k == Weight::NVFP4 ? 14 : k == Weight::NVFP4_MSB2 ? 12 : k == Weight::MXFP4 ? 24
-           : k == Weight::MXFP4_MSB2 ? 22 : k == Weight::MXFP8 ? 28 : 4;
-    };
     const Weight::Kind kind = (Weight::Kind)(int)F.fmt, coarse = Weight::msb2_of(kind);
     GpuHalf::DecRouteCfg q{};
     q.layer = v, q.W = n, q.H = H, q.NE = NE, q.K = K, q.I = c.I;
     q.act = (int)mv.act, q.gcap = mv.gate_cap, q.ucap = mv.up_cap;
     q.renorm = true, q.sigmoid = true, q.route_scale = mv.route_scale, q.router_bias = mv.router_bias;
     resolve_layer(L, c.NL, ns, K).to_gpu(q, coarse != kind);
-    q.exp_fmt = fmt_id(kind), q.exp_fmt_coarse = fmt_id(coarse), q.exp_gmul = 1.f, q.trailer = F.fmt == Fmt::NVFP4 ? F.trailer : -1;
+    q.exp_fmt = weight_fmt_id(kind), q.exp_fmt_coarse = weight_fmt_id(coarse), q.exp_gmul = 1.f, q.trailer = F.fmt == Fmt::NVFP4 ? F.trailer : -1;
     q.slab_base = P.slab, q.slab_bytes = P.slab_bytes, q.rec_bytes = P.rec, q.fused_gu = F.fused;
     q.gu_c = F.gu_c, q.gu_s = F.gu_s, q.gu_b = F.gu_b, q.up_c = F.up_c, q.up_s = F.up_s, q.up_b = F.up_b, q.dn_c = F.dn_c, q.dn_s = F.dn_s, q.dn_b = F.dn_b;
     q.slot_tab = tab.data(), q.rlog_f_off = rlog_f, q.x_h_off = xm_h, q.y_f_off = ap[v].in[3], q.picked_out_off = ap[v].picked;
@@ -1931,13 +1940,14 @@ bool Inkling::gpu_pass(const int32_t* ids, int n, Want want, bool rollback) {
   std::vector<int> routed;  // applications the open command buffer routes
   int held = -1;            // one whose experts moe_chunk_gpu_prepare pinned for the open command buffer
   double enc_ms = 0, moe_ms = 0;
-  auto fail = [&]() {  // the GPU did not run a command buffer: the CPU computes this pass and the ones after it
+  auto fail = [&](const char* what, int v) {  // the GPU did not run a command buffer: the CPU computes this pass and the ones after it
     G.dec_cb_commit_wait();
     if (held >= 0) core->moe_chunk_gpu_finish(held, n, views[c.visits[held].first], 0);
     core->chunk_named = false;
     gc_.ok = false;
+    gc_.why = std::string("off since a pass did not complete: ") + what + (v < NV ? ", layer " + std::to_string(c.visits[v].first) : "");
     fprintf(stderr, "dmeng: inkling's GPU decode is off (a pass did not complete)\n");
-    return false;
+    return decline(gc_.why);
   };
   auto commit_cb = [&](int& miss) -> bool {  // runs what is encoded; miss: the application it stopped at, -1
     miss = -1;
@@ -1998,7 +2008,7 @@ bool Inkling::gpu_pass(const int32_t* ids, int n, Want want, bool rollback) {
   };
 
   if (gpu_win_ <= 0) gpu_win_ = NV;
-  if (!G.dec_cb_open()) return fail();
+  if (!G.dec_cb_open()) return fail("no command buffer", 0);
   for (int v = 0;;) {
     bool run = false, cpu_route = false;
     const auto te = clk::now();
@@ -2008,7 +2018,7 @@ bool Inkling::gpu_pass(const int32_t* ids, int n, Want want, bool rollback) {
         if (!core->cache.floor_keys.empty()) core->cache.expire_floors();
         if (core->cache.tier_due()) core->cache.tier_step();
       }
-      if (!encode_pre(v)) return fail();
+      if (!encode_pre(v)) return fail("encoding", v);
       if (route(v)) {
         encode_post(v);
         routed.push_back(v);
@@ -2017,7 +2027,7 @@ bool Inkling::gpu_pass(const int32_t* ids, int n, Want want, bool rollback) {
         run = cpu_route = true;
       }
     } else {
-      if (need_hn && !encode_head()) return fail();
+      if (need_hn && !encode_head()) return fail("encoding the head", v);
       run = true;
     }
     enc_ms += ms_since(te);
@@ -2026,16 +2036,16 @@ bool Inkling::gpu_pass(const int32_t* ids, int n, Want want, bool rollback) {
       continue;
     }
     int at;
-    if (!commit_cb(at)) return fail();
+    if (!commit_cb(at)) return fail("command buffer", v);
     if (at < 0 && cpu_route) at = v;
     if (at >= 0) {  // application `at` up to its router's logits is done: its experts, then on from behind it
-      if (!moe_read(at)) return fail();
+      if (!moe_read(at)) return fail("experts read on a miss", at);
       encode_post(at);
       v = at + 1;
       continue;
     }
     if (v >= NV) break;
-    if (!G.dec_cb_open()) return fail();
+    if (!G.dec_cb_open()) return fail("no command buffer", v);
     v++;
   }
 
@@ -2919,7 +2929,9 @@ void Inkling::sink_app(int v, int pos, const LM::StateSink& sink) {
 
 bool Inkling::forward_chunk(const int32_t* ids, int n, bool want_last, bool all_logits, bool rollback, int sub, const SpanRun* run) {
   const int H = c.H;
-  if (rollback && all_logits && !run && gpu_decode_on(n) && gpu_pass(ids, n, ver_want, true)) return true;
+  if (rollback && all_logits && !run && gpu_stats.gpu_decode_wanted(gpu_decode, core->ns.on, c.H) &&
+      gpu_stats.gpu_count(gpu_pass(ids, n, ver_want, true)))
+    return true;
   if (sub <= 0 || sub > n) sub = n;
   // sub-chunk boundaries: every sub positions, and at each capture position (an application's state is delivered there)
   std::vector<int> bnd;
@@ -3216,6 +3228,7 @@ int Inkling::head_argmax_n(const float* hns, int n, int32_t* out_ids, float* out
 bool Inkling::verify(State& s0, const int32_t* ids, int n, Want want) {
   S = (IState*)&s0;
   if (n < 1 || n > RING_SLACK + 1 || (core->force && S->pos < core->force_n)) return false;
+  const GpuCbScope gpu_cbs(gpu_stats, gpu);
   ver_want = want;
   const double r0 = T->bytes_res;
   ver_hb_full_ = 0;
@@ -3514,7 +3527,7 @@ bool Inkling::load_draft_head(std::string& err) {
   mkdir(cache.c_str(), 0755);
   o.fold = cache + "/ink_mtp_fold_bf16.bin";
   o.head = &head;
-  o.gpu = (gpu_decode > 0 || (gpu_decode < 0 && GpuHalf::device_is_high_bw())) ? dec_gpu(6) : nullptr;
+  o.gpu = dec_gpu(6);
   o.H = c.H;
   o.VU = c.VU;
   o.ctx = dh_ctx;

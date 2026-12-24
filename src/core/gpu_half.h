@@ -68,18 +68,36 @@ struct DsAttnCfg {
   }
 };
 
+// a weight format's number in the kernels (gpu_half_shaders.mm KFMT)
+static inline uint32_t weight_fmt_id(Weight::Kind k) {
+  switch (k) {
+    case Weight::BF16: return 16;
+    case Weight::F16: return 15;
+    case Weight::F32: return 32;
+    case Weight::AFF8: return 8;
+    case Weight::AFF4_MSB2: return 2;
+    case Weight::NVFP4: return 14;
+    case Weight::NVFP4_MSB2: return 12;
+    case Weight::MXFP4: return 24;
+    case Weight::MXFP4_MSB2: return 22;
+    case Weight::MXFP8: return 28;
+    default: return 4;  // AFF4
+  }
+}
+
 #if defined(DM_METAL)
 struct GpuHalf {
   void* impl = nullptr;
-  // the default of gpu_decode (--model-opt gpu_decode=0|1 is read first and overrides it): does the GPU decode a few positions
-  // faster than the CPU here? true on iOS and on Pro / Max / Ultra chips; any other chip is measured (bw_probe)
+  std::string init_error;  // why init() returned false
+  // the default of gpu_decode in fast mode (--model-opt gpu_decode=0|1 is read first and overrides it; exact mode's default is
+  // the CPU): does the GPU decode a few positions faster than the CPU here? Measured on every device (bw_probe)
   static bool device_is_high_bw();
   // Decoding a few positions streams the weights once per pass, so the side with more memory bandwidth wins it: large copies
   // timed on each side, once per process at the first call (a few ms)
   struct BwProbe {
-    bool ran = false, wide_name = false, gpu_wins = false;  // wide_name: a Pro / Max / Ultra by name
-    double gpu_gb_s = 0, cpu_gb_s = 0;                      // bytes read + written
-    double ms = 0, device_ms = 0;                           // the probe, and opening the Metal device before it
+    bool ran = false, gpu_wins = false;
+    double gpu_gb_s = 0, cpu_gb_s = 0;  // bytes read + written
+    double ms = 0, device_ms = 0;       // the probe, and opening the Metal device before it
     std::string name;
   };
   static const BwProbe& bw_probe();
@@ -139,7 +157,9 @@ struct GpuHalf {
   bool dflash_forward(int n_layers, int W, int S, int H, int NH, int inter, const float* x_in, const DFlashLayerW* layers,
                       int ctx_pos, const float* norm_w, const Weight* union_proj, int U, float* nx_out, float* ulog_out);
   // ---- Composable Single-CB Metal Decode / Verify API (W=1..8)
-  bool dec_ready() const;
+  // what a pass needs, "" or the first condition that fails: every model's kernels, and those of one model's own blocks
+  std::string dec_why() const, dec_qwen_why() const, dec_ink_why() const, dec_ds_why() const;
+  bool dec_ready() const { return dec_why().empty(); }
   bool dec_supports(const Weight& w, bool allow_dense = true) const;
   void dec_const_reset();
   size_t dec_const(const void* data, size_t bytes);
@@ -192,7 +212,7 @@ struct GpuHalf {
   bool dec_qsa(const DecQsaCfg& cfg);           // (false: nothing encoded)
   // ---- Inkling's block (src/models/inkling2_loop) of n <= 8 positions, fp32 as its CPU path: workspace offsets unless named
   // *_coff (dec_const); strides ld* in values, i the position
-  bool dec_ink_ready() const;
+  bool dec_ink_ready() const { return dec_ink_why().empty(); }
   static constexpr size_t DEC_NONE = ~(size_t)0;
   struct DecNormCfg {
     int n = 0, m = 1, H = 0;
@@ -224,14 +244,16 @@ struct GpuHalf {
     int parts() const { return ((win > 0 ? std::min(pos + n, win) : pos + n) + 255) / 256; }  // of a position's keys, at most (INK_PART)
     size_t scratch_bytes() const { return (size_t)n * NH * ((size_t)HD + DREL + (size_t)parts() * (HD + 4)) * 4 + 1024; }
   };
-  bool dec_ink_attn_ok(const DecInkAttnCfg& cfg) const;  // sizes dec_ink_attn runs
+  std::string dec_ink_attn_why(const DecInkAttnCfg& cfg) const;  // "": sizes dec_ink_attn runs, else the condition that fails
+  bool dec_ink_attn_ok(const DecInkAttnCfg& cfg) const { return dec_ink_attn_why(cfg).empty(); }
   bool dec_ink_attn(const DecInkAttnCfg& cfg);           // (false: nothing encoded)
   // ---- DeepSeek-V4.1's layer (DsMixCfg, DsAttnCfg above)
-  bool dec_ds_ready() const;
+  bool dec_ds_ready() const { return dec_ds_why().empty(); }
   void dec_ds_mix(const DsMixCfg& cfg);
   // the gated Engram value into the streams h [n][4][H]: kv [n][5 H] its projection, w [4 H] the products of the q and k weights
   void dec_ds_engram(int n, int H, float eps, size_t h_off, size_t kv_off, size_t w_coff);
-  bool dec_ds_attn_ok(const DsAttnCfg& cfg) const;  // sizes dec_ds_attn runs
+  std::string dec_ds_attn_why(const DsAttnCfg& cfg) const;  // "": sizes dec_ds_attn runs, else the condition that fails
+  bool dec_ds_attn_ok(const DsAttnCfg& cfg) const { return dec_ds_attn_why(cfg).empty(); }
   bool dec_ds_attn(const DsAttnCfg& cfg);           // (false: not to be used)
   bool dec_moe(int W, int H, int K, int I, int SI, int act, float gcap, float ucap, size_t x_h_off, const Exp* const* ex, int ne,
                const Weight* sg, const Weight* su, const Weight* sd, const float* w_wts, const float* sh_wts, size_t y_f_off,
@@ -283,6 +305,7 @@ struct GpuHalf {
   double ms_stage = 0, ms_gpu = 0, flops = 0;
   double dec_wall_ms = 0, dec_gpu_ms = 0;
   long sets = 0, failed = 0, dec_cbs = 0;
+  long dec_cbs_total = 0;  // (dec_reset_prof leaves it)
   void dec_reset_prof() { dec_wall_ms = dec_gpu_ms = 0; dec_cbs = 0; }
   size_t buffer_bytes() const;
   void trim();  // give the staging / output buffers back
@@ -293,6 +316,7 @@ struct GpuHalf {
 };
 #else
 struct GpuHalf {
+  std::string init_error = "this build has no Metal (DM_METAL off)";
   struct Exp {
     const Weight *gate, *up, *down;
     std::vector<int> pos, row;
@@ -334,6 +358,10 @@ struct GpuHalf {
   bool dflash_push_ctx(int, int, const float* const*, const Weight&, const DFlashLayerW*) { return false; }
   bool dflash_forward(int, int, int, int, int, int, const float*, const DFlashLayerW*, int, const float*, const Weight*, int, float*,
                       float*) { return false; }
+  std::string dec_why() const { return init_error; }
+  std::string dec_qwen_why() const { return init_error; }
+  std::string dec_ink_why() const { return init_error; }
+  std::string dec_ds_why() const { return init_error; }
   bool dec_ready() const { return false; }
   bool dec_supports(const Weight&, bool = true) const { return false; }
   void dec_const_reset() {}
@@ -394,11 +422,13 @@ struct GpuHalf {
     int parts() const { return ((win > 0 ? std::min(pos + n, win) : pos + n) + 255) / 256; }  // of a position's keys, at most (INK_PART)
     size_t scratch_bytes() const { return (size_t)n * NH * ((size_t)HD + DREL + (size_t)parts() * (HD + 4)) * 4 + 1024; }
   };
+  std::string dec_ink_attn_why(const DecInkAttnCfg&) const { return init_error; }
   bool dec_ink_attn_ok(const DecInkAttnCfg&) const { return false; }
   bool dec_ink_attn(const DecInkAttnCfg&) { return false; }
   bool dec_ds_ready() const { return false; }
   void dec_ds_mix(const DsMixCfg&) {}
   void dec_ds_engram(int, int, float, size_t, size_t, size_t) {}
+  std::string dec_ds_attn_why(const DsAttnCfg&) const { return init_error; }
   bool dec_ds_attn_ok(const DsAttnCfg&) const { return false; }
   bool dec_ds_attn(const DsAttnCfg&) { return false; }
   bool dec_moe(int, int, int, int, int, int, float, float, size_t, const Exp* const*, int, const Weight*, const Weight*,
@@ -443,6 +473,7 @@ struct GpuHalf {
   double ms_stage = 0, ms_gpu = 0, flops = 0;
   double dec_wall_ms = 0, dec_gpu_ms = 0;
   long sets = 0, failed = 0, dec_cbs = 0;
+  long dec_cbs_total = 0;  // (dec_reset_prof leaves it)
   void dec_reset_prof() { dec_wall_ms = dec_gpu_ms = 0; dec_cbs = 0; }
   size_t buffer_bytes() const { return 0; }
   void trim() {}

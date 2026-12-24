@@ -22,9 +22,7 @@ static GpuHalf::BwProbe run_bw_probe() {
     const auto t0 = clk::now();
     id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
     if (!dev) return p;
-    NSString* nm = dev.name ?: @"";
-    p.name = nm.UTF8String;
-    p.wide_name = [nm containsString:@"Pro"] || [nm containsString:@"Max"] || [nm containsString:@"Ultra"];
+    p.name = (dev.name ?: @"").UTF8String;
     id<MTLCommandQueue> q = [dev newCommandQueue];
     p.device_ms = ms_from(t0);
     const auto t1 = clk::now();
@@ -89,32 +87,25 @@ const GpuHalf::BwProbe& GpuHalf::bw_probe() {
   return p;
 }
 
-bool GpuHalf::device_is_high_bw() {
-#if TARGET_OS_IPHONE
-  return true;  // iOS lacks M4 SME; Metal GPU + Metal DSpark wins (+11% verified on iPhone 15 Plus)
-#else
-  const BwProbe& p = bw_probe();
-  return p.wide_name || p.gpu_wins;
-#endif
-}
+bool GpuHalf::device_is_high_bw() { return bw_probe().gpu_wins; }
 
 bool GpuHalf::init() {
   @autoreleasepool {
     if (impl) return true;
     HImpl* g = new HImpl();
-    g->dev = MTLCreateSystemDefaultDevice();
-    if (!g->dev) {
+    auto refuse = [&](std::string why) {
+      fprintf(stderr, "gpu_half: %s\n", why.c_str());
+      init_error = std::move(why);
       delete g;
       return false;
-    }
+    };
+    g->dev = MTLCreateSystemDefaultDevice();
+    if (!g->dev) return refuse("no Metal device");
     NSError* err = nil;
     MTLCompileOptions* co = [MTLCompileOptions new];
+    co.languageVersion = MTLLanguageVersion3_1;  // the oldest systems' (macOS 14, iOS 17): what they lack fails here as there
     id<MTLLibrary> lib = [g->dev newLibraryWithSource:[NSString stringWithUTF8String:kGpuHalfShaderSrc] options:co error:&err];
-    if (!lib) {
-      fprintf(stderr, "gpu_half: %s\n", err ? err.localizedDescription.UTF8String : "kernel compile failed");
-      delete g;
-      return false;
-    }
+    if (!lib) return refuse(err ? err.localizedDescription.UTF8String : "kernel compile failed");
     g->lib = lib;
     const char* nm[3][4] = {
       {"hg_a0", "hg_b0", "hg_c0", "hg_d0"},
@@ -124,11 +115,8 @@ bool GpuHalf::init() {
     for (int m = 0; m < 3; m++)
       for (int v = 0; v < 4; v++) {
         g->ps[m][v] = [g->dev newComputePipelineStateWithFunction:[lib newFunctionWithName:[NSString stringWithUTF8String:nm[m][v]]] error:&err];
-        if (!g->ps[m][v] || g->ps[m][v].maxTotalThreadsPerThreadgroup < 128) {
-          fprintf(stderr, "gpu_half: kernel %s unavailable\n", nm[m][v]);
-          delete g;
-          return false;
-        }
+        if (!g->ps[m][v] || g->ps[m][v].maxTotalThreadsPerThreadgroup < 128)
+          return refuse(std::string("kernel ") + nm[m][v] + " unavailable");
       }
     g->comb = [g->dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"hc"] error:&err];
     g->qa = [g->dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"qa"] error:&err];
@@ -168,11 +156,7 @@ bool GpuHalf::init() {
     g->head_arg = kern("head_argmax_k");
     if (!g->qa) fprintf(stderr, "gpu_half: no attention kernel (%s)\n", err ? err.localizedDescription.UTF8String : "");
     g->q = [g->dev newCommandQueue];
-    if (!g->comb || !g->q) {
-      fprintf(stderr, "gpu_half: %s\n", err ? err.localizedDescription.UTF8String : "no combination kernel or queue");
-      delete g;
-      return false;
-    }
+    if (!g->comb || !g->q) return refuse(err ? err.localizedDescription.UTF8String : "no combination kernel or queue");
     g->page = (size_t)getpagesize();
     g->max_len = (size_t)g->dev.maxBufferLength;
     impl = g;

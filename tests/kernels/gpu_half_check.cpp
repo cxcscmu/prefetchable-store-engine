@@ -5,6 +5,7 @@
 //   gpu_half_check [reps]        everything
 //   gpu_half_check --routing     the routing rule only: single step = batched step = GPU
 //   gpu_half_check --probe       the CPU / GPU bandwidth probe only
+// Without a usable GPU nothing is checked: exit code 1, or 0 with --allow-no-gpu (any mode)
 #include <sys/mman.h>
 #include <unistd.h>
 
@@ -1079,20 +1080,33 @@ static int routing_check(GpuHalf& g) {
   return fail;
 }
 
+static bool allow_no_gpu = false;  // --allow-no-gpu
+static int no_gpu(const std::string& why) {
+  printf("{\"gpu\":false,\"ok\":%s}\n", allow_no_gpu ? "true" : "false");
+  fprintf(stderr, "gpu_half_check: nothing was checked, no usable GPU (%s)%s\n", why.c_str(), allow_no_gpu ? "" : "; --allow-no-gpu accepts that");
+  return allow_no_gpu ? 0 : 1;
+}
+
 // GpuHalf::device_is_high_bw: measured once per process, the choice the measurement's
 static int bw_probe_check() {
   const GpuHalf::BwProbe& p = GpuHalf::bw_probe();
   const bool a = GpuHalf::device_is_high_bw(), b = GpuHalf::device_is_high_bw();
-  const bool ok = p.ran && p.gpu_gb_s > 0 && p.cpu_gb_s > 0 && &p == &GpuHalf::bw_probe() && a == b && (a == p.gpu_wins || (a && p.wide_name));
+  const bool ok = p.ran && p.gpu_gb_s > 0 && p.cpu_gb_s > 0 && &p == &GpuHalf::bw_probe() && a == b && a == p.gpu_wins;
   printf("{\"bw_probe\":\"%s\",\"gpu_gb_s\":%.1f,\"cpu_gb_s\":%.1f,\"probe_ms\":%.2f,\"device_ms\":%.2f,\"gpu_wins\":%s,\"gpu_decode_auto\":%s,\"ok\":%s}\n",
          p.name.c_str(), p.gpu_gb_s, p.cpu_gb_s, p.ms, p.device_ms, p.gpu_wins ? "true" : "false", a ? "true" : "false", ok ? "true" : "false");
   return !ok;
 }
 
 int main(int argc, char** argv) {
+  for (int i = 1; i < argc; i++)
+    if (!std::strcmp(argv[i], "--allow-no-gpu")) {
+      allow_no_gpu = true;
+      std::move(argv + i + 1, argv + argc, argv + i);
+      argc--, i--;
+    }
   if (argc > 1 && (std::strcmp(argv[1], "--bench-chain") == 0 || std::strcmp(argv[1], "--bench-bw") == 0)) {
     GpuHalf g;
-    if (!g.init()) return printf("{\"gpu\":false}\n"), 0;
+    if (!g.init()) return no_gpu(g.init_error);
     Pool pool(8);
     std::mt19937 rng(42);
     const size_t REG = (size_t)1024 << 20;
@@ -1154,18 +1168,18 @@ int main(int argc, char** argv) {
     }
     return 0;
   }
-  if (argc > 1 && !std::strcmp(argv[1], "--probe")) return bw_probe_check();
+  if (argc > 1 && !std::strcmp(argv[1], "--probe")) {
+    GpuHalf g;
+    return g.init() ? bw_probe_check() : no_gpu(g.init_error);
+  }
   if (argc > 1 && !std::strcmp(argv[1], "--routing")) {
     GpuHalf g;
-    return g.init() ? routing_check(g) != 0 : (printf("{\"gpu\":false}\n"), 0);
+    return g.init() ? routing_check(g) != 0 : no_gpu(g.init_error);
   }
   const int reps = argc > 1 ? atoi(argv[1]) : 5;
   const int probe_fail = bw_probe_check();  // (first: as a process that decodes meets it)
   GpuHalf g;
-  if (!g.init()) {
-    printf("{\"gpu\":false}\n");
-    return 0;
-  }
+  if (!g.init()) return no_gpu(g.init_error);
   Pool pool(8);
   std::mt19937 rng(1);
   std::normal_distribution<float> nd(0.f, 1.f);

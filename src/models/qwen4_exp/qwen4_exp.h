@@ -250,9 +250,10 @@ struct Flash : Model {
   struct Ver;
   std::shared_ptr<Ver> V;
   int gpu_decode = -1;
-  bool gpu_decode_on(int n) const;
+  GpuDecodeStats gpu_stats;
   struct DecConst {
     bool ready = false, ok = false, rc_ok = false;
+    std::string why;  // !ok: what the GPU does not take
     size_t fin_nw = 0;
     struct L { size_t ahc_nw = 0, mhc_nw = 0, g_conv = 0, g_A = 0, g_dt = 0, g_gn = 0, qn = 0, kn = 0, ixqn = 0, ixkn = 0; Weight rc_g, rc_u, rc_d; };
     std::vector<L> lw;

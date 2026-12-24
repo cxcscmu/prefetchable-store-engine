@@ -882,19 +882,21 @@ int Flash::head_argmax_n(const float* hns, int n, int32_t* out_ids, float* out_c
 
 const float* Flash::logits_at(int i) const { return V && i >= 0 && i < V->n ? V->lg.data() + (size_t)i * c.V : nullptr; }
 
-bool Flash::gpu_decode_on(int n) const {
-  return gpu_decode >= 0 ? (gpu_decode > 0) : (c.H >= 512 && (GpuHalf::device_is_high_bw() || n >= 6));
-}
-
 bool Flash::gpu_pass(const int32_t* ids, int n, Want want, Ver* ver) {
-  if (n < 1 || n > TMAX || ref || c.DK != 128 || c.DV != 128 || c.CK > 5) return false;
+  auto decline = [&](std::string why) { return gpu_stats.gpu_decline(std::move(why)); };
+  if (ref) return decline("reference kernels");
+  if (n < 1 || n > TMAX) return decline("a pass of " + std::to_string(n) + " positions");
+  if (core->force && S->pos < core->force_n) return decline("forced routing");
+  if (c.DK != 128 || c.DV != 128 || c.CK > 5)
+    return decline("Gated DeltaNet of key " + std::to_string(c.DK) + ", value " + std::to_string(c.DV) + ", convolution " + std::to_string(c.CK));
   if (!gpu.half()) {
     bool h = false;
     std::string e;
-    if (!prefill_option("prefill_fast", "1", po, gpu, R.base, R.size, core, h, e) || !gpu.half()) return false;
+    if (!prefill_option("prefill_fast", "1", po, gpu, R.base, R.size, core, h, e)) return decline(e);
+    if (!gpu.half()) return decline("GpuHalf not set up");
   }
   GpuHalf* GH = gpu.half();
-  if (!GH || !GH->dec_ready()) return false;
+  if (std::string w = GH->dec_qwen_why(); !w.empty()) return decline(w);
   static const bool gpu_prof = std::getenv("DMENG_GPU_PROFILE") != nullptr;
   const auto pt0 = clk::now();
   if (gpu_prof) GH->dec_reset_prof();
@@ -905,18 +907,21 @@ bool Flash::gpu_pass(const int32_t* ids, int n, Want want, Ver* ver) {
   if (!dc_.ready) {
     GH->dec_const_reset();
     dc_.lw.resize(NL);
-    dc_.ok = GH->dec_supports(fin.down) && GH->dec_supports(fin.up);
+    dc_.ok = true;
+    auto need = [&](const char* name, int L, const Weight& w) {
+      if (!dc_.ok || GH->dec_supports(w)) return;
+      dc_.ok = false;
+      dc_.why = gpu_weight_why(L < 0 ? name : "layer " + std::to_string(L) + " " + name, w);
+    };
+    need("fin.down", -1, fin.down), need("fin.up", -1, fin.up);
     for (int L = 0; L < NL; L++) {
       const Lw& W = lw[L];
-      dc_.ok = dc_.ok && GH->dec_supports(W.ahc.down) && GH->dec_supports(W.ahc.inj) && GH->dec_supports(W.ahc.up) &&
-               GH->dec_supports(W.mhc.down) && GH->dec_supports(W.mhc.inj) && GH->dec_supports(W.mhc.up) &&
-               GH->dec_supports(W.router) && (W.shgate.kind == Weight::NONE || GH->dec_supports(W.shgate)) &&
-               GH->dec_supports(W.o);
-      if (W.lin) {
-        dc_.ok = dc_.ok && GH->dec_supports(W.qkv) && GH->dec_supports(W.z) && GH->dec_supports(W.wb) && GH->dec_supports(W.wa);
-      } else {
-        dc_.ok = dc_.ok && GH->dec_supports(W.q) && GH->dec_supports(W.k) && GH->dec_supports(W.v) && GH->dec_supports(W.ix);
-      }
+      need("ahc.down", L, W.ahc.down), need("ahc.inj", L, W.ahc.inj), need("ahc.up", L, W.ahc.up);
+      need("mhc.down", L, W.mhc.down), need("mhc.inj", L, W.mhc.inj), need("mhc.up", L, W.mhc.up);
+      need("router", L, W.router), need("o", L, W.o);
+      if (W.shgate.kind != Weight::NONE) need("shgate", L, W.shgate);
+      if (W.lin) need("qkv", L, W.qkv), need("z", L, W.z), need("wb", L, W.wb), need("wa", L, W.wa);
+      else need("q", L, W.q), need("k", L, W.k), need("v", L, W.v), need("ix", L, W.ix);
       dc_.lw[L].ahc_nw = GH->dec_const(W.ahc.norm, (size_t)N * 4);
       dc_.lw[L].mhc_nw = GH->dec_const(W.mhc.norm, (size_t)N * 4);
       if (W.lin) {
@@ -948,7 +953,7 @@ bool Flash::gpu_pass(const int32_t* ids, int n, Want want, Ver* ver) {
     }
     dc_.ready = true;
   }
-  if (!dc_.ok) return false;
+  if (!dc_.ok) return decline(dc_.why);
 
   bool can_route_gpu =
       core->mi.formats.size() == 1 && core->cache.P[0].preg.empty() && core->cache.P[0].slab &&
@@ -961,10 +966,6 @@ bool Flash::gpu_pass(const int32_t* ids, int n, Want want, Ver* ver) {
                     xd.kind == xg.kind && (xu.kind == Weight::NONE || xu.kind == xg.kind) &&
                     GH->wrap(core->cache.P[0].slab, core->cache.P[0].slab_bytes);
   }
-  auto fmt_id = [](Weight::Kind k) -> uint32_t {  // (gpu_half_internal.h hjob_fmt)
-    return k == Weight::AFF8 ? 8u : k == Weight::AFF4_MSB2 ? 2u : k == Weight::NVFP4 ? 14u : k == Weight::NVFP4_MSB2 ? 12u
-         : k == Weight::MXFP4 ? 24u : k == Weight::MXFP4_MSB2 ? 22u : 4u;
-  };
   const bool rc_gpu_on = core->ns.on && core->comp.loaded && dc_.rc_ok;
   const int RI = rc_gpu_on ? core->comp.inter : 0;
 
@@ -1001,7 +1002,7 @@ bool Flash::gpu_pass(const int32_t* ids, int n, Want want, Ver* ver) {
     min_tiles = (size_t)(NL + 1) * (mats + moe) + tl(LOW) + tl(N) + tl(c.V);
     min_jobs = (size_t)(NL + 1) * (2 * (mu + mu2) + 32) + 32;
   }
-  if (!GH->dec_begin_pass(ws_bytes, min_jobs, min_tiles)) return false;
+  if (!GH->dec_begin_pass(ws_bytes, min_jobs, min_tiles)) return decline("a workspace of " + std::to_string(ws_bytes >> 20) + " MB");
 
   const size_t hyp_f = GH->dec_alloc((size_t)n * N * 4);
   const size_t nrm_f = GH->dec_alloc((size_t)n * N * 4);
@@ -1091,7 +1092,61 @@ bool Flash::gpu_pass(const int32_t* ids, int n, Want want, Ver* ver) {
   auto open_cb = [&]() -> bool {
     if (cb_open) return true;
     cb_open = GH->dec_cb_open();
-    return cb_open;
+    return cb_open || decline("no command buffer");
+  };
+  auto keep_gdn = [&](int L) {  // a verify's projections and convolved inputs of a Gated DeltaNet layer, for commit()
+    if (!ver || !lw[L].lin) return;
+    std::memcpy(ver->gp[L].data(), GH->dec_ptr(qkv_f_v[L]), (size_t)n * PW * 4);
+    std::memcpy(ver->cvp[L].data(), GH->dec_ptr(cv_f_v[L]), (size_t)n * C * 4);
+  };
+  // layer L from its router's logits (a finished command buffer's): its experts routed, read and pinned by the core, then
+  // computed in the command buffer opened here, up to the layer's end
+  auto moe_from_logits = [&](int L) -> bool {
+    keep_gdn(L);
+    const float* mix_p = (const float*)GH->dec_ptr(mix_f_v[L]);
+    float* rlog_p = (float*)GH->dec_ptr(rlog_f_v[L]);
+    if (lw[L].shgate.kind == Weight::NONE)
+      for (int i = 0; i < n; i++) rlog_p[(size_t)i * (NE + 1) + NE] = 0.f;
+    const float* xm[TMAX];
+    for (int i = 0; i < n; i++) xm[i] = mix_p + (size_t)i * H;
+    const MoeView& mv = views[L];
+    bool has_bias = false;
+    const auto t_mp = clk::now();
+    if (!core->moe_chunk_gpu_prepare(L, n, rlog_p, xm, mv, cg_ex, pw_tmp, shw_tmp,
+                                     (!rc_gpu_on && !bias_tmp.empty()) ? bias_tmp.data() : nullptr, has_bias, 0))
+      return decline("layer " + std::to_string(L) + ": moe_chunk_gpu_prepare (no slots for the pass's experts)");
+    if (has_bias) std::memcpy(GH->dec_ptr(bias_f), bias_tmp.data(), (size_t)n * H * 4);
+    if (gpu_prof) moe_prep_ms += ms_since(t_mp);
+    gh_ex.resize(cg_ex.size());
+    std::vector<const GpuHalf::Exp*> ep(cg_ex.size());
+    for (size_t q = 0; q < cg_ex.size(); q++) {
+      gh_ex[q].gate = cg_ex[q].gate;
+      gh_ex[q].up = cg_ex[q].up;
+      gh_ex[q].down = cg_ex[q].down;
+      gh_ex[q].pos = cg_ex[q].pos;
+      gh_ex[q].row = cg_ex[q].row;
+      ep[q] = &gh_ex[q];
+    }
+    if (!open_cb()) { core->moe_chunk_gpu_finish(L, n, mv, 0); return false; }
+    const auto t_me = clk::now();
+    if (!GH->dec_moe(n, H, c.K, c.I, c.SI, (int)mv.act, mv.gate_cap, mv.up_cap, mix_h_v[L], ep.data(), (int)ep.size(),
+                     mv.shared ? mv.sh_gate : nullptr, mv.shared ? mv.sh_up : nullptr, mv.shared ? mv.sh_down : nullptr,
+                     pw_tmp.data(), shw_tmp.data(), blk_f, moe_s0, moe_s1,
+                     rc_gpu_on ? &dc_.lw[L].rc_g : nullptr, rc_gpu_on ? &dc_.lw[L].rc_u : nullptr,
+                     rc_gpu_on ? &dc_.lw[L].rc_d : nullptr, rc_gpu_on ? core->comp.inter : 0)) {
+      GH->dec_cb_commit_wait();
+      cb_open = false;
+      core->moe_chunk_gpu_finish(L, n, mv, 0);
+      return decline("layer " + std::to_string(L) + ": dec_moe");
+    }
+    if (gpu_prof) moe_enc_ms += ms_since(t_me);
+    prev_moe_L = L;
+    GH->dec_barrier();
+    GH->dec_hc_add(n, HC, H, hyp_f, blk_f, H, inj_f, has_bias ? bias_f : ~(size_t)0);
+    GH->dec_barrier();
+    for (size_t ti = 0; ti < df_taps.size(); ti++)  // (a pass stopped here took this layer's tap before its experts)
+      if (df_taps[ti] == L && L < NL - 1) GH->dec_copy_tap(n, H, N, (int)df_taps.size(), (int)ti, hyp_f, df_taps_f);
+    return true;
   };
   // layers per command buffer: all of them while their experts are held; a missing one stops the pass there and what was
   // encoded behind it is encoded again, so the window halves when that was much and grows back after a clean one
@@ -1104,124 +1159,24 @@ bool Flash::gpu_pass(const int32_t* ids, int n, Want want, Ver* ver) {
     const bool ok = GH->dec_cb_commit_wait();
     cb_open = false;
     finish_prev_moe();
-    if (!ok) return false;
+    if (!ok) return decline("a command buffer did not complete");
     if (!gpu_routed_layers.empty()) {
       const uint32_t ab = GH->dec_abort_flag();
       const int miss_L = ab ? (int)ab - 1 : -1;
-      const long now_tok = core->tok_clock;
-      const int steps = core->mi.steps;
       if (miss_L < 0) gpu_win_ = std::min(NL, 2 * gpu_win_);
       else if (gpu_routed_layers.back() - miss_L >= 4) gpu_win_ = std::max(4, gpu_win_ / 2);
-      static thread_local std::vector<int> seen_slots;
       for (int Lr : gpu_routed_layers) {
         if (miss_L >= 0 && Lr >= miss_L) break;
-        if (ver && lw[Lr].lin) {
-          std::memcpy(ver->gp[Lr].data(), GH->dec_ptr(qkv_f_v[Lr]), (size_t)n * PW * 4);
-          std::memcpy(ver->cvp[Lr].data(), GH->dec_ptr(cv_f_v[Lr]), (size_t)n * C * 4);
-        }
+        keep_gdn(Lr);
         // the picks computed, the released router's weights and picks (dec_route_moe)
         const int32_t* pk_p = (const int32_t*)GH->dec_ptr(picked_f_v[Lr]);
         const float* rel_w = (const float*)(pk_p + (size_t)n * c.K);
         const int32_t* rel_pk = pk_p + (size_t)2 * n * c.K;
-        if (core->pick_log)
-          for (int i = 0; i < n; i++) core->log_picks(core->pos + i, Lr, rel_pk + (size_t)i * c.K);
-        const ExpertFormat& F = core->mi.formats[core->mi.layer_fmt[Lr]];
-        const long now_s = now_tok * steps + Lr;
-        const RoutingPolicy rp = resolve_layer(Lr, NL, core->ns, c.K);
-        uint64_t uniq_exp = 0;
-        seen_slots.clear();
-        for (int i = 0; i < n; i++) {
-          for (int j = 0; j < c.K; j++) {
-            const int e = pk_p[(size_t)i * c.K + j];
-            if (e < 0) continue;
-            core->cache.st.n_pick_r[1]++;
-            core->cache.st.n_hit++;
-            core->cache.st.n_hit_r[1]++;
-            const int sl = core->cache.slot_of(Lr, e);
-            if (sl >= 0 && !rp.coarse(j)) core->cache.ran_full(Lr, sl);
-            if (sl >= 0 && std::find(seen_slots.begin(), seen_slots.end(), sl) == seen_slots.end()) {
-              seen_slots.push_back(sl);
-              core->cache.use(Lr, sl, now_tok + i, now_s);
-              uniq_exp++;
-            }
-          }
-        }
-        T->bytes_exp += (double)uniq_exp * F.touched;
-        if (core->hook && n == 1 && !core->chunk_named) {
-          const float* mp_lr = (const float*)GH->dec_ptr(mix_f_v[Lr]);
-          core->hook->before_moe(*core, Lr, mp_lr);
-          static thread_local std::vector<Job> j1;
-          j1.clear();
-          core->hook->router_rows(*core, Lr, mp_lr, j1);
-          if (!j1.empty()) {
-            core->xin.prep(mp_lr, H);
-            run_rows(*core->pool, j1.data(), (int)j1.size(), 16, core->o.ref, &T->bytes_res);
-          }
-          core->hook->after_router(*core, Lr);
-          core->hook->after_moe(*core, Lr, rel_pk, rel_w);
-          core->hook->release(*core, Lr);
-        } else if (core->hook && n >= 2) {  // a verify pass: its inputs for Core::chunk_commit, its names given back
-          if (core->chunk_xn != n) {
-            core->chunk_xn = n;
-            core->chunk_x.resize((size_t)steps * n * H);
-          }
-          std::memcpy(core->chunk_x.data() + (size_t)Lr * n * H, GH->dec_ptr(mix_f_v[Lr]), (size_t)n * H * 4);
-          if (core->chunk_named) {
-            core->hook->chunk_after_moe(*core, Lr, n, rel_pk);
-            core->hook->chunk_release(*core, Lr, n);
-          }
-        }
+        core->moe_chunk_gpu_routed(Lr, n, views[Lr], rel_pk, rel_w, pk_p, (const float*)GH->dec_ptr(mix_f_v[Lr]));
       }
       gpu_routed_layers.clear();
       if (miss_L >= 0) {
-        if (ver && lw[miss_L].lin) {
-          std::memcpy(ver->gp[miss_L].data(), GH->dec_ptr(qkv_f_v[miss_L]), (size_t)n * PW * 4);
-          std::memcpy(ver->cvp[miss_L].data(), GH->dec_ptr(cv_f_v[miss_L]), (size_t)n * C * 4);
-        }
-        const float* mix_p = (const float*)GH->dec_ptr(mix_f_v[miss_L]);
-        float* rlog_p = (float*)GH->dec_ptr(rlog_f_v[miss_L]);
-        if (lw[miss_L].shgate.kind == Weight::NONE)
-          for (int i = 0; i < n; i++) rlog_p[(size_t)i * (NE + 1) + NE] = 0.f;
-        const float* xm[TMAX];
-        for (int i = 0; i < n; i++) xm[i] = mix_p + (size_t)i * H;
-        bool has_bias = false;
-        const auto t_mp = clk::now();
-        if (!core->moe_chunk_gpu_prepare(miss_L, n, rlog_p, xm, views[miss_L], cg_ex, pw_tmp, shw_tmp,
-                                         (!rc_gpu_on && !bias_tmp.empty()) ? bias_tmp.data() : nullptr, has_bias, 0))
-          return false;
-        if (has_bias) std::memcpy(GH->dec_ptr(bias_f), bias_tmp.data(), (size_t)n * H * 4);
-        if (gpu_prof) moe_prep_ms += ms_since(t_mp);
-        gh_ex.resize(cg_ex.size());
-        std::vector<const GpuHalf::Exp*> ep(cg_ex.size());
-        for (size_t q = 0; q < cg_ex.size(); q++) {
-          gh_ex[q].gate = cg_ex[q].gate;
-          gh_ex[q].up = cg_ex[q].up;
-          gh_ex[q].down = cg_ex[q].down;
-          gh_ex[q].pos = cg_ex[q].pos;
-          gh_ex[q].row = cg_ex[q].row;
-          ep[q] = &gh_ex[q];
-        }
-        if (!open_cb()) { core->moe_chunk_gpu_finish(miss_L, n, views[miss_L], 0); return false; }
-        const MoeView& mv = views[miss_L];
-        const auto t_me = clk::now();
-        if (!GH->dec_moe(n, H, c.K, c.I, c.SI, (int)mv.act, mv.gate_cap, mv.up_cap, mix_h_v[miss_L], ep.data(), (int)ep.size(),
-                         mv.shared ? mv.sh_gate : nullptr, mv.shared ? mv.sh_up : nullptr, mv.shared ? mv.sh_down : nullptr,
-                         pw_tmp.data(), shw_tmp.data(), blk_f, moe_s0, moe_s1,
-                         rc_gpu_on ? &dc_.lw[miss_L].rc_g : nullptr, rc_gpu_on ? &dc_.lw[miss_L].rc_u : nullptr,
-                         rc_gpu_on ? &dc_.lw[miss_L].rc_d : nullptr, rc_gpu_on ? core->comp.inter : 0)) {
-          GH->dec_cb_commit_wait();
-          cb_open = false;
-          core->moe_chunk_gpu_finish(miss_L, n, mv, 0);
-          return false;
-        }
-        if (gpu_prof) moe_enc_ms += ms_since(t_me);
-        prev_moe_L = miss_L;
-        GH->dec_barrier();
-        GH->dec_hc_add(n, HC, H, hyp_f, blk_f, H, inj_f, has_bias ? bias_f : ~(size_t)0);
-        GH->dec_barrier();
-        for (size_t ti = 0; ti < df_taps.size(); ti++)  // the aborted pass's tap of this layer predates its experts
-          if (df_taps[ti] == miss_L && miss_L < NL - 1)
-            GH->dec_copy_tap(n, H, N, (int)df_taps.size(), (int)ti, hyp_f, df_taps_f);
+        if (!moe_from_logits(miss_L)) return false;
         resume_L = miss_L;
       }
     }
@@ -1363,8 +1318,8 @@ bool Flash::gpu_pass(const int32_t* ids, int n, Want want, Ver* ver) {
       rc_cfg.sh_scalar_gate = (W.shgate.kind != Weight::NONE);
       resolve_layer(L, NL, core->ns, c.K).to_gpu(rc_cfg, Weight::msb2_of(xg.kind) != xg.kind);
       rc_cfg.gcap = mv.gate_cap; rc_cfg.ucap = mv.up_cap;
-      rc_cfg.exp_fmt = fmt_id(xg.kind);
-      rc_cfg.exp_fmt_coarse = fmt_id(Weight::msb2_of(xg.kind));
+      rc_cfg.exp_fmt = weight_fmt_id(xg.kind);
+      rc_cfg.exp_fmt_coarse = weight_fmt_id(Weight::msb2_of(xg.kind));
       rc_cfg.exp_gmul = xg.gmul;
       rc_cfg.slab_base = P.slab; rc_cfg.slab_bytes = P.slab_bytes; rc_cfg.rec_bytes = P.rec;
       rc_cfg.gu_c = EF.gu_c; rc_cfg.gu_s = EF.gu_s; rc_cfg.gu_b = EF.gu_b;
@@ -1404,55 +1359,7 @@ bool Flash::gpu_pass(const int32_t* ids, int n, Want want, Ver* ver) {
       else std::memcpy(df_tap_step.data(), tp, df_taps.size() * H * 4);
     }
 
-    if (ver && W.lin) {
-      std::memcpy(ver->gp[L].data(), GH->dec_ptr(qkv_f), (size_t)n * PW * 4);
-      std::memcpy(ver->cvp[L].data(), GH->dec_ptr(cv_f), (size_t)n * C * 4);
-    }
-    const float* mix_p = (const float*)GH->dec_ptr(mix_f);
-    float* rlog_p = (float*)GH->dec_ptr(rlog_f);
-    if (W.shgate.kind == Weight::NONE)
-      for (int i = 0; i < n; i++) rlog_p[(size_t)i * (NE + 1) + NE] = 0.f;
-    const float* xm[TMAX];
-    for (int i = 0; i < n; i++) xm[i] = mix_p + (size_t)i * H;
-    bool has_bias = false;
-    const auto t_mp = clk::now();
-    if (!core->moe_chunk_gpu_prepare(L, n, rlog_p, xm, views[L], cg_ex, pw_tmp, shw_tmp,
-                                     (!rc_gpu_on && !bias_tmp.empty()) ? bias_tmp.data() : nullptr, has_bias, 0)) {
-      return false;
-    }
-    if (has_bias) std::memcpy(GH->dec_ptr(bias_f), bias_tmp.data(), (size_t)n * H * 4);
-    if (gpu_prof) moe_prep_ms += ms_since(t_mp);
-    gh_ex.resize(cg_ex.size());
-    std::vector<const GpuHalf::Exp*> ep(cg_ex.size());
-    for (size_t q = 0; q < cg_ex.size(); q++) {
-      gh_ex[q].gate = cg_ex[q].gate;
-      gh_ex[q].up = cg_ex[q].up;
-      gh_ex[q].down = cg_ex[q].down;
-      gh_ex[q].pos = cg_ex[q].pos;
-      gh_ex[q].row = cg_ex[q].row;
-      ep[q] = &gh_ex[q];
-    }
-    if (!open_cb()) { core->moe_chunk_gpu_finish(L, n, views[L], 0); return false; }
-    const auto t_me = clk::now();
-    if (!GH->dec_moe(n, H, c.K, c.I, c.SI, (int)mv.act, mv.gate_cap, mv.up_cap, mix_h, ep.data(), (int)ep.size(),
-                     mv.shared ? mv.sh_gate : nullptr, mv.shared ? mv.sh_up : nullptr, mv.shared ? mv.sh_down : nullptr,
-                     pw_tmp.data(), shw_tmp.data(), blk_f, moe_s0, moe_s1,
-                     rc_gpu_on ? &dc_.lw[L].rc_g : nullptr, rc_gpu_on ? &dc_.lw[L].rc_u : nullptr,
-                     rc_gpu_on ? &dc_.lw[L].rc_d : nullptr, rc_gpu_on ? core->comp.inter : 0)) {
-      flush_cb();
-      core->moe_chunk_gpu_finish(L, n, mv, 0);
-      return false;
-    }
-    if (gpu_prof) moe_enc_ms += ms_since(t_me);
-    prev_moe_L = L;
-    GH->dec_barrier();
-    GH->dec_hc_add(n, HC, H, hyp_f, blk_f, H, inj_f, has_bias ? bias_f : ~(size_t)0);
-    GH->dec_barrier();
-
-    for (size_t ti = 0; ti < df_taps.size(); ti++)
-      if (df_taps[ti] == L && L < NL - 1)
-        GH->dec_copy_tap(n, H, N, (int)df_taps.size(), (int)ti, hyp_f, df_taps_f);
-      if (resume_L >= 0) { L = resume_L + 1; resume_L = -1; continue; }
+    if (!moe_from_logits(L)) return false;
       L++;
     }
 
@@ -1595,6 +1502,7 @@ bool Flash::verify(State& s0, const int32_t* ids, int n, Want want) {
     for (auto& x : W8.xh) x.init(H, prec);
   }
   Ver& W8 = *V;
+  const GpuCbScope gpu_cbs(gpu_stats, gpu);
   for (int L = 0; L < c.NL; L++)  // B at the state's sizes
     if (lw[L].lin) {
       if (W8.altc[L].size() != S->ls[L].conv.size()) W8.altc[L].resize(S->ls[L].conv.size());
@@ -1602,7 +1510,7 @@ bool Flash::verify(State& s0, const int32_t* ids, int n, Want want) {
     }
   W8.want = want;
   W8.pos0 = S->pos;
-  if (gpu_decode_on(n) && !ref && gpu_pass(ids, n, want, &W8)) {
+  if (gpu_stats.gpu_decode_wanted(gpu_decode, core->ns.on, c.H) && gpu_stats.gpu_count(gpu_pass(ids, n, want, &W8))) {
     W8.n = n;
     W8.live = true;
     W8.steps++;
