@@ -5,6 +5,7 @@
 #include "dmeng/screen_head.h"
 #include "../../core/gpu_split.h"
 #include <array>
+#include <atomic>
 
 namespace dm::deepseek_v41 {
 // A read-only file mapping (the Engram row tables) or an anonymous zero-filled region (the KV cache: its pages are only
@@ -37,6 +38,11 @@ struct Sel {
 // A verify pass writes the slots of its positions; the ones commit() rolls back lie at or past pos, where nothing reads
 // before a later position writes them again: the rollback is pos and the Engram history alone.
 struct Sequence : State {
+  const uint64_t uid = next_uid();  // (an address can come back with another state's memory: Flash::gpu_pass)
+  static uint64_t next_uid() {
+    static std::atomic<uint64_t> n{0};
+    return ++n;
+  }
   int ctx = 0;
   bool f16 = true;          // the cache's element type (Flash::f16 when the state was made)
   Mapping cache;            // ctx * stride elements
@@ -116,6 +122,25 @@ struct Flash final : Model {
   bool gpu_dec_tried = false;
   GpuHalf* step_gh = nullptr;
   GpuHalf* dec_gpu(int n = 1);
+  // ---- a step or a verify pass (n <= TMAX) in persistent command buffers (deepseek_v41.cpp, "the pass on the GPU"); false:
+  // nothing of the state has changed, the CPU path computes it
+  bool gpu_decode_on(int n) const;
+  bool gpu_pass(Sequence& s, const int32_t* ids, int n, Want want, bool verify);
+  bool gpu_const(GpuHalf&);
+  struct GpuConst {  // the small tensors' places in GpuHalf's constant buffer, and the matrices' views
+    bool ready = false, ok = false;
+    double bytes = 0;  // resident bytes a pass reads (the head aside)
+    const void* rc = nullptr;  // the compensator's weights rc_* views (null: not on the GPU)
+    struct L {
+      size_t norm[2]{}, qn = 0, kn = 0, sink = 0, cn = 0, ikn = 0, eng = 0;
+      std::vector<Weight> oa;      // wo_a's rows by group
+      Weight rc_g, rc_u, rc_d;
+    };
+    std::vector<L> lw;
+    size_t fnorm = 0;
+  } gc_;
+  uint64_t gpu_state_ = 0;  // Sequence::uid
+  int gpu_win_ = 0;         // layers per command buffer (0: not yet set)
   GpuSplitAcct gacct;
   bool pf_fast = false, pf_verify = false;
   struct Span;   // the span's per-position arrays and the sub-chunk's scratch (deepseek_v41.cpp)

@@ -25,6 +25,48 @@
 
 namespace dm {
 
+// ---- DeepSeek-V4.1's layer (src/models/deepseek_v41) of n <= 8 positions, fp32 as its CPU path (GpuHalf::dec_ds_*): *_off workspace
+// offsets, *_coff the constant buffer's (dec_const); GPU_NONE: not given
+constexpr size_t GPU_NONE = ~(size_t)0;
+// the hyper-connection between two blocks over the streams h [n][4][H]. post: the block's output blk [n][H] into them by the mixes of
+// z [n][24], the block's projection of nh (Flash::hc_finish, hc_post); the next block's mix goes to pre [n][4]. pre: the next
+// block's input, pre's mix of the streams rms-normed times w [H], to x_f (fp32) and / or x_h (half) [n][H], and nh [n][4 H] (half),
+// the streams over their rms: what the next block's z is projected from
+struct DsMixCfg {
+  int n = 0, H = 0, iters = 20;
+  bool post = false, pre = false;
+  float eps = 0.f, hc_eps = 0.f;
+  const float *scale = nullptr, *base = nullptr;  // the block's [3], [24] (post)
+  size_t h_off = 0, blk_off = 0, z_off = 0, pre_off = 0, w_coff = 0, nh_off = GPU_NONE, x_f_off = GPU_NONE, x_h_off = GPU_NONE, scratch_off = 0;
+  size_t scratch_bytes() const { return (size_t)n * ((size_t)H * 4 + (size_t)((H + 127) / 128) * 8) + 512; }
+};
+// the attention from its projections (fp32: q [n][NH D], kv [n][D]; a KV source layer's ckv, gate [n][D]; an index layer's iq
+// [n][IH ID], iw [n][IH]) to the heads out_h_off, half, in wo_a's group order [OG][n][NH D / OG] (Flash::attn_core). C: the
+// position-major cache (page-aligned, `stride` halves a position), o_* a slot's place in it; written at the pass's positions
+struct DsAttnCfg {
+  int n = 0, NH = 0, D = 0, RD = 0, OG = 1, window = 0, ratio = 0, pos = 0, ctx = 0;
+  bool src = false, idx = false;  // (src: idx too)
+  int IH = 0, ID = 0, topk = 0, cmode = 0, blocks = 0, block = 1;  // cmode: 0 all groups, 1 this layer chooses the candidate blocks, 2 within them
+  float eps = 0.f;
+  _Float16* C = nullptr;
+  size_t stride = 0, o_kv = 0, o_ckv = 0, o_gate = 0, o_c = 0, o_ik = 0;  // o_c, o_ik: the source layer's (src: this one's)
+  size_t q_off = 0, kv_off = 0, ckv_off = 0, gate_off = 0, iq_off = 0, iw_off = 0;
+  size_t rope_off = 0, grope_off = 0;  // cosines, sines [2][RD / 2] per position; per group the pass completes, at its first position
+  // the pass's choice, from an index layer to the ones behind it: sel [n][topk], nsel [n], cand [n][cand_ld] (uint32, both 0 at first)
+  size_t sel_off = 0, nsel_off = 0, cand_off = 0;
+  uint32_t cand_ld = 1;  // >= the candidate blocks of any index layer
+  size_t kn_coff = 0, cn_coff = 0, ikn_coff = 0, sink_coff = 0;
+  const Weight* ik = nullptr;  // the index keys' projection (src)
+  size_t out_h_off = 0, scratch_off = 0, scratch_end = 0;
+  int groups() const { return ratio > 0 ? (pos + n) / ratio : 0; }              // complete at the last position
+  int closes() const { return ratio > 0 ? groups() - pos / ratio : 0; }         // ... by the pass
+  int parts() const { return (std::min(window, pos + n) + std::min(topk, groups()) + 255) / 256; }  // of a position's keys, at most (DS_PART)
+  size_t scratch_bytes() const {
+    const size_t G = (size_t)groups();
+    return (size_t)n * (G + (G + block - 1) / block + (size_t)NH * parts() * (D + 4)) * 4 + (size_t)closes() * ((size_t)D * 6 + (size_t)ID * 4) + 4096;
+  }
+};
+
 #if defined(DM_METAL)
 struct GpuHalf {
   void* impl = nullptr;
@@ -163,6 +205,13 @@ struct GpuHalf {
   };
   bool dec_ink_attn_ok(const DecInkAttnCfg& cfg) const;  // sizes dec_ink_attn runs
   bool dec_ink_attn(const DecInkAttnCfg& cfg);           // (false: nothing encoded)
+  // ---- DeepSeek-V4.1's layer (DsMixCfg, DsAttnCfg above)
+  bool dec_ds_ready() const;
+  void dec_ds_mix(const DsMixCfg& cfg);
+  // the gated Engram value into the streams h [n][4][H]: kv [n][5 H] its projection, w [4 H] the products of the q and k weights
+  void dec_ds_engram(int n, int H, float eps, size_t h_off, size_t kv_off, size_t w_coff);
+  bool dec_ds_attn_ok(const DsAttnCfg& cfg) const;  // sizes dec_ds_attn runs
+  bool dec_ds_attn(const DsAttnCfg& cfg);           // (false: not to be used)
   bool dec_moe(int W, int H, int K, int I, int SI, int act, float gcap, float ucap, size_t x_h_off, const Exp* const* ex, int ne,
                const Weight* sg, const Weight* su, const Weight* sd, const float* w_wts, const float* sh_wts, size_t y_f_off,
                size_t scratch_off, size_t scratch_end,
@@ -187,6 +236,7 @@ struct GpuHalf {
     uint32_t exp_fmt_coarse = 0;
     // MoeView::SIGMOID_BIAS_TOPK_SCALED instead of SOFTMAX_TOPK_RENORM: top K by sigmoid + router_bias [NE], weights x route_scale
     bool sigmoid = false;
+    bool sqrtsoftplus = false;  // with sigmoid: MoeView::SQRTSOFTPLUS_BIAS_TOPK_SCALED, the scores sqrt(softplus)
     float route_scale = 1.f;
     const float* router_bias = nullptr;
     long trailer = -1;  // NVFP4 records with their own multipliers (ExpertFormat::trailer; exp_gmul is then not read)
@@ -316,6 +366,11 @@ struct GpuHalf {
   };
   bool dec_ink_attn_ok(const DecInkAttnCfg&) const { return false; }
   bool dec_ink_attn(const DecInkAttnCfg&) { return false; }
+  bool dec_ds_ready() const { return false; }
+  void dec_ds_mix(const DsMixCfg&) {}
+  void dec_ds_engram(int, int, float, size_t, size_t, size_t) {}
+  bool dec_ds_attn_ok(const DsAttnCfg&) const { return false; }
+  bool dec_ds_attn(const DsAttnCfg&) { return false; }
   bool dec_moe(int, int, int, int, int, int, float, float, size_t, const Exp* const*, int, const Weight*, const Weight*,
                const Weight*, const float*, const float*, size_t, size_t, size_t,
                const Weight* = nullptr, const Weight* = nullptr, const Weight* = nullptr, int = 0) { return false; }
@@ -337,6 +392,7 @@ struct GpuHalf {
     uint32_t exp_fmt_coarse = 0;
     // MoeView::SIGMOID_BIAS_TOPK_SCALED instead of SOFTMAX_TOPK_RENORM: top K by sigmoid + router_bias [NE], weights x route_scale
     bool sigmoid = false;
+    bool sqrtsoftplus = false;  // with sigmoid: MoeView::SQRTSOFTPLUS_BIAS_TOPK_SCALED, the scores sqrt(softplus)
     float route_scale = 1.f;
     const float* router_bias = nullptr;
     long trailer = -1;  // NVFP4 records with their own multipliers (ExpertFormat::trailer; exp_gmul is then not read)

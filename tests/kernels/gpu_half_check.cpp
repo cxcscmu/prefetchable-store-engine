@@ -4,6 +4,7 @@
 // combination order.
 //   gpu_half_check [reps]
 #include <sys/mman.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <array>
@@ -12,12 +13,16 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
+#include <memory>
 #include <random>
+#include <string>
 #include <vector>
 
 #include "../../src/core/gpu_half.h"
 #include "../../src/models/common/gated_attn.h"
 #include "../../src/models/common/gdn.h"
+#include "../../src/models/deepseek_v41/deepseek_v41.h"
 
 using namespace dm;
 using hc = std::chrono::steady_clock;
@@ -128,6 +133,376 @@ static double wv(const Weight& w, int r, int k) {
 
 // the larger error; not a number: infinite (std::max would drop it)
 static double worst(double a, double b) { return std::isfinite(b) ? std::max(a, b) : INFINITY; }
+
+// ---- a whole DeepSeek-V4.1 model, tiny and random (as tests/deepseek_v41/make_tiny.py makes it), written to a folder of its own and run
+// by the engine: the pass on the GPU (Flash::gpu_pass) against the exact fp32 path, position by position
+namespace tinyds {
+constexpr int H = 128, NL = 4, NE = 16, K = 4, I = 64, V = 512, D = 64, NH = 4, QR = 64, OG = 2, OR = 32, RD = 32, IH = 2, ID = 32, NG = 3, ENH = 2, ED = 64;
+
+struct Writer {  // a DMENGRES1 file
+  std::string head;
+  std::vector<uint8_t> data;
+  std::mt19937 rng{7};
+  std::vector<float> rnd(size_t n, double a, double mean = 0) {
+    std::normal_distribution<float> d(0.f, 1.f);
+    std::vector<float> v(n);
+    for (float& x : v) x = (float)(mean + a * d(rng));
+    return v;
+  }
+  void add(const std::string& name, const char* type, const void* p, size_t nb, const std::vector<int>& shape) {
+    data.resize((data.size() + 255) & ~size_t(255));
+    head += "t " + name + " " + type + " " + std::to_string(data.size()) + " " + std::to_string(nb) + " " + std::to_string(shape.size());
+    for (int d : shape) head += " " + std::to_string(d);
+    head += "\n";
+    data.insert(data.end(), (const uint8_t*)p, (const uint8_t*)p + nb);
+  }
+  void f32(const std::string& name, const std::vector<float>& v) { add(name, "f32", v.data(), v.size() * 4, {(int)v.size()}); }
+  void i64(const std::string& name, const std::vector<int64_t>& v) { add(name, "i64", v.data(), v.size() * 8, {(int)v.size()}); }
+  void mat(const std::string& name, int R, int C, double a, bool q8) {
+    const auto v = rnd((size_t)R * C, a);
+    if (!q8 || R < 32) {
+      std::vector<uint16_t> b(v.size());
+      for (size_t i = 0; i < v.size(); i++) {
+        uint32_t u;
+        std::memcpy(&u, &v[i], 4);
+        b[i] = (uint16_t)((u + 0x8000u) >> 16);
+      }
+      return add(name, "bf16", b.data(), b.size() * 2, {R, C});
+    }
+    std::vector<uint8_t> c(v.size());
+    std::vector<_Float16> s(v.size() / 64), b(v.size() / 64);
+    for (size_t g = 0; g < s.size(); g++) {
+      const auto mm = std::minmax_element(v.begin() + g * 64, v.begin() + (g + 1) * 64);
+      s[g] = (_Float16)((*mm.second - *mm.first) / 255.f), b[g] = (_Float16)*mm.first;
+      for (size_t i = g * 64; i < (g + 1) * 64; i++) c[i] = (uint8_t)std::clamp(std::lround((v[i] - (float)b[g]) / (float)s[g]), 0L, 255L);
+    }
+    add(name + ".q", "u8", c.data(), c.size(), {R, C});
+    add(name + ".s", "f16", s.data(), s.size() * 2, {R, C / 64});
+    add(name + ".b", "f16", b.data(), b.size() * 2, {R, C / 64});
+  }
+  bool write(const std::string& path) {
+    const size_t hdr = (head.size() + 64 + 16383) & ~size_t(16383);
+    std::string h = "DMENGRES1 " + std::to_string(hdr) + "\n" + head + "end\n";
+    h.resize(hdr, '\n');
+    FILE* f = fopen(path.c_str(), "wb");
+    const bool ok = f && fwrite(h.data(), 1, hdr, f) == hdr && fwrite(data.data(), 1, data.size(), f) == data.size();
+    if (f) fclose(f);
+    return ok;
+  }
+};
+
+static void mxfp4(const float* v, int R, int C, uint8_t* c, uint8_t* s, int step) {  // row r of codes and scales at r * step
+  static const float mag[8] = {0, .5f, 1, 1.5f, 2, 3, 4, 6};
+  for (int r = 0; r < R; r++)
+    for (int g = 0; g < C / 32; g++) {
+      const float* x = v + (size_t)r * C + g * 32;
+      float mx = 1e-20f;
+      for (int i = 0; i < 32; i++) mx = std::max(mx, std::fabs(x[i]));
+      const int e = (int)std::ceil(std::log2(mx / 6.f));
+      s[(size_t)r * step * (C / 32) + g] = (uint8_t)(e + 127);
+      for (int i = 0; i < 32; i++) {
+        const float a = std::ldexp(std::fabs(x[i]), -e);
+        int b = 0;
+        for (int j = 1; j < 8; j++) if (std::fabs(a - mag[j]) < std::fabs(a - mag[b])) b = j;
+        c[(size_t)r * step * (C / 2) + (g * 32 + i) / 2] |= (uint8_t)((b | (x[i] < 0 ? 8 : 0)) << (i & 1 ? 4 : 0));
+      }
+    }
+}
+
+static bool write_file(const std::string& path, const void* p, size_t n) {
+  FILE* f = fopen(path.c_str(), "wb");
+  const bool ok = f && fwrite(p, 1, n, f) == n;
+  if (f) fclose(f);
+  return ok;
+}
+
+static bool make(const std::string& dir, bool q8, std::vector<std::string>& files) {
+  Writer w;
+  auto cfg = [&](const std::string& k, const std::string& v) { w.head += "cfg " + k + " " + v + "\n"; };
+  const std::map<std::string, int> ints = {
+      {"hidden", H}, {"layers", NL}, {"vocab", V}, {"experts", NE}, {"topk", K}, {"inter", I}, {"head_dim", D}, {"n_heads", NH}, {"q_lora_rank", QR}, {"o_groups", OG},
+      {"o_lora_rank", OR}, {"rope_head_dim", RD}, {"window_size", 8}, {"index_n_heads", IH}, {"index_head_dim", ID}, {"index_topk", 3}, {"candidate_source_layer", 1},
+      {"candidate_topk_blocks", 2}, {"candidate_block_size", 2}, {"engram_max_ngram_size", NG}, {"engram_n_heads", ENH}, {"engram_head_dim", ED}, {"engram_pad_id", 0},
+      {"hc_mult", 4}, {"hc_sinkhorn_iters", 20}, {"eos", 1}, {"original_seq_len", 4096}, {"emb_off", 0}, {"record_bytes", 16384}};
+  for (auto& k : ints) cfg(k.first, std::to_string(k.second));
+  const std::map<std::string, std::string> strs = {
+      {"model", "deepseek_v41"}, {"norm_eps", "1e-6"}, {"hc_eps", "1e-6"}, {"route_scale", "1.5"}, {"swiglu_limit", "10"}, {"compress_ratios", "1,2,2,0"}, {"kv_source_layers", "0,1"},
+      {"index_source_layers", "0,1,2"}, {"engram_layers", "1,3"}, {"rope_theta", "10000"}, {"compress_rope_theta", "160000"}, {"rope_factor", "16"}, {"beta_fast", "32"},
+      {"beta_slow", "1"}, {"emb_file", "emb.bin"}, {"layer_file", "layer_%02d.bin"}};
+  for (auto& k : strs) cfg(k.first, k.second);
+  bool ok = true;
+  auto file = [&](const std::string& name, const void* p, size_t n) { ok = write_file(dir + "/" + name, p, n) && ok, files.push_back(dir + "/" + name); };
+  {
+    const auto e = w.rnd((size_t)V * H, 1);
+    std::vector<uint16_t> b(e.size());
+    for (size_t i = 0; i < e.size(); i++) b[i] = (uint16_t)(*(const uint32_t*)&e[i] >> 16);
+    file("emb.bin", b.data(), b.size() * 2);
+  }
+  auto is = [](std::initializer_list<int> s, int l) { return std::count(s.begin(), s.end(), l) > 0; };
+  auto sd = [](int n) { return 1 / std::sqrt((double)n); };
+  w.mat("head.weight", V, H, .25, q8), w.f32("norm.weight", w.rnd(H, .1, 1));
+  std::vector<int64_t> tm(V);
+  for (int i = 0; i < V; i++) tm[i] = (i * 7 + 3) % 401;
+  w.i64("engram.token_map", tm);
+  for (int l = 0; l < NL; l++) {
+    const std::string p = "layers." + std::to_string(l) + ".", a = p + "attn.", f = p + "ffn.";
+    for (const char* j : {"attn", "ffn"}) {
+      const std::string h = p + "hc_" + j;
+      const auto fn = w.rnd((size_t)24 * 4 * H, .02);
+      w.add(h + "_fn", "f32", fn.data(), fn.size() * 4, {24, 4 * H});
+      w.f32(h + "_base", w.rnd(24, .5)), w.f32(h + "_scale", w.rnd(3, .2, 1)), w.f32(p + j + "_norm.weight", w.rnd(H, .1, 1));
+    }
+    w.mat(a + "wq_a.weight", QR, H, sd(H), q8), w.mat(a + "wq_b.weight", NH * D, QR, sd(QR), q8), w.mat(a + "wkv.weight", D, H, sd(H), q8);
+    w.mat(a + "wo_a.weight", OG * OR, NH * D / OG, sd(NH * D / OG), q8), w.mat(a + "wo_b.weight", H, OG * OR, .5 * sd(OG * OR), q8);
+    w.f32(a + "q_norm.weight", w.rnd(QR, .1, 1)), w.f32(a + "kv_norm.weight", w.rnd(D, .1, 1)), w.f32(a + "attn_sink", w.rnd(NH, 1));
+    if (is({0, 1}, l)) {
+      w.mat(a + "compressor.wkv.weight", D, H, sd(H), q8), w.f32(a + "compressor.norm.weight", w.rnd(D, .1, 1));
+      if (l) w.mat(a + "compressor.wgate.weight", D, H, 2 * sd(H), q8);
+      w.mat(a + "indexer.wk.weight", ID, D, sd(D), q8), w.f32(a + "indexer.k_norm.weight", w.rnd(ID, .1, 1));
+    }
+    if (is({0, 1, 2}, l)) w.mat(a + "indexer.wq_b.weight", IH * ID, QR, sd(QR), q8), w.mat(a + "indexer.weights_proj.weight", IH, H, sd(H), q8);
+    w.mat(f + "gate.weight", NE, H, sd(H), q8), w.f32(f + "gate.bias", w.rnd(NE, .1));
+    w.mat(f + "shared_experts.w1.weight", I, H, sd(H), q8), w.mat(f + "shared_experts.w3.weight", I, H, sd(H), q8), w.mat(f + "shared_experts.w2.weight", H, I, .5 * sd(I), q8);
+    if (is({1, 3}, l)) {
+      const std::string e = p + "engram.";
+      const std::vector<int64_t> pr = l == 1 ? std::vector<int64_t>{61, 67, 71, 73} : std::vector<int64_t>{79, 83, 89, 97};
+      std::vector<int64_t> of, mu;
+      int64_t rows = 0;
+      for (int64_t x : pr) of.push_back(rows), rows += x;
+      for (int i = 0; i < NG; i++) mu.push_back((int64_t)((((uint64_t)w.rng() << 30) ^ w.rng()) | 1));
+      w.mat(e + "wkv.weight", 5 * H, (NG - 1) * ENH * ED, sd((NG - 1) * ENH * ED), q8), w.f32(e + "q_weight", w.rnd(4 * H, .1, 1)), w.f32(e + "k_weight", w.rnd(4 * H, .1, 1));
+      w.i64(e + "multipliers", mu), w.i64(e + "primes", pr), w.i64(e + "offsets", of);
+      cfg(e + "rows", std::to_string(rows)), cfg(e + "weight_scale", "0.25"), cfg(e + "file", "engram" + std::to_string(l) + ".bin");
+      std::vector<uint8_t> t((size_t)rows * ED), s((size_t)rows * ED / 32);
+      for (auto& x : t) x = (uint8_t)((w.rng() & 0x80) | (0x28 + w.rng() % 0x18));
+      for (auto& x : s) x = (uint8_t)(124 + w.rng() % 4);
+      file("engram" + std::to_string(l) + ".bin", t.data(), t.size());
+      if (l == 3) cfg(e + "scales_file", "scales3.bin"), file("scales3.bin", s.data(), s.size());
+    }
+    const size_t n = (size_t)H * I, rec = 16384;
+    std::vector<uint8_t> R(rec * NE, 0);
+    for (int e = 0; e < NE; e++) {
+      const double big = e % 5 ? 1 : 12;  // (some reach the clamps)
+      uint8_t* r = R.data() + e * rec;
+      mxfp4(w.rnd(n, big * sd(H)).data(), I, H, r, r + n, 2);
+      mxfp4(w.rnd(n, big * sd(H)).data(), I, H, r + H / 2, r + n + H / 32, 2);
+      mxfp4(w.rnd(n, .5 * sd(I) / big).data(), H, I, r + n + n / 16, r + n + n / 16 + n / 2, 1);
+    }
+    char nm[32];
+    snprintf(nm, sizeof nm, "layer_%02d.bin", l);
+    file(nm, R.data(), R.size());
+  }
+  files.push_back(dir + "/resident.bin");
+  return w.write(files.back()) && ok;
+}
+
+struct Engine {
+  std::unique_ptr<Model> M;  // (the members' order: the state goes first, the model last)
+  Core C;
+  std::unique_ptr<State> S;
+  std::string err;
+  deepseek_v41::Flash& F() { return static_cast<deepseek_v41::Flash&>(*M); }
+  bool open(const std::string& dir, bool ref, int gpu, int slots) {
+    M = make_model("deepseek_v41", err);
+    LoadOpts lo;
+    lo.dir = dir, lo.resident = dir + "/resident.bin", lo.res_mem = Mem::PLAIN;
+    if (!M || !M->load(lo, err)) return false;
+    CoreOpts co;
+    co.threads = 4, co.readers = 2, co.ref = ref, co.mem = Mem::PLAIN, co.cache_gb = slots * 16384 / 1e9;
+    if (!C.init(M->info(), co, dir, err) || !M->bind(C, err) || !M->set_option("gpu_decode", gpu ? "1" : "0", err)) return false;
+    M->set_dflash_taps({0, 2, -1});
+    S = M->new_state(256, err);
+    return S != nullptr;
+  }
+};
+}  // namespace tinyds
+
+static int ds_model_check() {
+  using namespace tinyds;
+  const int T = 72, NT = 3;
+  int fail = 0;
+  std::mt19937 rng(5);
+  auto rel = [](const std::vector<float>& a, const std::vector<float>& b, size_t w) {  // the worst position's error over its rms
+    double r = a.size() == b.size() && !a.empty() ? 0 : INFINITY;
+    for (size_t i = 0; r < INFINITY && i < a.size(); i += w) {
+      double e = 0, s = 0;
+      for (size_t j = i; j < i + w; j++) e += ((double)a[j] - b[j]) * ((double)a[j] - b[j]), s += (double)a[j] * a[j];
+      r = worst(r, std::sqrt(e / s));
+    }
+    return r;
+  };
+  for (bool q8 : {false, true}) {
+    const char* td = getenv("TMPDIR");
+    std::string dir = std::string(td && *td ? td : "/tmp") + "/gpu_half_check_XXXXXX";
+    if (!mkdtemp(&dir[0])) return printf("{\"ds_model\":\"no folder\",\"ok\":false}\n"), 1;
+    std::vector<std::string> files;
+    const bool made = make(dir, q8, files);
+    struct Out {
+      std::vector<float> lg, tap;
+      long cbs = 0, passes = 0, most = 0;  // command buffers
+      bool ok = false;
+    };
+    std::vector<int32_t> seq[2];  // the tokens (without, with the compensator)
+    // comp: fast mode with a compensator (nothing left out: every miss read)
+    auto open = [&](Engine& e, bool ref, int gpu, int slots, bool comp) {
+      if (!made || !e.open(dir, ref, gpu, slots)) return fprintf(stderr, "ds_model: %s\n", e.err.c_str()), false;
+      if (!comp) return true;
+      auto& c = e.C.comp;
+      std::mt19937 r(3);
+      std::normal_distribution<float> nd(0.f, .06f);
+      c.nl = NL, c.d = H, c.inter = 32, c.w.resize((size_t)NL * 3 * 32 * H), c.loaded = true;
+      for (size_t i = 0; i < c.w.size(); i++) c.w.data()[i] = (_Float16)nd(r);
+      e.C.ns.on = true, e.C.ns.read_w = 0, e.C.ns.read_mass = 0;
+      return true;
+    };
+    // random tokens at which no layer of the reference is about to pick another expert, group, candidate block or token: half precision moves
+    // the scores by a few 1e-3, and another pick at a near tie is a different output, not an error
+    struct Margin : Hook {
+      deepseek_v41::Flash* f = nullptr;
+      const deepseek_v41::Sequence* s = nullptr;
+      double least = INFINITY;  // of the gaps between the last score picked and the next, over what that gap should be
+      // scale: the scores' size but for the queries' weights, which may be near 0 (their error is not); side: the least of the products
+      // clamped at 0 behind the scores, as a cosine (equal scores are those clamped to 0 for every query)
+      void gap(std::vector<float> v, int k, double scale, double side) {
+        std::sort(v.rbegin(), v.rend());
+        if ((int)v.size() <= k) return;
+        const bool tie = v[k - 1] == v[k];
+        least = std::min(least, tie ? side / 5e-3 : (v[k - 1] - v[k]) / (1e-2 * scale));
+        for (float x : v)
+          if (tie && x != v[k]) least = std::min(least, std::fabs(x - v[k]) / (1e-2 * scale));  // (none about to join it)
+      }
+      void before_moe(Core&, int l, const float* x) override {
+        const Weight& w = f->layers[l].router;  // (bf16: fewer than 32 rows)
+        std::vector<double> z_(NE);
+        for (int r = 0; r < NE; r++) {
+          double z = 0;
+          for (int j = 0; j < H; j++) {
+            const uint32_t u = (uint32_t)((const uint16_t*)w.w)[(size_t)r * H + j] << 16;
+            float v;
+            std::memcpy(&v, &u, 4);
+            z += (double)v * x[j];
+          }
+          z_[r] = std::sqrt(std::log1p(std::exp(z))) + f->layers[l].bias[r];
+        }
+        std::sort(z_.rbegin(), z_.rend());
+        least = std::min(least, (z_[K - 1] - z_[K]) / 4e-3);
+        const auto& L = f->layers[l];
+        if (!L.ratio || L.index_source != l) return;
+        const int n = (s->pos + 1) / L.ratio, bs = f->block_size, nb = (n + bs - 1) / bs;  // (the state holds this layer's scores still)
+        double side = INFINITY, scale = 0;
+        for (int t = 0; t < n; t++) {
+          double sum = 0;
+          for (int a = 0; a < IH; a++) {
+            const float *q = f->iqv.data() + a * ID, *k = (const float*)s->cache.data + (size_t)((t + 1) * L.ratio - 1) * f->stride + f->layers[L.source].o_ik;
+            double d = 0, qq = 0, kk = 0;
+            for (int j = 0; j < ID; j++) d += (double)q[j] * k[j], qq += (double)q[j] * q[j], kk += (double)k[j] * k[j];
+            side = std::min(side, std::fabs(d) / std::sqrt(qq * kk)), sum += std::fabs(d);
+          }
+          scale = std::max(scale, sum / std::sqrt((double)ID * IH));
+        }
+        if (l == f->candidate && nb > 1) gap({s->bscore.get(), s->bscore.get() + nb - 1}, f->blocks - 1, scale, side);  // (the last block is always one)
+        std::vector<float> v;
+        for (int t = 0; t < n; t++)
+          if (l <= f->candidate || s->cand[t / bs]) v.push_back(s->iscore[t]);
+        gap(v, f->topk, scale, side);
+      }
+    };
+    for (int comp = 0; comp < 2; comp++) {
+      Engine e;
+      Margin h;
+      if (!open(e, true, 0, NL * NE, comp)) break;
+      h.f = &e.F(), h.s = static_cast<deepseek_v41::Sequence*>(e.S.get()), e.C.hook = &h;
+      std::vector<uint8_t> before(e.M->fixed_bytes(*e.S));
+      for (int p = 0, tries = 0; p < T && tries < 100 * T; tries++) {
+        const int32_t t = (int32_t)(rng() % V);
+        e.M->save_fixed(*e.S, before.data());
+        h.least = INFINITY;
+        e.M->step(*e.S, t, Want::LAST);
+        std::vector<float> lg = e.M->logits();  // (nor another first token)
+        double ss = 0;
+        for (float x : lg) ss += (double)x * x;
+        std::partial_sort(lg.begin(), lg.begin() + 2, lg.end(), std::greater<float>());
+        h.least = std::min(h.least, (lg[0] - lg[1]) / (2e-2 * std::sqrt(ss / V)));
+        if (h.least > 1) seq[comp].push_back(t), p++;
+        else e.M->load_fixed(*e.S, before.data(), p);
+      }
+      e.C.hook = nullptr;
+    }
+    auto run = [&](bool ref, int gpu, int slots, bool verify, bool comp, bool head) {
+      Out o;
+      Engine e;
+      const std::vector<int32_t>& ids = seq[comp];
+      if ((int)ids.size() != T || !open(e, ref, gpu, slots, comp)) return o;
+      if (head && !(e.M->set_option("fast_head", "1", e.err))) return fprintf(stderr, "ds_model: %s\n", e.err.c_str()), o;
+      GpuHalf* g = nullptr;
+      auto took = [&](auto&& f) {  // the command buffers of a pass; on the GPU it is never the CPU path's
+        const long a = g ? g->dec_cbs : 0;
+        f();
+        g = e.F().gpu.half();
+        const long n = g ? g->dec_cbs - a : 0;
+        o.cbs += n, o.passes++, o.most = std::max(o.most, n);
+        return !gpu || (e.F().gc_.ok && n >= 1 && n <= 2 * NL + 1);
+      };
+      const Want want = head ? Want::GREEDY : Want::LAST;
+      auto keep = [&](int i) {
+        const float *l = i < 0 ? e.M->logits().data() : e.M->logits_at(i), *t = e.M->dflash_tap(i);
+        if (!head) o.lg.insert(o.lg.end(), l, l + V);
+        o.tap.insert(o.tap.end(), t, t + (size_t)NT * H);
+      };
+      o.ok = true;
+      for (int p = 0, w = 2; p < T;) {
+        const int n = std::min(w, T - p);
+        if (!verify) {
+          o.ok = took([&] { e.M->step(*e.S, ids[p], want); }) && o.ok;
+          if (head) o.lg.push_back((float)e.M->greedy());
+          keep(-1), p++;
+          continue;
+        }
+        std::vector<int32_t> d(ids.begin() + p, ids.begin() + p + n);
+        const int bad = w % 3 == 0 && n > 2 ? 2 : 0;  // the last drafts wrong: rolled back
+        for (int j = 0; j < bad; j++) d[n - 1 - j] = (d[n - 1 - j] + 11) % V;
+        o.ok = took([&] { o.ok = e.M->verify(*e.S, d.data(), n, want) && o.ok; }) && o.ok;
+        for (int i = 0; i < n - bad; i++) {
+          if (head) o.lg.push_back((float)e.F().ver.best[i]);
+          keep(i);
+        }
+        e.M->commit(*e.S, n - bad);
+        p += n - bad, w = w == 8 ? 1 : w + 1;
+      }
+      o.ok = o.ok && e.S->pos == T && e.C.tok_clock == T;
+      return o;
+    };
+    auto line = [&](const char* what, const Out& r, const Out& o, double tol, bool ids_only = false) {
+      const double el = ids_only ? (r.lg == o.lg ? 0 : INFINITY) : rel(r.lg, o.lg, V), et = rel(r.tap, o.tap, H);
+      const bool ok = r.ok && o.ok && el < tol && et < tol;
+      fail += !ok;
+      printf("{\"ds_model\":\"%s\",\"resident\":%d,\"ran\":%s,\"err_logits\":%.2e,\"err_taps\":%.2e,\"cbs_per_pass\":%.2f,\"cbs_most\":%ld,\"ok\":%s}\n", what, q8 ? 8 : 16,
+             o.ok ? "true" : "false", el, et, (double)o.cbs / std::max(1L, o.passes), o.most, ok ? "true" : "false");
+    };
+    const int all = NL * NE;
+    const double tol = 1e-2;
+    const Out r = run(true, 0, all, false, false, false), rc = run(true, 0, all, false, true, false);
+    line("cpu step", r, run(false, 0, all, false, false, false), tol);
+    line("gpu step", r, run(false, 1, all, false, false, false), tol);
+    line("gpu verify", r, run(false, 1, all, true, false, false), tol);
+    line("gpu step, few slots", r, run(false, 1, 24, false, false, false), tol);
+    line("gpu verify, few slots", r, run(false, 1, 24, true, false, false), tol);
+    line("gpu step, compensator", rc, run(false, 1, all, false, true, false), tol);
+    line("gpu verify, compensator, few slots", rc, run(false, 1, 24, true, true, false), tol);
+    const Out plain = [&] { std::swap(seq[0], seq[1]); Out x = run(true, 0, all, false, false, false); std::swap(seq[0], seq[1]); return x; }();  // rc's tokens without it
+    if (rel(plain.lg, rc.lg, V) < 5 * tol) fail++, printf("{\"ds_model\":\"the compensator adds too little to be seen\",\"ok\":false}\n");
+    if (q8) {  // the screened head's argmax
+      Out b = r;
+      b.lg.clear();
+      for (int i = 0; i < T; i++) b.lg.push_back((float)(std::max_element(r.lg.begin() + (size_t)i * V, r.lg.begin() + (size_t)(i + 1) * V) - (r.lg.begin() + (size_t)i * V)));
+      line("gpu step, screened head", b, run(false, 1, all, false, false, true), tol, true);
+      line("gpu verify, screened head", b, run(false, 1, all, true, false, true), tol, true);
+    }
+    for (auto& f : files) unlink(f.c_str());
+    rmdir(dir.c_str());
+  }
+  return fail;
+}
 
 int main(int argc, char** argv) {
   if (argc > 1 && (std::strcmp(argv[1], "--bench-chain") == 0 || std::strcmp(argv[1], "--bench-bw") == 0)) {
@@ -1154,10 +1529,12 @@ int main(int argc, char** argv) {
 
     // its routing: top K by sigmoid + bias, weights x 8, fused gate / up with the softcaps; NVFP4 records with multipliers of
     // their own and MXFP8 records. A missing expert stops the pass: nothing encoded behind it writes
-    for (Weight::Kind kind : {Weight::NVFP4, Weight::MXFP8})
+    // MXFP4 records with DeepSeek-V4.1's rules: scores sqrt(softplus), gate and up clamped
+    for (Weight::Kind kind : {Weight::NVFP4, Weight::MXFP8, Weight::MXFP4})
       for (int n : {1, 2, 8}) {
+        const bool ds = kind == Weight::MXFP4;
         const int H = 512, I = 256, NE = 48, K = 8;
-        const float cap_g = 4.f, cap_u = 25.f, rs = 8.f;
+        const float cap_g = ds ? 10.f : 4.f, cap_u = ds ? 10.f : 25.f, rs = ds ? 1.5f : 8.f;
         off = (off + 16383) & ~size_t(16383);
         uint8_t* slab = reg + off;
         std::vector<std::array<Weight, 2>> ex(NE);
@@ -1186,7 +1563,7 @@ int main(int argc, char** argv) {
         for (int i = 0; i < n; i++) {
           std::vector<double> sc(NE);
           std::vector<int> o(NE);
-          for (int e = 0; e < NE; e++) sc[e] = 1 / (1 + std::exp(-(double)lg[(size_t)i * (NE + 1) + e])), o[e] = e;
+          for (int e = 0; e < NE; e++) sc[e] = ds ? std::sqrt(std::log1p(std::exp((double)lg[(size_t)i * (NE + 1) + e]))) : 1 / (1 + std::exp(-(double)lg[(size_t)i * (NE + 1) + e])), o[e] = e;
           std::sort(o.begin(), o.end(), [&](int a, int b) { return sc[a] + rb[a] > sc[b] + rb[b]; });
           double s = 0;
           for (int j = 0; j < K; j++) s += sc[o[j]];
@@ -1204,12 +1581,12 @@ int main(int argc, char** argv) {
           const size_t after = put(std::vector<float>((size_t)n * H, 7.f)), ax = put(x);
           for (size_t i = 0; i < x.size(); i++) ((_Float16*)g.dec_ptr(ox))[i] = (_Float16)x[i];
           GpuHalf::DecRouteCfg c{};
-          c.layer = 6, c.W = n, c.H = H, c.NE = NE, c.K = K, c.I = I, c.act = 1, c.gcap = cap_g, c.ucap = cap_u, c.k_base = K, c.renorm = true;
+          c.layer = 6, c.W = n, c.H = H, c.NE = NE, c.K = K, c.I = I, c.act = ds ? 2 : 1, c.gcap = cap_g, c.ucap = cap_u, c.k_base = K, c.renorm = true;
           c.approx_on = t == 1, c.read_w = 1.f, c.read_mass = 1e9f, c.gate_keep = 1, c.fused_gu = true;
-          c.exp_fmt = kind == Weight::NVFP4 ? 14 : 28, c.exp_gmul = 1.f, c.slab_base = slab, c.slab_bytes = (size_t)NE * rec, c.rec_bytes = rec;
+          c.exp_fmt = kind == Weight::NVFP4 ? 14 : ds ? 24 : 28, c.exp_gmul = 1.f, c.slab_base = slab, c.slab_bytes = (size_t)NE * rec, c.rec_bytes = rec;
           c.gu_c = (size_t)(ex[0][0].c - slab), c.gu_s = (size_t)((const uint8_t*)ex[0][0].s - slab), c.dn_c = (size_t)(ex[0][1].c - slab), c.dn_s = (size_t)((const uint8_t*)ex[0][1].s - slab);
           c.slot_tab = tab.data(), c.rlog_f_off = ol, c.x_h_off = ox, c.y_f_off = oy, c.picked_out_off = op, c.scratch_off = os, c.scratch_end = os + sb;
-          c.sigmoid = true, c.route_scale = rs, c.router_bias = rb.data(), c.trailer = kind == Weight::NVFP4 ? (long)tr : -1;
+          c.sigmoid = true, c.sqrtsoftplus = ds, c.route_scale = rs, c.router_bias = rb.data(), c.trailer = kind == Weight::NVFP4 ? (long)tr : -1;
           ran = ran && g.dec_cb_open() && g.dec_route_moe(c);
           GpuHalf::DecNormCfg nc;
           nc.n = n, nc.H = H, nc.ldx_i = nc.ldy_i = (uint32_t)H, nc.x_off = ax, nc.y_f_off = after;
@@ -1233,7 +1610,8 @@ int main(int argc, char** argv) {
                 for (int m = 0; m < I; m++) {
                   double a = 0, u = 0;
                   for (int k = 0; k < H; k++) a += wv(ex[ei][0], 2 * m, k) * (double)(_Float16)x[(size_t)i * H + k], u += wv(ex[ei][0], 2 * m + 1, k) * (double)(_Float16)x[(size_t)i * H + k];
-                  act[m] = cap_g * std::tanh(a / cap_g) / (1 + std::exp(-a)) * cap_u * std::tanh(u / cap_u);
+                  act[m] = ds ? std::min(a, (double)cap_g) / (1 + std::exp(-std::min(a, (double)cap_g))) * std::clamp(u, -(double)cap_u, (double)cap_u)
+                              : cap_g * std::tanh(a / cap_g) / (1 + std::exp(-a)) * cap_u * std::tanh(u / cap_u);
                 }
                 for (int m = 0; m < H; m += 13)
                   for (int k = 0; k < I; k++) o[m] += pw[(size_t)i * K + j] * wv(ex[ei][1], m, k) * act[k];
@@ -1247,7 +1625,333 @@ int main(int argc, char** argv) {
                  e.rel(), ok ? "true" : "false");
         }
       }
+
+    // DeepSeek-V4.1's layer (dec_ds_*) against its CPU path's arithmetic in fp64 (Flash::hc_finish, hc_pre, hc_post, engram_gate,
+    // attn_core), the caches' fp16 storage included; one pass over n positions = n passes over one, bit for bit
+    // (but for dec_mat's products, which a pass of one computes with another kernel)
+    if (!g.dec_ds_ready()) printf("{\"dec_ds\":\"kernels unavailable\",\"ok\":false}\n"), fail++;
+    auto sigd = [](double x) { return 1 / (1 + std::exp(-x)); };
+    for (int H : {128, 200, 5120})
+      for (int mode : {1, 2, 3}) {  // post, pre, both
+        const int n = 8;
+        const float eps = 1e-6f, he = 1e-6f;
+        const auto h0 = rnd((size_t)n * 4 * H, 1.f), blk = rnd((size_t)n * H, 1.f), z = rnd((size_t)n * 24, 1.f), base = rnd(24, 0.5f), sc = rnd(3, 0.2f, 1.f), w = rnd(H, 0.1f, 1.f);
+        std::vector<float> p0((size_t)n * 4);
+        for (float& a : p0) a = .25f + .1f * nd(rng);
+        std::vector<float> out[2][3];  // [n8, n1][streams, next pre, x]
+        std::vector<_Float16> nh[2], xh[2];
+        bool ran = true;
+        for (int one = 0; one < 2; one++) {
+          const int m = one ? 1 : n;
+          for (int i0 = 0; i0 < n && ran; i0 += m) {
+            auto cut = [&](const std::vector<float>& x) { const size_t k = x.size() / n; return put(std::vector<float>(x.begin() + i0 * k, x.begin() + (i0 + m) * k)); };
+            DsMixCfg c;
+            c.n = m, c.H = H, c.post = mode & 1, c.pre = mode & 2, c.eps = eps, c.hc_eps = he, c.scale = sc.data(), c.base = base.data();
+            g.dec_const_reset();
+            ran = g.dec_begin_pass(((size_t)8 << 20) + c.scratch_bytes());
+            c.w_coff = g.dec_const(w.data(), w.size() * 4);
+            c.h_off = cut(h0), c.blk_off = cut(blk), c.z_off = cut(z), c.pre_off = cut(p0);
+            c.nh_off = g.dec_alloc((size_t)m * 4 * H * 2), c.x_f_off = g.dec_alloc((size_t)m * H * 4), c.x_h_off = g.dec_alloc((size_t)m * H * 2), c.scratch_off = g.dec_alloc(c.scratch_bytes());
+            ran = ran && g.dec_cb_open();
+            if (ran) g.dec_ds_mix(c), ran = g.dec_cb_commit_wait();
+            auto app = [&](std::vector<float>& d, size_t o, size_t k) { const auto a = get(o, k); d.insert(d.end(), a.begin(), a.end()); };
+            app(out[one][0], c.h_off, (size_t)m * 4 * H), app(out[one][1], c.pre_off, (size_t)m * 4);
+            if (!c.pre) continue;
+            app(out[one][2], c.x_f_off, (size_t)m * H);
+            const _Float16 *a = (const _Float16*)g.dec_ptr(c.nh_off), *b = (const _Float16*)g.dec_ptr(c.x_h_off);
+            nh[one].insert(nh[one].end(), a, a + (size_t)m * 4 * H), xh[one].insert(xh[one].end(), b, b + (size_t)m * H);
+          }
+        }
+        const bool same = ran && out[0][0] == out[1][0] && out[0][1] == out[1][1] && out[0][2] == out[1][2] && nh[0] == nh[1] && xh[0] == xh[1];
+        Err eh, ep, ex, en;
+        for (int i = 0; ran && i < n; i++) {
+          std::vector<double> h(h0.begin() + (size_t)i * 4 * H, h0.begin() + (size_t)(i + 1) * 4 * H);
+          double pre[4];
+          for (int a = 0; a < 4; a++) pre[a] = p0[i * 4 + a];
+          if (mode & 1) {
+            const float* zz = &z[(size_t)i * 24];
+            double post[4], cm[4][4];
+            for (int a = 0; a < 4; a++) {
+              pre[a] = sigd((double)zz[a] * sc[0] + base[a]) + he, post[a] = 2 * sigd((double)zz[4 + a] * sc[1] + base[4 + a]);
+              double s = 0;
+              for (int b = 0; b < 4; b++) s += cm[a][b] = std::exp((double)zz[8 + 4 * a + b] * sc[2] + base[8 + 4 * a + b]);
+              for (int b = 0; b < 4; b++) cm[a][b] = cm[a][b] / s + he;
+            }
+            for (int it = 0; it < 20; it++) {
+              for (int a = 0; it && a < 4; a++) {
+                double s = he;
+                for (int b = 0; b < 4; b++) s += cm[a][b];
+                for (int b = 0; b < 4; b++) cm[a][b] /= s;
+              }
+              for (int b = 0; b < 4; b++) {
+                double s = he;
+                for (int a = 0; a < 4; a++) s += cm[a][b];
+                for (int a = 0; a < 4; a++) cm[a][b] /= s;
+              }
+            }
+            const std::vector<double> o = h;
+            for (int b = 0; b < 4; b++)
+              for (int k = 0; k < H; k++) {
+                double v = post[b] * blk[(size_t)i * H + k];
+                for (int a = 0; a < 4; a++) v += cm[a][b] * o[(size_t)a * H + k];
+                h[(size_t)b * H + k] = v;
+              }
+            for (int a = 0; a < 4; a++) ep.add(pre[a], out[0][1][i * 4 + a]);
+          }
+          double sh = 0, sx = 0;
+          std::vector<double> x(H, 0);
+          for (int k = 0; k < 4 * H; k++) eh.add(h[k], out[0][0][(size_t)i * 4 * H + k]), sh += h[k] * h[k], x[k % H] += pre[k / H] * h[k];
+          for (double a : x) sx += a * a;
+          for (int k = 0; (mode & 2) && k < 4 * H; k++) en.add(h[k] / std::sqrt(sh / (4 * H) + eps), (double)nh[0][(size_t)i * 4 * H + k]);
+          for (int k = 0; (mode & 2) && k < H; k++) {
+            const double y = x[k] / std::sqrt(sx / H + eps) * w[k];
+            ex.add(y, out[0][2][(size_t)i * H + k]), en.add(y, (double)xh[0][(size_t)i * H + k]);
+          }
+        }
+        const bool ok = ran && same && eh.rel() < 1e-4 && ep.rel() < 1e-4 && ex.rel() < 1e-4 && en.rel() < 5e-3;
+        fail += !ok;
+        printf("{\"dec_ds_mix\":%d,\"mode\":%d,\"ran\":%s,\"err_streams\":%.2e,\"err_pre\":%.2e,\"err_x\":%.2e,\"err_half\":%.2e,\"n8_n1_identical\":%s,\"ok\":%s}\n", H, mode,
+               ran ? "true" : "false", eh.rel(), ep.rel(), ex.rel(), en.rel(), same ? "true" : "false", ok ? "true" : "false");
+      }
+    for (int H : {128, 5120}) {
+      const int n = 8;
+      const auto h = rnd((size_t)n * 4 * H, 1.f), kv = rnd((size_t)n * 5 * H, 1.f), w = rnd((size_t)4 * H, 0.1f, 1.f);
+      std::vector<float> o[2];
+      bool ran = true;
+      for (int one = 0; one < 2; one++)
+        for (int i0 = 0, m = one ? 1 : n; i0 < n && ran; i0 += m) {
+          g.dec_const_reset();
+          ran = g.dec_begin_pass((size_t)8 << 20);
+          const size_t ow = g.dec_const(w.data(), w.size() * 4), oh = put({h.begin() + (size_t)i0 * 4 * H, h.begin() + (size_t)(i0 + m) * 4 * H}),
+                       ok_ = put({kv.begin() + (size_t)i0 * 5 * H, kv.begin() + (size_t)(i0 + m) * 5 * H});
+          ran = ran && g.dec_cb_open();
+          if (ran) g.dec_ds_engram(m, H, 1e-6f, oh, ok_, ow), ran = g.dec_cb_commit_wait();
+          const auto a = get(oh, (size_t)m * 4 * H);
+          o[one].insert(o[one].end(), a.begin(), a.end());
+        }
+      Err e;
+      for (int i = 0; ran && i < n; i++)
+        for (int a = 0; a < 4; a++) {
+          const float *q = &h[((size_t)i * 4 + a) * H], *k = &kv[(size_t)i * 5 * H + (size_t)a * H], *v = &kv[(size_t)i * 5 * H + (size_t)4 * H];
+          double s = 0, t = 0, d = 0;
+          for (int j = 0; j < H; j++) s += (double)q[j] * q[j], t += (double)k[j] * k[j], d += (double)q[j] * w[(size_t)a * H + j] * k[j];
+          d /= std::sqrt(s / H + 1e-6) * std::sqrt(t / H + 1e-6) * std::sqrt((double)H);
+          const double f = sigd(std::copysign(std::sqrt(std::max(std::fabs(d), 1e-6)), d));
+          for (int j = 0; j < H; j++) e.add(q[j] + f * v[j], o[0][((size_t)i * 4 + a) * H + j]);
+        }
+      const bool same = ran && o[0] == o[1], ok = same && e.rel() < 1e-4;
+      fail += !ok;
+      printf("{\"dec_ds_engram\":%d,\"ran\":%s,\"err_rel\":%.2e,\"n8_n1_identical\":%s,\"ok\":%s}\n", H, ran ? "true" : "false", e.rel(), same ? "true" : "false", ok ? "true" : "false");
+    }
+    // the attention: five layers over one cache, in one command buffer: a KV source of ratio 1 with every group to choose from, one
+    // of ratio R that chooses the candidate blocks, an index layer within them, one reading its choice, one with the window alone
+    struct DA {
+      int NH, D, RD, OG, IH, ID, window, R, topk, blocks, block, pos;
+    } das[] = {{4, 64, 32, 2, 2, 32, 8, 2, 3, 2, 2, 0},       {4, 64, 32, 2, 2, 32, 8, 2, 3, 2, 2, 37},      {6, 128, 64, 2, 4, 64, 128, 4, 40, 9, 8, 1021},
+               {40, 128, 64, 8, 4, 64, 128, 4, 300, 90, 8, 4090}, {16, 512, 64, 8, 8, 128, 128, 4, 200, 40, 16, 2046}};
+    for (const DA& t : das) {
+      const int n = 8, NL = 5, half = t.RD / 2, ctx = t.pos + n + 3;
+      const float eps = 1e-6f;
+      const int ratio[NL] = {1, t.R, t.R, t.R, 0}, cm[NL] = {0, 1, 2, 0, 0}, from[NL] = {0, 1, 1, 1, 0};
+      const bool src[NL] = {true, true, false, false, false}, idx[NL] = {true, true, true, false, false};
+      size_t okv[NL], ockv = 0, ogt = 0, oc[2], oik[2], stride = 0;
+      for (int l = 0; l < NL; l++) {
+        okv[l] = stride, stride += t.D;
+        if (l == 1) ockv = stride, ogt = stride + t.D, stride += 2 * t.D;
+        if (src[l]) oc[l] = stride, oik[l] = stride + t.D, stride += t.D + t.ID;
+      }
+      const size_t cb = (stride * ctx * 2 + 16383) & ~size_t(16383);
+      _Float16* C[3];  // the pass over 8, the passes over 1, the reference's
+      for (auto& c : C) c = (_Float16*)region(cb);
+      for (size_t i = 0; i < stride * t.pos; i++) C[0][i] = C[1][i] = C[2][i] = (_Float16)nd(rng);
+      Weight ik[2];
+      for (auto& w : ik) off += make_kind(reg + off, Weight::AFF8, t.ID, t.D, rng, w);
+      if (off > REG) return printf("region too small\n"), 1;
+      std::vector<float> q[NL], kv[NL], ck[2], gt, iq[NL], iw[NL], kn[NL], sink[NL], cn[2], ikn[2];
+      for (int l = 0; l < NL; l++) {
+        q[l] = rnd((size_t)n * t.NH * t.D, 1.f), kv[l] = rnd((size_t)n * t.D, 1.f), kn[l] = rnd(t.D, 0.1f, 1.f), sink[l] = rnd(t.NH, 1.f);
+        if (idx[l]) iq[l] = rnd((size_t)n * t.IH * t.ID, 1.f), iw[l] = rnd((size_t)n * t.IH, 1.f);
+        if (src[l]) ck[l] = rnd((size_t)n * t.D, 1.f), cn[l] = rnd(t.D, 0.1f, 1.f), ikn[l] = rnd(t.ID, 0.1f, 1.f);
+      }
+      gt = rnd((size_t)n * t.D, 2.f);
+      auto rope = [&](int p, int fi, float* o) {
+        for (int j = 0; j < half; j++) {
+          const float a = p * std::pow(fi ? 1.6e5f : 1e4f, -2.f * j / t.RD);
+          o[j] = std::cos(a), o[half + j] = std::sin(a);
+        }
+      };
+      std::vector<_Float16> o8[NL], o1[NL];
+      std::vector<uint32_t> s8[2], s1[2];  // [the choice of layer 0, of layer 2]
+      auto pass = [&](int a, int i0, int m) {
+        g.dec_const_reset(), g.dec_state_reset();
+        auto cut = [&](const std::vector<float>& x) { const size_t w = x.size() / n; return x.empty() ? (size_t)0 : put(std::vector<float>(x.begin() + i0 * w, x.begin() + (i0 + m) * w)); };
+        const uint32_t cl = (uint32_t)((t.pos + n) / t.block + 1);
+        if (!g.dec_begin_pass((size_t)96 << 20, 64, 4096)) return false;
+        size_t r[2], sel[2], ns[2], cd = g.dec_alloc((size_t)m * cl * 4), out[NL];
+        std::memset(g.dec_ptr(cd), 0, (size_t)m * cl * 4);
+        for (int f = 0; f < 2; f++) {
+          r[f] = g.dec_alloc((size_t)m * 2 * half * 4), sel[f] = g.dec_alloc((size_t)m * t.topk * 4), ns[f] = g.dec_alloc((size_t)m * 4);
+          for (int i = 0; i < m; i++) rope(t.pos + i0 + i, f, (float*)g.dec_ptr(r[f]) + (size_t)i * 2 * half);
+        }
+        DsAttnCfg c[NL];
+        for (int l = 0; l < NL; l++) {
+          DsAttnCfg& e = c[l];
+          e.n = m, e.NH = t.NH, e.D = t.D, e.RD = t.RD, e.OG = t.OG, e.window = t.window, e.ratio = ratio[l], e.pos = t.pos + i0, e.ctx = ctx, e.src = src[l], e.idx = idx[l];
+          e.IH = t.IH, e.ID = t.ID, e.topk = t.topk, e.cmode = cm[l], e.blocks = t.blocks, e.block = t.block, e.eps = eps, e.C = C[a], e.stride = stride, e.o_kv = okv[l];
+          if (l == 1) e.o_ckv = ockv, e.o_gate = ogt;
+          if (ratio[l]) e.o_c = oc[from[l]], e.o_ik = oik[from[l]];
+          e.q_off = cut(q[l]), e.kv_off = cut(kv[l]), e.iq_off = cut(iq[l]), e.iw_off = cut(iw[l]), e.rope_off = r[ratio[l] ? 1 : 0];
+          if (src[l]) e.ckv_off = cut(ck[l]), e.gate_off = cut(gt), e.ik = &ik[l], e.cn_coff = g.dec_const(cn[l].data(), cn[l].size() * 4), e.ikn_coff = g.dec_const(ikn[l].data(), ikn[l].size() * 4);
+          e.kn_coff = g.dec_const(kn[l].data(), kn[l].size() * 4), e.sink_coff = g.dec_const(sink[l].data(), sink[l].size() * 4);
+          e.sel_off = sel[l ? 1 : 0], e.nsel_off = ns[l ? 1 : 0], e.cand_off = cd, e.cand_ld = cl;
+          if (src[l]) {
+            e.grope_off = g.dec_alloc((size_t)(e.closes() + 1) * 2 * half * 4);
+            for (int b = 0; b < e.closes(); b++) rope((e.pos / e.ratio + b) * e.ratio, 1, (float*)g.dec_ptr(e.grope_off) + (size_t)b * 2 * half);
+          }
+          e.out_h_off = out[l] = g.dec_alloc((size_t)m * t.NH * t.D * 2), e.scratch_off = g.dec_alloc(e.scratch_bytes()), e.scratch_end = e.scratch_off + e.scratch_bytes();
+        }
+        bool ran = g.dec_cb_open();
+        for (auto& e : c) ran = ran && g.dec_ds_attn(e);
+        ran = g.dec_cb_commit_wait() && ran;
+        const int G = t.NH / t.OG;
+        for (int l = 0; l < NL; l++) {  // (from the groups' order to [position][head])
+          const _Float16* o = (const _Float16*)g.dec_ptr(out[l]);
+          for (int i = 0; i < m; i++)
+            for (int h = 0; h < t.NH; h++) {
+              const _Float16* v = o + (((size_t)(h / G) * m + i) * G + h % G) * t.D;
+              (a ? o1 : o8)[l].insert((a ? o1 : o8)[l].end(), v, v + t.D);
+            }
+        }
+        for (int f = 0; f < 2; f++)
+          for (int i = 0; i < m; i++) {
+            auto& s = (a ? s1 : s8)[f];
+            const uint32_t k = ((const uint32_t*)g.dec_ptr(ns[f]))[i], *v = (const uint32_t*)g.dec_ptr(sel[f]) + (size_t)i * t.topk;
+            s.push_back(k), s.insert(s.end(), v, v + std::min<uint32_t>(k, t.topk));
+          }
+        return ran;
+      };
+      bool ran = pass(0, 0, n);
+      for (int i = 0; ran && i < n; i++) ran = pass(1, i, 1);
+      bool same = ran && s8[0] == s1[0] && s8[1] == s1[1];
+      for (size_t i = 0; i < stride * (t.pos + n); i++) {  // (the index keys aside: dec_mat's kernel depends on how many groups a pass completes)
+        const size_t o = i % stride;
+        if ((o >= oik[0] && o < oik[0] + t.ID) || (o >= oik[1] && o < oik[1] + t.ID)) continue;
+        same = same && !std::memcmp(C[0] + i, C[1] + i, 2);
+      }
+      for (int l = 0; l < NL; l++) same = same && o8[l] == o1[l];
+      Err eo, ec;
+      std::vector<uint32_t> sr[2];
+      auto rot = [&](std::vector<double>& x, size_t at, int w, const float* r, double sg) {
+        for (int j = 0; j < half; j++) {
+          double &a = x[at + w - t.RD + 2 * j], &b = x[at + w - t.RD + 2 * j + 1];
+          const double u = a, v = b, c = r[j], s = sg * r[half + j];
+          a = u * c - v * s, b = u * s + v * c;
+        }
+      };
+      auto norm = [&](std::vector<double>& x, const std::vector<float>& w) {
+        double s = 0;
+        for (double a : x) s += a * a;
+        for (size_t j = 0; j < x.size(); j++) x[j] *= w[j] / std::sqrt(s / x.size() + eps);
+      };
+      std::vector<std::vector<int>> chosen(n), blocks_(n);
+      for (int l = 0; ran && l < NL; l++)
+        for (int i = 0; i < n; i++) {
+          const int p = t.pos + i, R = ratio[l];
+          auto cut = [&](const std::vector<float>& x) { const size_t w = x.size() / n; return std::vector<double>(x.begin() + i * w, x.begin() + (i + 1) * w); };
+          auto slot = [&](int pp, size_t o) { return C[2] + (size_t)pp * stride + o; };
+          auto store = [&](size_t o, const std::vector<double>& v) { for (size_t j = 0; j < v.size(); j++) slot(p, o)[j] = (_Float16)v[j]; };
+          std::vector<float> r(2 * half + 1), gr(2 * half + 1);
+          rope(p, R ? 1 : 0, r.data());
+          auto Q = cut(q[l]), k = cut(kv[l]);
+          for (int h = 0; h < t.NH; h++) rot(Q, (size_t)h * t.D, t.D, r.data(), 1);
+          norm(k, kn[l]), rot(k, 0, t.D, r.data(), 1), store(okv[l], k);
+          if (src[l]) {
+            auto c = cut(ck[l]);
+            if (R > 1) store(ockv, c), store(ogt, cut(gt));
+            std::vector<double> key(t.ID, 0);
+            if ((p + 1) % R) std::fill(c.begin(), c.end(), 0.);
+            else {
+              for (int j = 0; R > 1 && j < t.D; j++) {
+                double s = 0, v = 0;
+                for (int tt = p + 1 - R; tt <= p; tt++) {
+                  const double e = std::exp((double)slot(tt, ogt)[j]);
+                  s += e, v += e * (double)slot(tt, ockv)[j];
+                }
+                c[j] = v / s;
+              }
+              norm(c, cn[l]);
+              for (int a = 0; a < t.ID; a++)
+                for (int j = 0; j < t.D; j++) key[a] += wv(ik[l], a, j) * c[j];
+              norm(key, ikn[l]);
+              rope(p + 1 - R, 1, gr.data());
+              rot(key, 0, t.ID, gr.data(), 1), rot(c, 0, t.D, gr.data(), 1);
+            }
+            store(oc[l], c), store(oik[l], key);
+          }
+          if (idx[l]) {
+            const int N = (p + 1) / R;
+            auto z = cut(iq[l]);
+            const auto w = cut(iw[l]);
+            for (int a = 0; a < t.IH; a++) rot(z, (size_t)a * t.ID, t.ID, r.data(), 1);
+            std::vector<double> s(N, 0);
+            for (int e = 0; e < N; e++)
+              for (int a = 0; a < t.IH; a++) {
+                double d = 0;
+                for (int j = 0; j < t.ID; j++) d += z[(size_t)a * t.ID + j] * (double)slot((e + 1) * R - 1, oik[from[l]])[j];
+                s[e] += std::max(d, 0.) * w[a];
+              }
+            auto top = [](const std::vector<double>& s, std::vector<int> o, int k) {
+              std::stable_sort(o.begin(), o.end(), [&](int a, int b) { return s[a] > s[b]; });
+              o.resize(std::min<size_t>(k, o.size()));
+              std::sort(o.begin(), o.end());
+              return o;
+            };
+            if (cm[l] == 1) {
+              std::vector<double> b((N + t.block - 1) / t.block, -INFINITY);
+              std::vector<int> all;
+              for (int e = 0; e < N; e++) b[e / t.block] = std::max(b[e / t.block], s[e]);
+              if (N) b.back() = INFINITY;
+              for (size_t e = 0; e < b.size(); e++) all.push_back((int)e);
+              blocks_[i] = top(b, all, t.blocks);
+            }
+            std::vector<int> all;
+            for (int e = 0; e < N; e++)
+              if (cm[l] != 2 || std::count(blocks_[i].begin(), blocks_[i].end(), e / t.block)) all.push_back(e);
+            chosen[i] = top(s, all, t.topk);
+            if (l != 1) {
+              auto& v = sr[l ? 1 : 0];
+              v.push_back((uint32_t)chosen[i].size()), v.insert(v.end(), chosen[i].begin(), chosen[i].end());
+            }
+          }
+          std::vector<const _Float16*> keys;
+          for (int e = std::max(0, p - t.window + 1); e <= p; e++) keys.push_back(slot(e, okv[l]));
+          if (R) for (int e : chosen[i]) keys.push_back(slot((e + 1) * R - 1, oc[from[l]]));
+          for (int h = 0; h < t.NH; h++) {
+            std::vector<double> s, o(t.D, 0);
+            double mx = sink[l][h];
+            for (auto* kk : keys) {
+              double d = 0;
+              for (int j = 0; j < t.D; j++) d += Q[(size_t)h * t.D + j] * (double)kk[j];
+              s.push_back(d / std::sqrt((double)t.D)), mx = std::max(mx, s.back());
+            }
+            double z = std::exp(sink[l][h] - mx);
+            for (double& a : s) z += a = std::exp(a - mx);
+            for (size_t e = 0; e < keys.size(); e++)
+              for (int j = 0; j < t.D; j++) o[j] += s[e] / z * (double)keys[e][j];
+            rot(o, 0, t.D, r.data(), -1);
+            for (int j = 0; j < t.D; j++) eo.add(o[j], (double)o8[l][((size_t)i * t.NH + h) * t.D + j]);
+          }
+        }
+      for (size_t i = 0; ran && i < stride * (t.pos + n); i++) ec.add((double)C[2][i], (double)C[0][i]);
+      const bool pick = sr[0] == s8[0] && sr[1] == s8[1], ok = ran && same && pick && eo.rel() < 1e-2 && ec.rel() < 1e-2;
+      fail += !ok;
+      printf("{\"dec_ds_attn\":[%d,%d],\"pos\":%d,\"ran\":%s,\"err_rel\":%.2e,\"cache_err\":%.2e,\"choice_equal\":%s,\"n8_n1_identical\":%s,\"ok\":%s}\n", t.D, t.NH, t.pos,
+             ran ? "true" : "false", eo.rel(), ec.rel(), pick ? "true" : "false", same ? "true" : "false", ok ? "true" : "false");
+      g.dec_state_reset();
+      for (auto* c : C) munmap(c, cb);
+    }
   }
+  fail += ds_model_check();
   printf("{\"pass\":%s}\n", fail ? "false" : "true");
   return fail ? 1 : 0;
 }
