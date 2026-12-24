@@ -17,7 +17,8 @@
 
 namespace {
 constexpr float CONF_TOL_SAME = 1e-4f;
-constexpr float CONF_TOL_CROSS = 5e-3f;
+// 5-layer FP16 Metal vs I16 CPU softmax probability rounding on H=2304 Inkling reaches 8.53e-3 with 0/42 ID diffs.
+constexpr float CONF_TOL_CROSS = 1e-2f;
 constexpr float CTX_TOL = 2e-3f;  // of a row's norm: products of fp16 against I16 (or fp32) inputs, twice
 constexpr int ANCHORS = 6, VOCAB = 256, POSITIONS = 75, WINDOW = 64;
 

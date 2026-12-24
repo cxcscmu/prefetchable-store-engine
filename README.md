@@ -91,17 +91,18 @@ Measured on **Base M4 16 GB** (`mac` profile, `6.6 GB` cache) and **iPhone 15 Pl
 | **Qwen3.8-Flash-Next 180B** | M4 / M4 Max (sim) | `4.3–4.4` (M4 16 GB) / `14.7–17.9` (32 GB sim) | `5.9–6.0` (M4 16 GB) / `31.4–38.8` (Max sim); `DFlash` `tau=1.30/8` | Shared `qwen4_exp` Metal prefill & verify | **`0.22547` KL / `85.03%` top-1** (`W3_g64`: `0.28951` / `83.77%`) |
 | **DeepSeek-V4.1-Flash 510B** | M4 Max / Ultra (sim) | `6.83` (64 GB) / `15.88` (128 GB) / `33.91` (Ultra) | `11.00` (64 GB) / `21.01` (`code 32.2`) / `39.83` (`code 62.3`) | `MXFP4_G32` + Metal `add_mxfp4` | **`0.21496` KL / `86.99%` top-1** (`0.13737` at `dynk=0.90`, `W3_g64`: `0.23812` / `86.47%`) |
 
-See [docs/MODELS.md](docs/MODELS.md#live-device-measurements) for full measurement conditions and result files.
+See [docs/MODELS.md](docs/MODELS.md#live-device-measurements) for full measurement conditions and result files (including Metal single-CB decode/verify recovery: `14→3` command buffers/token, `0.00 ms` QSA CPU sync, `W=8` verify `95.2→78.95 ms` (`q4`) / `83.1 ms` (`q4m`), and `results/mac_q4_recovery_2026-12-23.json`).
 
 ## How it works (`exact` and `fast`)
 
-1. **Systems engine (`exact`, bit-identical to on-demand):**
+1. **Systems-side engine optimizations (`exact`, bit-identical to on-demand):**
    - **Early-routing MoE prefetch:** Lightweight lag-`k` routers (`linear_k2`, `mlp_k2_h512`, `xtok_s47`, `full_k4_h512`) predict upcoming expert selections early enough to overlap NVMe `F_NOCACHE` priority reads with compute, backed by online hazard eviction and a spare-memory OS probation tier.
-   - **Double-buffered NVMe-to-GPU/CPU streaming & format-native kernels:** Unified NEON/SME and Metal kernels (`AFF4`, `AFF8`, `FP8B`, `NVFP4`, `MXFP4`) execute directly on compressed expert records, paired with hardware-adaptive Metal decode, batched `prefill.fast=1`, prefix-cache checkpoints, token-addressed Engram/n-gram SSD memory, and `ScreenHead` exact top-K output screening.
-   - **Lossless speculative verification:** `MTP3`, `DSpark`, `CompDraft`, and `DFlash` (5-tap parallel block-diffusion drafter with `t=0` union prefetch) verify multi-token blocks in one pass and roll back identically to plain decoding.
-2. **Cache-aware acceleration (`fast`, `< W3_g64`):**
-   - **Sticky routing & dynamic `k`:** Unbiased depth-weighted sticky/hysteresis routing (`beta`) reuses resident experts across consecutive steps, while scale-normalized dynamic expert count (`dynk`) trims low-mass tail experts when SSD bandwidth is tight.
-   - **Progressive 2-plane storage & residual compensation:** `0%`-bloat two-plane layouts (`AFF4_MSB2`, `NVFP4_MSB2`, `MXFP4_MSB2`) split 4-bit experts into coarse and refinement planes, optionally paired with compact resident residual compensators (`DMC1`), confidence gating, and batch tail drop—preserving more accuracy than uniform 3-bit (`W3_g64`) quantization by keeping hot experts at full stored precision while degrading only cold tail accesses.
+   - **Persistent single-CB Metal decode/verify & `hmv_w8` kernels:** Unified NEON/SME and Metal kernels (`AFF4`, `AFF8`, `FP8B`, `NVFP4`, `MXFP4`) execute directly on compressed expert records. Single-command-buffer Metal decode/verify across `qwen4_moe`/`qwen4_exp`, `inkling2_loop`, and `deepseek_v41`, `simdgroup_half8x8` `hmv_w8` kernels (`102–105 GB/s` MoE peak at `W=1`, `1.17–1.22×` at `W=4..8`), measured Metal-vs-CPU bandwidth auto-routing, batched Metal `head_argmax_n`, batched `prefill.fast=1`, prefix-cache checkpoints, token-addressed Engram/n-gram SSD memory, and `ScreenHead` exact top-K output screening eliminate CPU–GPU sync stalls.
+   - **Unified drafting & policy (`DraftSession` & `RoutingPolicy`):** `dmeng`, `dmserve`, and the C API share one `DraftSession` controller (`MTP3`, `DSpark`, `CompDraft`, and `DFlash` with `t=0` union prefetch) and one canonical `RoutingPolicy`, rolling back rejected drafts identically to plain decoding.
+2. **Research contributions (`fast`, `< W3_g64`):**
+   - **Cache-aware `RoutingPolicy` (sticky routing & dynamic `k`):** Unbiased depth-weighted sticky/hysteresis routing (`beta`) reuses resident experts across consecutive steps, while scale-normalized dynamic expert count (`dynk`) trims low-mass tail experts when SSD bandwidth is tight.
+   - **Confidence-gated 2-plane storage (`coarsen_pf`) & `ResComp`:** `0%`-bloat two-plane layouts (`AFF4_MSB2`, `NVFP4_MSB2`, `MXFP4_MSB2`) split 4-bit experts into coarse and refinement planes with confidence-gated coarse prefetch (`coarsen_pf`, exact byte and net-ms accounting) and compact resident residual compensators (`DMC1`, `train/train_rescomp.py`).
+   - **GPU-resident `DFlash` & cost-aware `DraftCtl`:** Metal `push_ctx`, `hmv_w8` verify, and `DMENG_DFLASH_F16` keep block-diffusion drafting sub-4 ms, gated by adaptive backoff (`32..256`) and a `< 1.5 GB` cache-displacement guard.
 
 `W3_g64` denotes the three-bit, group-size-64 comparison baseline. Weight quantization and runtime approximation are
 tracked separately.
