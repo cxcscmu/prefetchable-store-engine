@@ -1870,7 +1870,8 @@ bool Cache::cancel(int L, int slot) {
   if (skip_reads || !rd.cancel(layer_pool[L], slot)) return false;
   SlotPool& S = pool(L);
   Slot& b = S.s[slot];
-  st.bytes_pf -= slot_read_bytes(L, slot);
+  const size_t rb = slot_read_bytes(L, slot);
+  st.bytes_pf = st.bytes_pf >= rb ? st.bytes_pf - rb : 0;
   if (two_plane && slot < S.n) tp_tier[layer_pool[L]][slot] = 0;  // (never read: nothing to judge)
   if (b.layer >= 0) {
     tab[(size_t)b.layer * NE + b.e] = -1;
@@ -1897,7 +1898,8 @@ int Cache::cancel_stale(long step) {
     SlotPool& S = P[ps.first];
     Slot& b = S.s[ps.second];
     if (b.layer >= 0) {
-      st.bytes_pf -= slot_read_bytes(b.layer, ps.second);
+      const size_t rb = slot_read_bytes(b.layer, ps.second);
+      st.bytes_pf = st.bytes_pf >= rb ? st.bytes_pf - rb : 0;
       if (two_plane && ps.second < S.n) tp_tier[ps.first][ps.second] = 0;
       tab[(size_t)b.layer * NE + b.e] = -1;
       n_reads[(size_t)b.layer * NE + b.e]--;

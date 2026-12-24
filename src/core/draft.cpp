@@ -1147,8 +1147,8 @@ int Drafter::step(DraftTarget& T, const std::vector<int32_t>& hist, int vocab, i
       const auto& S = reads->cache.st;
       wt = S.wait_ms - w0;
       rat = reads->t.ra - ra0;
-      ur = (double)(S.bytes_urgent - r0[2]) / 1e6;
-      tt = ur + (double)(S.bytes_pf - r0[3]) / 1e6;
+      ur = S.bytes_urgent > r0[2] ? (double)(S.bytes_urgent - r0[2]) / 1e6 : 0.0;
+      tt = ur + (S.bytes_pf > r0[3] ? (double)(S.bytes_pf - r0[3]) / 1e6 : 0.0);
     }
     ctl.cost(n, ms - t_timed);
     // the probe budget: credit 1% of every step's ms and MB; a probe, an exploration or a step that named ahead for one is
