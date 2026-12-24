@@ -1493,7 +1493,10 @@ bool Flash::set_option(const std::string& name, const std::string& value, std::s
     return true;
   }
   if (name == "draft_logits_depths") return mtp ? (mtp->logits_depths = std::stoi(value), true) : (err = "draft_logits_depths: load the draft head first", false);
-  if (name == "gpu_decode") return (gpu_decode = std::stoi(value) != 0 ? 1 : 0), true;
+  if (name == "gpu_decode") {
+    const int v = std::stoi(value);
+    return (gpu_decode = v < 0 ? -1 : (v != 0 ? 1 : 0)), true;
+  }
   if ((name == "prefill_batched_always" && std::stoi(value) == 0) || (name == "prefill_record" && value.empty())) return true;  // off
   if (name == "prefill_batched_always" || name == "prefill_record")  // refused, not ignored
     return (err = name + ": not implemented for qwen4_exp's prefill"), false;

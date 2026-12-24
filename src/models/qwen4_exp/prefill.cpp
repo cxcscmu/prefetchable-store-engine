@@ -1183,26 +1183,33 @@ bool Flash::gpu_pass(const int32_t* ids, int n, Want want, Ver* ver) {
     return true;
   };
 
-  // Single-token GPU decode updates S->ls[L].conv / S->ls[L].S in place; snapshot them so a mid-pass CB fallback restores cleanly.
+  // Single-token GPU decode updates S->ls[L].conv / S->ls[L].S / S->pconv in place; snapshot them and restore in place
+  // (keeping buffer addresses intact for Metal's wrap_state cache) on a mid-pass CB fallback.
   struct LinRollback {
     bool active = false;
-    std::vector<LState>* ls = nullptr;
+    FState* st = nullptr;
     const std::vector<Lw>* lw = nullptr;
     std::vector<AlignedVec<float>> conv, S;
-    void capture(std::vector<LState>& st, const std::vector<Lw>& layers) {
-      active = true, ls = &st, lw = &layers;
-      conv.resize(st.size()), S.resize(st.size());
-      for (size_t L = 0; L < st.size(); L++)
-        if (layers[L].lin) conv[L] = st[L].conv, S[L] = st[L].S;
+    std::vector<float> pconv;
+    void capture(FState& state, const std::vector<Lw>& layers) {
+      active = true, st = &state, lw = &layers;
+      conv.resize(state.ls.size()), S.resize(state.ls.size());
+      for (size_t L = 0; L < state.ls.size(); L++)
+        if (layers[L].lin) conv[L] = state.ls[L].conv, S[L] = state.ls[L].S;
+      pconv.assign(state.pconv.begin(), state.pconv.end());
     }
     void commit() { active = false; }
     ~LinRollback() {
       if (!active) return;
-      for (size_t L = 0; L < ls->size(); L++)
-        if ((*lw)[L].lin) (*ls)[L].conv = std::move(conv[L]), (*ls)[L].S = std::move(S[L]);
+      for (size_t L = 0; L < st->ls.size(); L++)
+        if ((*lw)[L].lin) {
+          std::memcpy(st->ls[L].conv.data(), conv[L].data(), conv[L].size() * sizeof(float));
+          std::memcpy(st->ls[L].S.data(), S[L].data(), S[L].size() * sizeof(float));
+        }
+      if (!pconv.empty()) std::memcpy(st->pconv.data(), pconv.data(), pconv.size() * sizeof(float));
     }
   } lin_guard;
-  if (!ver) lin_guard.capture(S->ls, lw);
+  if (!ver) lin_guard.capture(*S, lw);
 
   for (int L = 0; ;) {
     while (L < NL) {

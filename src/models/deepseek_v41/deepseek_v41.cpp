@@ -1629,7 +1629,10 @@ bool Flash::set_option(const std::string& name,const std::string& value,std::str
     core->run_ahead=[this](int step,const float* yp,int32_t* pk,int maxk) { return run_ahead_step(step,yp,pk,maxk); };
     return true;
   }
-  if(name=="gpu_decode") return (gpu_decode=std::stoi(value)!=0?1:0),true;
+  if (name == "gpu_decode") {
+    const int v = std::stoi(value);
+    return (gpu_decode = v < 0 ? -1 : (v != 0 ? 1 : 0)), true;
+  }
   if((name=="prefill_batched_always" && std::stoi(value)==0) || (name=="prefill_record" && value.empty())) return true;  // off
   if(name=="prefill_batched_always" || name=="prefill_record")  // refused, not ignored
     return (err=name+": not implemented for deepseek_v41's prefill"),false;

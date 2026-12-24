@@ -3501,7 +3501,10 @@ bool Inkling::set_option(const std::string& name, const std::string& value, std:
   bool handled = false;  // the shared prefill_* options (dmeng/prefill.h)
   const bool ok = prefill_option(name, value, po, gpu, R.base, R.size, core, handled, err);
   if (handled) return ok;
-  if (name == "gpu_decode") return (gpu_decode = std::stoi(value) != 0 ? 1 : 0), true;
+  if (name == "gpu_decode") {
+    const int v = std::stoi(value);
+    return (gpu_decode = v < 0 ? -1 : (v != 0 ? 1 : 0)), true;
+  }
   if (name == "draft_ctx") return (dh_ctx = std::max(16, std::stoi(value))), true;
   if (name == "draft_exact") return (dh_exact = std::stoi(value) != 0), true;
   if (name == "draft_q8") return (dh_q8 = std::stoi(value) != 0), true;  // the head in AFF8 (default) or bf16 as released  // the port check's output layer (ink_draft.h)

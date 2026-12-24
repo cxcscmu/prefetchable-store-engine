@@ -244,8 +244,6 @@ bool Core::init(const ModelInfo& info, const CoreOpts& opts, const std::string& 
       fprintf(stderr, "dmeng: loaded ResComp %s (%dx%dx%d)\n", cp, comp.nl, comp.d, comp.inter);
     else
       fprintf(stderr, "dmeng: warning: failed to load ResComp %s (expect nl=%d d=%d)\n", cp, mi.layers, H);
-  } else if (comp.load(dir + "/comp.bin", mi.layers, H)) {
-    fprintf(stderr, "dmeng: loaded ResComp %s/comp.bin (%dx%dx%d)\n", dir.c_str(), comp.nl, comp.d, comp.inter);
   }
   return true;
 }
