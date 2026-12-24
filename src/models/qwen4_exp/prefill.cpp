@@ -1183,6 +1183,27 @@ bool Flash::gpu_pass(const int32_t* ids, int n, Want want, Ver* ver) {
     return true;
   };
 
+  // Single-token GPU decode updates S->ls[L].conv / S->ls[L].S in place; snapshot them so a mid-pass CB fallback restores cleanly.
+  struct LinRollback {
+    bool active = false;
+    std::vector<LState>* ls = nullptr;
+    const std::vector<Lw>* lw = nullptr;
+    std::vector<AlignedVec<float>> conv, S;
+    void capture(std::vector<LState>& st, const std::vector<Lw>& layers) {
+      active = true, ls = &st, lw = &layers;
+      conv.resize(st.size()), S.resize(st.size());
+      for (size_t L = 0; L < st.size(); L++)
+        if (layers[L].lin) conv[L] = st[L].conv, S[L] = st[L].S;
+    }
+    void commit() { active = false; }
+    ~LinRollback() {
+      if (!active) return;
+      for (size_t L = 0; L < ls->size(); L++)
+        if ((*lw)[L].lin) (*ls)[L].conv = std::move(conv[L]), (*ls)[L].S = std::move(S[L]);
+    }
+  } lin_guard;
+  if (!ver) lin_guard.capture(S->ls, lw);
+
   for (int L = 0; ;) {
     while (L < NL) {
       const Lw& W = lw[L];
@@ -1462,6 +1483,7 @@ bool Flash::gpu_pass(const int32_t* ids, int n, Want want, Ver* ver) {
   } else if (mtp) {
     mtp_tap(S->pos, hyp_p);
   }
+  lin_guard.commit();
   S->ng_ctx[0] = ver ? ver->hist[n] : S->ng_ctx[1];
   S->ng_ctx[1] = ver ? ver->hist[n + 1] : ids[0];
   S->pos += n;

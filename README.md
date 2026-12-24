@@ -83,13 +83,13 @@ against the same C++/Metal engine through `bindings/c/dmeng_c.h` (`DmengKit`).
 
 ### Measured device performance
 
-Measured on **Base M4 16 GB** (`mac` profile, `6.6 GB` expert cache) and **iPhone 15 Plus 6 GB** (`phone-small`):
+Measured on **Base M4 16 GB** (`mac` profile, `6.6 GB` expert cache, 3-repeat medians where noted) and **iPhone 15 Plus 6 GB** (`phone-small`):
 
 | Model | Device | `exact` (lossless) | `fast` (`< W3_g64` routing KL) | Prefill & TTFT |
 |---|---|---|---|---|
-| **Qwen4-35B-A3B** | Base M4 16 GB | `11.8–17.9 tok/s` plain (`--verify-check 32`: `0` diffs) | **`25.2–30.9 tok/s`** plain (`q4m`/`q4`); `24.2–25.8` `both`; **`81.7–87.3 ms`** Metal `W=8` verify (`1.30–1.41×` vs CPU) | **`203.4 tok/s`** (`2048`-tok Metal prefill); streaming TTFT **`3.31 s` cold / `0.73 s` warm** (`dmserve`) |
+| **Qwen4-35B-A3B** | Base M4 16 GB | **`20.14 tok/s`** plain median (`23.76` `both` `pitt`; `--verify-check 32`: `0` diffs) | **`31.16`** `q4m` / **`33.65 tok/s`** `q4` plain medians; **`33.80`** (`q4m`) / **`37.89`** (`q4`) `both` code (`31.87` `q4m` chat); **`84.67 ms`** (`q4m`) / **`83.11 ms`** (`q4`) Metal `W=8` verify (`1.20–1.25×` vs CPU) | **`202.08 tok/s`** (`2048`-tok Metal prefill, `10.13 s`); streaming TTFT **`3.32 s` cold / `0.68 s` warm** (`dmserve`) |
 | **Inkling 2 Mini** | Base M4 16 GB | `14.8–19.4 tok/s` | **`22.7–23.0 tok/s`** (`21.1` `DSpark5`) | **`80.1 tok/s`** (`NVFP4` Metal prefill); TTFT `11.15 → 4.29 s` |
-| **Inkling 2 Mini** | iPhone 15 Plus 6 GB | `1.45 tok/s` CPU / `1.03 tok/s` Metal (`64/64` exact parity) | **`6.12 tok/s`** CPU (`5.76` repeat) / `3.09 tok/s` Metal (`159/159` passes, `0` fallbacks) | `2.19 s` prefill, `3.01 s` UI TTFT |
+| **Inkling 2 Mini** | iPhone 15 Plus 6 GB | `1.45 tok/s` CPU / `1.03 tok/s` Metal (`64/64` exact parity) | **`5.76 tok/s`** CPU repeat (`6.12` first arm looped; `3.09 tok/s` Metal `159/159` passes, `0` fallbacks, `0` CPU `i8_experts`) | `2.19 s` prefill, `3.01 s` UI TTFT |
 | **Qwen3.8-Flash-Next 180B** | Base M4 16 GB | `4.3–4.4 tok/s` (`3.0 GB` cache) | `5.9–6.0 tok/s` (`3.0 GB` cache) | Shared `qwen4_exp` Metal prefill & verify |
 
 Source artifacts: [mac_q4_final_2026-12-24.json](results/mac_q4_final_2026-12-24.json), [ios_iphone15_inkling_metal_verified_2026-12-24.json](results/ios_iphone15_inkling_metal_verified_2026-12-24.json), [mac_inkling_metal_2026-12-20.json](results/mac_inkling_metal_2026-12-20.json). Historical Base M4 peak (`39.57 tok/s` `q4m+MTP3+lookup`) is in [mac_q4_metal_2026-12-20.json](results/mac_q4_metal_2026-12-20.json).
@@ -98,28 +98,28 @@ Source artifacts: [mac_q4_final_2026-12-24.json](results/mac_q4_final_2026-12-24
 
 | Model | Hardware class | `exact` (sim) | `fast` plain (sim) | `fast` speculative projection (assumed `τ`) |
 |---|---|---|---|---|
-| **Qwen3.8-Flash-Next 180B** | M4 32 GB / M4 Max 64 GB | `4.4` (M4 16 GB baseline) | `14.7–17.9` (32 GB) / `31.4` (Max) | `31.4–38.8 tok/s` (assumes `τ=2.8–4.0`; evaluated `DFlash` `τ=1.301`) |
+| **Qwen3.8-Flash-Next 180B** | M4 32 GB / M4 Max 64 GB | `4.3–4.4` (M4 16 GB baseline) | **`5.9–6.0 tok/s`** (M4 32 GB) | `14.69–17.88` (32 GB) / `31.38–38.82 tok/s` (Max 64 GB; assumes `W=4 τ=2.8` / `W=8 τ=4.0`; evaluated `DFlash` `τ=1.301`) |
 | **DeepSeek-V4.1-Flash 510B** | M4 Max 64 GB / 128 GB / Ultra 192 GB | `6.83` / `15.88` / `33.91 tok/s` | `11.00` / `21.01` / `39.83 tok/s` | — |
 
 Source artifact: [mac_180b_510b_calibrated_2026-12-23.json](results/mac_180b_510b_calibrated_2026-12-23.json).
 
 ### Routing quality vs. `W3_g64`
 
-In standalone routing evaluations on record, the published `fast` presets achieve lower KL divergence than 3-bit group-64 quantization (`W3_g64`):
-- **Qwen4-35B-A3B:** `0.08729` KL / `89.79%` top-1 ([q4_kl_p2_2026-12-14.json](results/q4_kl_p2_2026-12-14.json); `W3_g64` baseline `0.12211` KL / `88.92%` top-1).
+In standalone routing evaluations on record, the published `fast` presets achieve:
+- **Qwen4-35B-A3B:** `0.08729` KL / `-0.00223` ΔNLL / `89.79%` top-1 ([q4_kl_p2_2026-12-14.json](results/q4_kl_p2_2026-12-14.json)).
 - **Inkling 2 Mini:** `0.03375` KL / `93.63%` top-1 vs. `W3_g64` `0.03632` KL / `92.02%` ([inkling_paper2_2026-12-14.json](results/inkling_paper2_2026-12-14.json)).
-- **Qwen3.8-Flash-Next 180B:** `0.22547` KL / `85.03%` top-1 vs. `W3_g64` `0.28951` KL / `83.77%` ([q180b_paper2_2026-12-14.json](results/q180b_paper2_2026-12-14.json)).
+- **Qwen3.8-Flash-Next 180B:** `0.22547` KL / `85.03%` top-1 ([q180b_rc_2026-12-21.json](results/q180b_rc_2026-12-21.json)); `0.24824` KL vs. `W3_g64` `0.28951` KL / `83.77%` top-1 ([q180b_paper2_2026-12-14.json](results/q180b_paper2_2026-12-14.json)).
 - **DeepSeek-V4.1-Flash 510B:** `0.21496` KL / `86.99%` top-1 (`0.13737` at `dynk=0.90`) vs. `W3_g64` `0.23812` KL / `86.47%` ([dsv41_p2_kl_sweep_2026-12-23.json](results/dsv41_p2_kl_sweep_2026-12-23.json)).
 
-Joint end-to-end KL combining all resident quantizations (`q4`/`q4m`), Metal arithmetic, and experimental levers has not yet been re-evaluated across all combinations.
+Note: ΔNLL on 180B and 510B is higher than `W3_g64` even where KL and top-1 improve, and joint end-to-end KL combining all resident quantizations (`q4`/`q4m`), Metal arithmetic, and experimental levers has not yet been re-evaluated across all combinations.
 
 ## How it works (`exact` and `fast`)
 
 1. **Systems engine (`exact`, lossless relative to selected stored weights):**
    - **Early-routing MoE prefetch:** Lightweight lag-`k` routers (`linear_k2`, `mlp_k2_h512`, `xtok_s47`, `full_k4_h512`) schedule asynchronous NVMe `F_NOCACHE` priority reads ahead of compute, paired with online hazard eviction and an optional spare-memory OS probation tier.
-   - **CPU & Metal kernels (`AFF4`, `AFF8`, `FP8B`, `NVFP4`, `MXFP4`):** Measured Metal-vs-CPU bandwidth probing keeps single-token `exact` decode on the lossless CPU path by default while enabling Metal batched prefill (`prefill.fast=1`) and `hmv_w8` wide verification (`1.30–1.41×` speedup at `W=8` on Base M4).
+   - **CPU & Metal kernels (`AFF4`, `AFF8`, `FP8B`, `NVFP4`, `MXFP4`):** Measured Metal-vs-CPU bandwidth probing keeps single-token `exact` decode on the lossless CPU path by default while enabling Metal batched prefill (`prefill.fast=1`) and `hmv_w8` wide verification (`1.20–1.25×` speedup at `W=8` on Base M4).
    - **Unified drafting & policy (`DraftSession`, `RoutingPolicy`):** `dmeng`, `dmserve`, and the C API share one speculative controller (`lookup`, `MTP`, `DSpark`, `CompDraft`) and one canonical routing policy.
-2. **Research routing (`fast`, `< W3_g64` routing KL):**
+2. **Research routing (`fast`, routing KL):**
    - **Cache-aware `RoutingPolicy`:** Depth-weighted sticky routing (`beta`) reuses resident experts across consecutive steps, while scale-normalized dynamic expert count (`dynk`) trims low-mass tail experts under SSD pressure.
 3. **Experimental levers (opt-in, under active evaluation):**
    - **Two-plane progressive storage (`tools/repack_2plane`, `DMENG_2PLANE_DIR`):** Splits 4-bit experts into `0%`-payload-bloat coarse/refinement planes (`.tpmap` sidecar). On Qwen4-35B at `3.0 GB` cache, `coarsen_pf` reduced SSD reads by `34%` (`111.3 → 73.7 MB/tok`) and reached `22.37 tok/s` vs `21.51` plain (`+4.0%`, [mac_q4_2plane_recovery_2026-12-24.json](results/mac_q4_2plane_recovery_2026-12-24.json); net-ms savings are estimated from drive busy time and currently net negative in `exact` mode).

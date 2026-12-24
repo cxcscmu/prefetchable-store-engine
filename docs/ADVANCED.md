@@ -24,8 +24,7 @@ loading the model.
   drop weight, sticky routing hysteresis `beta`, depth weighting, scale-normalized dynamic expert count `dynk`, and
   residual gating), `--drafts 0|1`, `--print-defaults`.
 - **Two-plane progressive packing (experimental)**: `tools/repack_2plane` converts `aff4`, `mxfp4`, or `nvfp4` stores into `0%`-payload-bloat coarse + refinement planes with a `<layer>.tpmap` (`DMTP1`) sidecar for progressive `fast`-mode loading; point `DMENG_2PLANE_DIR` at the repacked store directory (`DMENG_COARSEN_PF=0` disables confidence-gated coarse prefetch).
-- **Resident residual compensators (`DMC1`)**: compact low-rank compensators exported by `train/train_rescomp.py` when
-  enabled for a model's cache-aware `fast` profile.
+- **Resident residual compensators (`DMC1`, experimental)**: compact low-rank compensators exported by `train/train_rescomp.py` when enabled for a model's cache-aware `fast` profile.
 - **Model and memory**: `--resident F` (another in-memory weights file, such as the 4-bit `resident_q4` or the mixed `resident_q4m`),
   `--embeddings F`, `--cache-gb G|auto`, `--reserve-gb G` (memory left to the system by `auto`, default 5.5),
   `--mem plain|mlock|purgeable|file` and its `--file-*` options, `--spare-mem 0|1` (spare memory, the OS file cache
@@ -50,7 +49,7 @@ loading the model.
   other. The session's statistics (dmserve's request log `session`, dm_stats_json's `prefix_cache`) report
   `pinned_checkpoints`, `pinned_mb`, `pins_released`, `pins_over_budget` and `checkpoint_mb` against
   `checkpoint_budget_mb`.
-- **Metal decode/verify (`--model-opt gpu_decode=0|1`)**: by default (`gpu_decode=-1`), `exact` mode decodes on the lossless CPU path, while `fast` mode selects Metal only when the measured Metal-vs-CPU bandwidth probe favours GPU (`>= 120 GB/s` and `>= 1.25×` CPU). Pass `gpu_decode=1` to force Metal decode/verify.
+- **Metal decode/verify (`--model-opt gpu_decode=0|1`)**: by default (`gpu_decode=-1`), `exact` mode decodes on the lossless CPU path, while `fast` mode selects Metal only when the measured Metal-vs-CPU bandwidth probe favours GPU (`>= 120 GB/s` and `>= 1.25×` CPU). Pass `gpu_decode=1` to force Metal decode/verify (**warning:** forcing `gpu_decode=1` in `exact` mode uses half-precision Metal arithmetic and voids CPU bit-identity).
 - **Draft and verify** (greedy and sampled; the tokens are plain decoding's; see Drafting below):
   `--draft lookup|fixed|head|both|dflash|comp`, `--dflash F` (optional `DMDF1` block-diffusion drafter), `--comp-ram 0|1`,
   `--draft-max` (explicit `--draft-max` takes precedence over DFlash block width), `--draft-thr`, `--head-backoff`, `--early`, `--verify-names`, `--skeleton`, `--probe-every`,
@@ -68,11 +67,11 @@ loading the model.
 
 ## Drafting
 
-Draft and verify: a cheap source proposes the next tokens, one batched pass of the model verifies them, and the kept
-tokens are exactly the ones plain decoding produces (greedy: the same ids; sampled: the same tokens for the same seed,
-each token drawn with its own draw). The three front ends share it: one controller (`include/dmeng/draft.h`: the
-sources, the choice of how many drafts a pass carries from measured pass costs, the probes, the statistics), one
-resolved setting, one set of counters.
+Draft and verify: a cheap source proposes the next tokens, one batched pass of the model verifies them, and in `exact`
+mode the kept tokens are identical to plain decoding (greedy: the same ids; sampled: the same tokens for the same seed,
+each token drawn with its own draw; in `fast` mode, cache-dependent routing can cause verified vs. plain trajectories to
+diverge). The three front ends share it: one controller (`include/dmeng/draft.h`: the sources, the choice of how many
+drafts a pass carries from measured pass costs, the probes, the statistics), one resolved setting, one set of counters.
 
 - **Sources.** `lookup`: copy drafts, the longest earlier match of the sequence's last 2 to 16 tokens in the prompt, the
   reply so far and the session's earlier replies, plus given fragments (a request's tool-call format, a file being
