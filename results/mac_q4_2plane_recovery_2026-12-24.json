@@ -1,0 +1,125 @@
+{
+  "date": "2026-12-24",
+  "device": "Apple M4 (16 GB)",
+  "model": "Qwen4-35B-A3B",
+  "uptime_start": "0:58  up 3 days,  9:51, 1 user, load averages: 3.84 3.84 3.66",
+  "exact_parity_32": {
+    "agree": 32,
+    "total": 32,
+    "plain_tok_s": 7.1321,
+    "two_plane_tok_s": 7.8265,
+    "two_plane": {
+      "coarse_bytes": 2534277120,
+      "refinement_bytes": 1559494656,
+      "full_bytes": 3464626176,
+      "unnecessary_refinement_bytes": 9437184,
+      "coarse_records": 2578,
+      "refined_records": 1983,
+      "refine_ms": 1726.038,
+      "net_ms_saved_est": -1523.152
+    }
+  },
+  "ssd_ab": {
+    "cache_2.0gb": {
+      "plain_1plane": {
+        "tok_s": 18.4339,
+        "ms_per_token": 54.2472,
+        "ms_per_token_median": 52.1136,
+        "wait_ms_per_token": 10.8053,
+        "compute_ms_per_token": 36.4362,
+        "mb_read_per_token": 141.6881,
+        "two_plane": null,
+        "ids": []
+      },
+      "two_plane_coarsen_off": {
+        "tok_s": 16.8915,
+        "ms_per_token": 59.2007,
+        "ms_per_token_median": 56.4622,
+        "wait_ms_per_token": 8.3672,
+        "compute_ms_per_token": 43.6987,
+        "mb_read_per_token": 137.6939,
+        "two_plane": {
+          "coarse_bytes": 22609920,
+          "refinement_bytes": 3145728,
+          "full_bytes": 13055164416,
+          "unnecessary_refinement_bytes": 3659268096,
+          "coarse_records": 23,
+          "refined_records": 4,
+          "refine_ms": 7.044,
+          "net_ms_saved_est": -1.844
+        },
+        "ids": []
+      },
+      "two_plane_coarsen_on": {
+        "tok_s": 18.4574,
+        "ms_per_token": 54.1781,
+        "ms_per_token_median": 51.2265,
+        "wait_ms_per_token": 12.999,
+        "compute_ms_per_token": 38.751,
+        "mb_read_per_token": 102.6107,
+        "two_plane": {
+          "coarse_bytes": 5420482560,
+          "refinement_bytes": 903610368,
+          "full_bytes": 3423928320,
+          "unnecessary_refinement_bytes": 357040128,
+          "coarse_records": 5514,
+          "refined_records": 1149,
+          "refine_ms": 1031.71,
+          "net_ms_saved_est": 278.85
+        },
+        "ids": []
+      }
+    },
+    "cache_3.0gb": {
+      "plain_1plane": {
+        "tok_s": 21.5132,
+        "ms_per_token": 46.4811,
+        "ms_per_token_median": 44.9243,
+        "wait_ms_per_token": 5.2393,
+        "compute_ms_per_token": 36.6547,
+        "mb_read_per_token": 111.2905,
+        "two_plane": null,
+        "ids": []
+      },
+      "two_plane_coarsen_off": {
+        "tok_s": 18.4221,
+        "ms_per_token": 54.2821,
+        "ms_per_token_median": 51.6555,
+        "wait_ms_per_token": 5.6194,
+        "compute_ms_per_token": 43.6806,
+        "mb_read_per_token": 121.7604,
+        "two_plane": {
+          "coarse_bytes": 17694720,
+          "refinement_bytes": 5505024,
+          "full_bytes": 11544035328,
+          "unnecessary_refinement_bytes": 3491758080,
+          "coarse_records": 18,
+          "refined_records": 7,
+          "refine_ms": 8.824,
+          "net_ms_saved_est": -5.952
+        },
+        "ids": []
+      },
+      "two_plane_coarsen_on": {
+        "tok_s": 22.3745,
+        "ms_per_token": 44.6927,
+        "ms_per_token_median": 42.7398,
+        "wait_ms_per_token": 8.7433,
+        "compute_ms_per_token": 34.851,
+        "mb_read_per_token": 73.6576,
+        "two_plane": {
+          "coarse_bytes": 4044226560,
+          "refinement_bytes": 714866688,
+          "full_bytes": 2238382080,
+          "unnecessary_refinement_bytes": 217841664,
+          "coarse_records": 4114,
+          "refined_records": 909,
+          "refine_ms": 742.669,
+          "net_ms_saved_est": 251.563
+        },
+        "ids": []
+      }
+    }
+  },
+  "uptime_end": "0:59  up 3 days,  9:52, 1 user, load averages: 9.31 5.35 4.24"
+}

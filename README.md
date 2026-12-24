@@ -91,7 +91,7 @@ Measured on **Base M4 16 GB** (`mac` profile, `6.6 GB` cache) and **iPhone 15 Pl
 | **Qwen3.8-Flash-Next 180B** | M4 / M4 Max (sim) | `4.3–4.4` (M4 16 GB) / `14.7–17.9` (32 GB sim) | `5.9–6.0` (M4 16 GB) / `31.4–38.8` (Max sim); `DFlash` `tau=1.30/8` | Shared `qwen4_exp` Metal prefill & verify | **`0.22547` KL / `85.03%` top-1** (`W3_g64`: `0.28951` / `83.77%`) |
 | **DeepSeek-V4.1-Flash 510B** | M4 Max / Ultra (sim) | `6.83` (64 GB) / `15.88` (128 GB) / `33.91` (Ultra) | `11.00` (64 GB) / `21.01` (`code 32.2`) / `39.83` (`code 62.3`) | `MXFP4_G32` + Metal `add_mxfp4` | **`0.21496` KL / `86.99%` top-1** (`0.13737` at `dynk=0.90`, `W3_g64`: `0.23812` / `86.47%`) |
 
-See [docs/MODELS.md](docs/MODELS.md#live-device-measurements) for full measurement conditions and result files (including Metal single-CB decode/verify recovery: `14→3` command buffers/token, `0.00 ms` QSA CPU sync, `W=8` verify `95.2→78.95 ms` (`q4`) / `83.1 ms` (`q4m`), and `results/mac_q4_recovery_2026-12-23.json`).
+See [docs/MODELS.md](docs/MODELS.md#live-device-measurements) for full measurement conditions and result files (including Metal single-CB decode/verify recovery: `14→3` command buffers/token, `0.00 ms` QSA CPU sync, `W=8` verify `83.00 ms` (`q4m`) / `83.95 ms` (`q4`), 40-layer 2-plane `coarsen_pf` `22.37 tok/s` vs `18.42` `COARSEN_PF=0`, [results/mac_q4_recovery_2026-12-24.json](results/mac_q4_recovery_2026-12-24.json), and [results/mac_q4_2plane_recovery_2026-12-24.json](results/mac_q4_2plane_recovery_2026-12-24.json)).
 
 ## How it works (`exact` and `fast`)
 
