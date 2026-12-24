@@ -23,8 +23,7 @@ loading the model.
   `approx:drop[:w=W][:beta=B][:depth=D][:unbiasw=0|1][:dynk=T][:mass=M][:late=L][:nvi8=0|1]`, tuning missing-expert
   drop weight, sticky routing hysteresis `beta`, depth weighting, scale-normalized dynamic expert count `dynk`, and
   residual gating), `--drafts 0|1`, `--print-defaults`.
-- **Two-plane progressive packing**: `tools/repack_2plane` converts `aff4`, `mxfp4`, or `nvfp4` stores into `0%`-bloat
-  coarse + refinement planes with a `<layer>.tpmap` (`DMTP1`) sidecar for progressive `fast`-mode loading.
+- **Two-plane progressive packing (experimental)**: `tools/repack_2plane` converts `aff4`, `mxfp4`, or `nvfp4` stores into `0%`-payload-bloat coarse + refinement planes with a `<layer>.tpmap` (`DMTP1`) sidecar for progressive `fast`-mode loading; point `DMENG_2PLANE_DIR` at the repacked store directory (`DMENG_COARSEN_PF=0` disables confidence-gated coarse prefetch).
 - **Resident residual compensators (`DMC1`)**: compact low-rank compensators exported by `train/train_rescomp.py` when
   enabled for a model's cache-aware `fast` profile.
 - **Model and memory**: `--resident F` (another in-memory weights file, such as the 4-bit `resident_q4` or the mixed `resident_q4m`),
@@ -51,10 +50,11 @@ loading the model.
   other. The session's statistics (dmserve's request log `session`, dm_stats_json's `prefix_cache`) report
   `pinned_checkpoints`, `pinned_mb`, `pins_released`, `pins_over_budget` and `checkpoint_mb` against
   `checkpoint_budget_mb`.
+- **Metal decode/verify (`--model-opt gpu_decode=0|1`)**: by default (`gpu_decode=-1`), `exact` mode decodes on the lossless CPU path, while `fast` mode selects Metal only when the measured Metal-vs-CPU bandwidth probe favours GPU (`>= 120 GB/s` and `>= 1.25×` CPU). Pass `gpu_decode=1` to force Metal decode/verify.
 - **Draft and verify** (greedy and sampled; the tokens are plain decoding's; see Drafting below):
   `--draft lookup|fixed|head|both|dflash|comp`, `--dflash F` (optional `DMDF1` block-diffusion drafter), `--comp-ram 0|1`,
-  `--draft-max`, `--draft-thr`, `--head-backoff`, `--early`, `--verify-names`, `--skeleton`, `--probe-every`,
-  `--copy-free`, `--draft-cost`. Set `DMENG_DFLASH_CPU=1` to force `DFlash` onto CPU instead of Metal.
+  `--draft-max` (explicit `--draft-max` takes precedence over DFlash block width), `--draft-thr`, `--head-backoff`, `--early`, `--verify-names`, `--skeleton`, `--probe-every`,
+  `--copy-free`, `--draft-cost`. Set `DMENG_DFLASH_CPU=1` (`0` keeps Metal) to force `DFlash` onto CPU instead of Metal.
   `DMENG_DFLASH_F16=1` keeps its matrices as the file's fp16 values instead of 8-bit ones (about twice the memory).
   DFlash is judged by the steps it runs in and rests (32 tokens, doubling to 256) while they are slower per token than
   plain decoding; `--draft-fixed 1` or `--draft-gate 0` runs it every step. With an expert cache under 1.5 GB a neural
