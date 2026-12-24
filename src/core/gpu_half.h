@@ -15,6 +15,7 @@
 // A matrix outside every wrapped region, or of another kind, is not taken (add() returns -1; moe() returns false): the
 // caller computes it on the CPU.
 #pragma once
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <vector>
@@ -79,16 +80,21 @@ struct GpuHalf {
   bool dec_supports(const Weight& w, bool allow_dense = true) const;
   void dec_const_reset();
   size_t dec_const(const void* data, size_t bytes);
-  bool dec_begin_pass(size_t workspace_bytes);
+  // min_jobs, min_tiles: the job and tile tables' least capacity (one command buffer's products)
+  bool dec_begin_pass(size_t workspace_bytes, size_t min_jobs = 0, size_t min_tiles = 0);
+  void dec_state_reset();  // forget the wrapped state memory (a pass over another state: its addresses may be reused ones)
   size_t dec_alloc(size_t bytes);
   void* dec_ptr(size_t off);
   bool dec_cb_open();
   void dec_barrier();
-  bool dec_mat(const Weight& w, int R, int n, size_t x_off, size_t y_off, uint32_t ld_y, bool allow_dense = true);
+  // post (n <= 8): what is written of the product y. NONE: y, fp32; HC_LO: silu(y / arg), half; HC_INJ: 2 sigmoid(y / arg), fp32
+  // (a hyper-connection's low-rank and injection outputs, arg its streams)
+  enum DecPost { POST_NONE = 0, POST_HC_LO = 1, POST_HC_INJ = 2 };
+  bool dec_mat(const Weight& w, int R, int n, size_t x_off, size_t y_off, uint32_t ld_y, bool allow_dense = true,
+               DecPost post = POST_NONE, float arg = 0.f);
   void dec_hc_norm(int W, int HC, int H, float eps, size_t hyp_off, size_t nw_coff, size_t nrm_f_off, size_t nrm_h_off);
-  void dec_hc_lo(int W, int HC, int LOW, size_t lo_f_off, uint32_t ld_lo, size_t lo_h_off, size_t rinj_f_off, uint32_t ld_inj,
-                 size_t inj_off);
   void dec_hc_mix(int W, int HC, int H, size_t nrm_f_off, size_t up_f_off, uint32_t ld_up, size_t mix_h_off, size_t mix_f_off);
+  // (encoded with the dec_hc_norm that follows, if one does: the same bits in one dispatch)
   void dec_hc_add(int W, int HC, int H, size_t hyp_off, size_t blk_f_off, uint32_t ld_blk, size_t inj_off,
                   size_t bias_off = ~(size_t)0);
   void dec_copy_tap(int n, int H, int src_stride, int n_tap, int ti, size_t src_f, size_t dst_f);
@@ -97,6 +103,30 @@ struct GpuHalf {
   bool dec_gdn(int W, int NKH, int NVH, int C, uint32_t ldp, uint32_t zoff, uint32_t boff, uint32_t aoff, uint32_t ldo, bool sig,
                float eps, void* S_in, void* S_out, size_t S_bytes, size_t cv_off, size_t pj_off, size_t out_h_off, size_t A_coff,
                size_t dt_coff, size_t gn_coff);
+  // ---- QSA attention of n positions from pos (Flash::qsa_kv, pool_key, qsa_select, qsa_head): the projections at pj_off
+  // [n][ldp] (per position [q | gate] per query head, k, v, the indexer's query heads and raw key; fp32), the caches K, V
+  // [NKV][ctx][HD], ixk [ctx][IXD] (half) and ixp [ctx / ratio][IXD] (fp32) in page-aligned regions, written at the
+  // positions and the blocks they complete; the gated heads to out_h_off [n][NQ HD] (half). rope_off: per position the
+  // cosines and the sines [2][ROT / 2]; brope_off: the same per completed block (qsa_blocks), at its first position
+  struct DecQsaCfg {
+    int n = 0, NQ = 0, NKV = 0, HD = 0, ROT = 0, IXH = 0, IXD = 0, budget = 0, ratio = 1, pos = 0, ctx = 0;
+    uint32_t ldp = 0;
+    float eps = 0.f;
+    _Float16 *K = nullptr, *V = nullptr, *ixk = nullptr;
+    float* ixp = nullptr;
+    size_t pj_off = 0, rope_off = 0, brope_off = 0, out_h_off = 0, scratch_off = 0, scratch_end = 0;
+    size_t qn_coff = 0, kn_coff = 0, ixqn_coff = 0, ixkn_coff = 0;
+    int blocks() const { return (pos + n) / ratio - pos / ratio; }  // completed by the pass
+    int complete() const { return (pos + n) / ratio; }              // at its last position
+    size_t scratch_bytes() const {
+      return (size_t)n * ((size_t)NQ * HD * 2 + (size_t)IXH * IXD * 4 + (size_t)complete() * 4 + (size_t)(budget + ratio) * 4) +
+             part_bytes() + 2048;
+    }
+    int parts() const { return (std::min(pos + n, budget + ratio) + 255) / 256; }  // of a position's keys, at most (QSA_PART)
+    size_t part_bytes() const { return (size_t)n * (NQ + 15 * NKV) * parts() * (HD + 2) * 4; }  // (a key head's queries in 8s or 16s)
+  };
+  bool dec_qsa_ok(const DecQsaCfg& cfg) const;  // the sizes are ones dec_qsa runs
+  bool dec_qsa(const DecQsaCfg& cfg);           // (false: nothing encoded)
   bool dec_moe(int W, int H, int K, int I, int SI, int act, float gcap, float ucap, size_t x_h_off, const Exp* const* ex, int ne,
                const Weight* sg, const Weight* su, const Weight* sd, const float* w_wts, const float* sh_wts, size_t y_f_off,
                size_t scratch_off, size_t scratch_end,
@@ -112,10 +142,16 @@ struct GpuHalf {
     size_t slab_bytes, rec_bytes;
     size_t gu_c, gu_s, gu_b, up_c, up_s, up_b, dn_c, dn_s, dn_b;
     bool fused_gu;
-    const int32_t* slot_tab;
+    const int32_t* slot_tab;  // [NE] the expert's slot, -1 not held; | SLOT_COARSE: only the coarse tier of its record is
+    // picked_out [n][K] x 3: the picks computed (-1: left out), the released weights (float), the released picks
     size_t rlog_f_off, x_h_off, y_f_off, picked_out_off, scratch_off, scratch_end;
     const Weight *sg, *su, *sd, *rc_g, *rc_u, *rc_d;
+    // > 0: experts at rank prog_fine or below for every position run from the coarse tier, in format exp_fmt_coarse
+    int prog_fine = 0;
+    uint32_t exp_fmt_coarse = 0;
   };
+  static constexpr int32_t SLOT_COARSE = 0x40000000;
+  static size_t dec_route_scratch(int W, int H, int NE, int K, int I, int SI, int RI);  // bytes (scratch_end - scratch_off)
   bool dec_route_moe(const DecRouteCfg& cfg);
   uint32_t dec_abort_flag() const;
   bool dec_cb_commit_wait();
@@ -181,20 +217,40 @@ struct GpuHalf {
   bool dec_supports(const Weight&, bool = true) const { return false; }
   void dec_const_reset() {}
   size_t dec_const(const void*, size_t) { return 0; }
-  bool dec_begin_pass(size_t) { return false; }
+  bool dec_begin_pass(size_t, size_t = 0, size_t = 0) { return false; }
+  void dec_state_reset() {}
   size_t dec_alloc(size_t) { return 0; }
   void* dec_ptr(size_t) { return nullptr; }
   bool dec_cb_open() { return false; }
   void dec_barrier() {}
-  bool dec_mat(const Weight&, int, int, size_t, size_t, uint32_t, bool = true) { return false; }
+  enum DecPost { POST_NONE = 0, POST_HC_LO = 1, POST_HC_INJ = 2 };
+  bool dec_mat(const Weight&, int, int, size_t, size_t, uint32_t, bool = true, DecPost = POST_NONE, float = 0.f) { return false; }
   void dec_hc_norm(int, int, int, float, size_t, size_t, size_t, size_t) {}
-  void dec_hc_lo(int, int, int, size_t, uint32_t, size_t, size_t, uint32_t, size_t) {}
   void dec_hc_mix(int, int, int, size_t, size_t, uint32_t, size_t, size_t) {}
   void dec_hc_add(int, int, int, size_t, size_t, uint32_t, size_t, size_t = ~(size_t)0) {}
   void dec_copy_tap(int, int, int, int, int, size_t, size_t) {}
   bool dec_gdn_conv(int, int, int, void*, void*, size_t, size_t, uint32_t, size_t, size_t) { return false; }
   bool dec_gdn(int, int, int, int, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, bool, float, void*, void*, size_t, size_t,
                size_t, size_t, size_t, size_t, size_t) { return false; }
+  struct DecQsaCfg {
+    int n = 0, NQ = 0, NKV = 0, HD = 0, ROT = 0, IXH = 0, IXD = 0, budget = 0, ratio = 1, pos = 0, ctx = 0;
+    uint32_t ldp = 0;
+    float eps = 0.f;
+    _Float16 *K = nullptr, *V = nullptr, *ixk = nullptr;
+    float* ixp = nullptr;
+    size_t pj_off = 0, rope_off = 0, brope_off = 0, out_h_off = 0, scratch_off = 0, scratch_end = 0;
+    size_t qn_coff = 0, kn_coff = 0, ixqn_coff = 0, ixkn_coff = 0;
+    int blocks() const { return (pos + n) / ratio - pos / ratio; }  // completed by the pass
+    int complete() const { return (pos + n) / ratio; }              // at its last position
+    size_t scratch_bytes() const {
+      return (size_t)n * ((size_t)NQ * HD * 2 + (size_t)IXH * IXD * 4 + (size_t)complete() * 4 + (size_t)(budget + ratio) * 4) +
+             part_bytes() + 2048;
+    }
+    int parts() const { return (std::min(pos + n, budget + ratio) + 255) / 256; }  // of a position's keys, at most (QSA_PART)
+    size_t part_bytes() const { return (size_t)n * (NQ + 15 * NKV) * parts() * (HD + 2) * 4; }  // (a key head's queries in 8s or 16s)
+  };
+  bool dec_qsa_ok(const DecQsaCfg&) const { return false; }
+  bool dec_qsa(const DecQsaCfg&) { return false; }
   bool dec_moe(int, int, int, int, int, int, float, float, size_t, const Exp* const*, int, const Weight*, const Weight*,
                const Weight*, const float*, const float*, size_t, size_t, size_t,
                const Weight* = nullptr, const Weight* = nullptr, const Weight* = nullptr, int = 0) { return false; }
@@ -212,7 +268,11 @@ struct GpuHalf {
     const int32_t* slot_tab = nullptr;
     size_t rlog_f_off = 0, x_h_off = 0, y_f_off = 0, picked_out_off = 0, scratch_off = 0, scratch_end = 0;
     const Weight *sg = nullptr, *su = nullptr, *sd = nullptr, *rc_g = nullptr, *rc_u = nullptr, *rc_d = nullptr;
+    int prog_fine = 0;
+    uint32_t exp_fmt_coarse = 0;
   };
+  static constexpr int32_t SLOT_COARSE = 0x40000000;
+  static size_t dec_route_scratch(int, int, int, int, int, int, int) { return 0; }
   bool dec_route_moe(const DecRouteCfg&) { return false; }
   uint32_t dec_abort_flag() const { return 0; }
   bool dec_cb_commit_wait() { return false; }

@@ -100,6 +100,11 @@ struct FState : State {
   std::vector<float> pconv;  // the PLE convolution state [pstate, HC H], oldest first
   int32_t ng_ctx[2] = {0, 0};  // id(t - 2), id(t - 1): the n-gram history (EOS before the first token)
   int ctx = 0;
+  const uint64_t uid = next_uid();  // (an address can come back with another state's memory: Flash::gpu_pass)
+  static uint64_t next_uid() {
+    static std::atomic<uint64_t> u{0};
+    return ++u;
+  }
   ~FState() override {
     for (auto& s : ls) {
       free_region((uint8_t*)s.K, s.kv_bytes);
@@ -249,9 +254,11 @@ struct Flash : Model {
   struct DecConst {
     bool ready = false, ok = false, rc_ok = false;
     size_t fin_nw = 0;
-    struct L { size_t ahc_nw = 0, mhc_nw = 0, g_conv = 0, g_A = 0, g_dt = 0, g_gn = 0; Weight rc_g, rc_u, rc_d; };
+    struct L { size_t ahc_nw = 0, mhc_nw = 0, g_conv = 0, g_A = 0, g_dt = 0, g_gn = 0, qn = 0, kn = 0, ixqn = 0, ixkn = 0; Weight rc_g, rc_u, rc_d; };
     std::vector<L> lw;
   } dc_;
+  uint64_t gpu_state_ = 0;  // the state (FState::uid) whose memory the GPU's buffers wrap
+  int gpu_win_ = 0;         // GPU-routed layers per command buffer (gpu_pass; 0: not yet set)
   bool gpu_pass(const int32_t* ids, int n, Want want, Ver* ver);
   // the MTP draft head (mtp.cpp); null until set_option("draft_head")
   std::unique_ptr<Mtp> mtp;

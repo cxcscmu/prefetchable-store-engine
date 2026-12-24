@@ -60,9 +60,13 @@ bool GpuHalf::init() {
     g->df_attn = [g->dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"df_rope_attn"] error:&err];
     g->df_tap_copy = [g->dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"df_tap_copy_k"] error:&err];
     g->hc_norm = [g->dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"hc_norm_k"] error:&err];
-    g->hc_lo = [g->dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"hc_lo_k"] error:&err];
     g->hc_mix = [g->dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"hc_mix_k"] error:&err];
     g->hc_add = [g->dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"hc_add_k"] error:&err];
+    g->hc_add_norm = [g->dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"hc_add_norm_k"] error:&err];
+    g->qsa_prep = [g->dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"qsa_prep_k"] error:&err];
+    g->qsa_pool = [g->dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"qsa_pool_k"] error:&err];
+    g->qsa_score = [g->dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"qsa_score_k"] error:&err];
+    g->qsa_select = [g->dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"qsa_select_k"] error:&err];
     g->gd_conv = [g->dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"gdn_conv_dec"] error:&err];
     g->gd_dec = [g->dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"gdn_dec"] error:&err];
     g->gd_dec1 = [g->dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"gdn_dec1"] error:&err];

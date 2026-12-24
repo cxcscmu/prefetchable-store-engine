@@ -922,6 +922,11 @@ bool Flash::gpu_pass(const int32_t* ids, int n, Want want, Ver* ver) {
         dc_.lw[L].g_A = GH->dec_const(W.g.A_log, (size_t)c.NVH * 4);
         dc_.lw[L].g_dt = GH->dec_const(W.g.dt_bias, (size_t)c.NVH * 4);
         dc_.lw[L].g_gn = GH->dec_const(W.g.gnorm, (size_t)c.DV * 4);
+      } else {
+        dc_.lw[L].qn = GH->dec_const(W.qn, (size_t)HD * 4);
+        dc_.lw[L].kn = GH->dec_const(W.kn, (size_t)HD * 4);
+        dc_.lw[L].ixqn = GH->dec_const(W.ixqn, (size_t)c.IXD * 4);
+        dc_.lw[L].ixkn = GH->dec_const(W.ixkn, (size_t)c.IXD * 4);
       }
     }
     dc_.fin_nw = GH->dec_const(fin.norm, (size_t)N * 4);
@@ -943,27 +948,65 @@ bool Flash::gpu_pass(const int32_t* ids, int n, Want want, Ver* ver) {
   }
   if (!dc_.ok) return false;
 
-  const bool can_route_gpu =
-      core->mi.formats.size() == 1 && !core->cache.two_plane && core->cache.P[0].preg.empty() && core->cache.P[0].slab &&
-      !core->pick_log && !(core->force && S->pos < core->force_n) && core->cache.mem != Mem::FILE &&
-      views[0].rule == MoeView::SOFTMAX_TOPK_RENORM && NE <= 512 && c.K <= 16 &&
-      GH->wrap(core->cache.P[0].slab, core->cache.P[0].slab_bytes);
-  const size_t per_layer_moe_s = can_route_gpu ? (size_t)(512 << 10) : (size_t)0;
+  bool can_route_gpu =
+      core->mi.formats.size() == 1 && core->cache.P[0].preg.empty() && core->cache.P[0].slab &&
+      !(core->force && S->pos < core->force_n) && core->cache.mem != Mem::FILE &&
+      views[0].rule == MoeView::SOFTMAX_TOPK_RENORM && NE <= 512 && c.K <= 16;
+  Weight xg, xu, xd;  // the experts' format (its first record's matrices)
+  if (can_route_gpu) {
+    core->mi.formats[0].mats(core->cache.P[0].slab, xg, xu, xd);
+    can_route_gpu = (xg.kind == Weight::AFF4 || xg.kind == Weight::AFF8 || xg.kind == Weight::NVFP4 || xg.kind == Weight::MXFP4) &&
+                    xd.kind == xg.kind && (xu.kind == Weight::NONE || xu.kind == xg.kind) &&
+                    GH->wrap(core->cache.P[0].slab, core->cache.P[0].slab_bytes);
+  }
+  auto fmt_id = [](Weight::Kind k) -> uint32_t {  // (gpu_half_internal.h hjob_fmt)
+    return k == Weight::AFF8 ? 8u : k == Weight::AFF4_MSB2 ? 2u : k == Weight::NVFP4 ? 14u : k == Weight::NVFP4_MSB2 ? 12u
+         : k == Weight::MXFP4 ? 24u : k == Weight::MXFP4_MSB2 ? 22u : 4u;
+  };
+  // the ranks from which fast mode runs an expert from its coarse tier (moe_chunk's rule); 0: never
+  const int coarse_from = core->ns.on && core->ns.prog_fine > 0 && Weight::msb2_of(xg.kind) != xg.kind ? core->ns.prog_fine : 0;
+  const bool rc_gpu_on = core->ns.on && core->comp.loaded && dc_.rc_ok;
+  const int RI = rc_gpu_on ? core->comp.inter : 0;
+
+  // the QSA layers' attention on the GPU: their part of the pass needs no result on the CPU
+  static const bool qsa_env = !getenv("DMENG_QSA_GPU") || atoi(getenv("DMENG_QSA_GPU"));  // test switch
+  GpuHalf::DecQsaCfg qc;
+  qc.n = n, qc.NQ = c.NQ, qc.NKV = c.NKV, qc.HD = HD, qc.ROT = c.ROT, qc.IXH = c.IXH, qc.IXD = c.IXD;
+  qc.budget = c.budget, qc.ratio = c.ratio, qc.pos = S->pos, qc.ctx = S->ctx, qc.ldp = (uint32_t)PW, qc.eps = c.eps;
+  const bool qsa_gpu = qsa_env && S->pos + n <= S->ctx && GH->dec_qsa_ok(qc);
+  if (gpu_state_ != S->uid) {
+    GH->dec_state_reset();
+    gpu_state_ = S->uid;
+  }
+
+  // the pass's buffers: with the routing on the GPU every layer has its own (one command buffer, read after it)
+  const size_t per_layer_moe_s = can_route_gpu ? GpuHalf::dec_route_scratch(n, H, NE, c.K, c.I, c.SI, RI) : (size_t)0;
   const size_t moe_scratch_bytes = (size_t)12 << 20;
   const size_t per_layer_ws = can_route_gpu
-      ? ((size_t)n * (H * 6 + (NE + 1) * 4 + c.K * 8) + (ver ? (size_t)n * (PW * 4 + C * 4) : 0) + per_layer_moe_s + 4096)
+      ? ((size_t)n * (H * 6 + (NE + 1) * 4 + c.K * 12) + (ver ? (size_t)n * (PW * 4 + C * 4) : 0) + per_layer_moe_s + 4096)
       : 0;
+  const size_t rope_row = (size_t)(c.ROT / 2) * 2, rope_bytes = qsa_gpu ? (size_t)(n + qc.blocks()) * rope_row * 4 : 0;
+  const size_t qsa_scratch = qsa_gpu ? qc.scratch_bytes() : 0;
   const size_t ws_bytes = (size_t)n * (N * 16 + LOW * 8 + HC * 8 + H * 16 + PW * 4 + C * 4 +
-                                       (size_t)std::max(ZD, c.NQ * HD) * 2 + (NE + 1) * 4 + (size_t)c.V * 4) +
-                          moe_scratch_bytes + (size_t)NL * per_layer_ws + (4 << 20);
-  if (!GH->dec_begin_pass(ws_bytes)) return false;
+                                       (size_t)std::max(ZD, c.NQ * HD) * 2 + (NE + 1) * 4 + (size_t)c.V * 4 +
+                                       df_taps.size() * (size_t)H * 4) +
+                          moe_scratch_bytes + rope_bytes + qsa_scratch + (size_t)NL * per_layer_ws + (4 << 20);
+  size_t min_jobs = 0, min_tiles = 0;
+  if (can_route_gpu) {
+    auto tl = [](size_t R) { return R / 8 + 1; };  // (at least 8 rows per tile at n <= 8)
+    const size_t mu = (size_t)n * c.K, mu2 = n > 1 ? mu / 2 : 0;
+    const size_t mats = 2 * (tl(LOW) + tl(HC) + tl(N)) + tl(H) + tl(NE) + 1 +
+                        std::max(tl(C) + tl(ZD) + 2 * tl(c.NVH), tl(2 * c.NQ * HD) + 2 * tl(c.NKV * HD) + tl((c.IXH + 1) * c.IXD));
+    const size_t moe = (mu + mu2) * (tl(c.I) + tl(H)) + tl(c.SI) + tl(RI) + 2 * tl(H) + 256;
+    min_tiles = (size_t)(NL + 1) * (mats + moe) + tl(LOW) + tl(N) + tl(c.V);
+    min_jobs = (size_t)(NL + 1) * (2 * (mu + mu2) + 32) + 32;
+  }
+  if (!GH->dec_begin_pass(ws_bytes, min_jobs, min_tiles)) return false;
 
   const size_t hyp_f = GH->dec_alloc((size_t)n * N * 4);
   const size_t nrm_f = GH->dec_alloc((size_t)n * N * 4);
   const size_t nrm_h = GH->dec_alloc((size_t)n * N * 2);
-  const size_t lo_f = GH->dec_alloc((size_t)n * LOW * 4);
   const size_t lo_h = GH->dec_alloc((size_t)n * LOW * 2);
-  const size_t rinj_f = GH->dec_alloc((size_t)n * HC * 4);
   const size_t inj_f = GH->dec_alloc((size_t)n * HC * 4);
   const size_t up_f = GH->dec_alloc((size_t)n * N * 4);
   const size_t mix_h_shared = GH->dec_alloc((size_t)n * H * 2);
@@ -976,6 +1019,21 @@ bool Flash::gpu_pass(const int32_t* ids, int n, Want want, Ver* ver) {
   const size_t rlog_f_shared = GH->dec_alloc((size_t)n * (NE + 1) * 4);
   const size_t lg_f = GH->dec_alloc((size_t)n * (size_t)c.V * 4);
   const size_t df_taps_f = !df_taps.empty() ? GH->dec_alloc((size_t)n * df_taps.size() * H * 4) : 0;
+  if (qsa_gpu) {
+    qc.out_h_off = att_h;
+    qc.scratch_off = GH->dec_alloc(qsa_scratch), qc.scratch_end = qc.scratch_off + qsa_scratch;
+    qc.rope_off = GH->dec_alloc(rope_bytes), qc.brope_off = qc.rope_off + (size_t)n * rope_row * 4;
+    // the rotations of the pass's positions, then of the blocks it completes (rope's own cosines and sines)
+    float* t = (float*)GH->dec_ptr(qc.rope_off);
+    const int half = c.ROT / 2;
+    for (int q = 0; q < n + qc.blocks(); q++, t += rope_row) {
+      const int p = q < n ? S->pos + q : (S->pos / c.ratio + q - n) * c.ratio;
+      for (int i = 0; i < half; i++) {
+        const float ang = (float)p * rope_inv[i];
+        t[i] = std::cos(ang), t[half + i] = std::sin(ang);
+      }
+    }
+  }
   const size_t moe_s0 = GH->dec_alloc(moe_scratch_bytes), moe_s1 = moe_s0 + moe_scratch_bytes;
   std::vector<size_t> mix_h_v(NL, mix_h_shared), mix_f_v(NL, mix_f_shared), rlog_f_v(NL, rlog_f_shared), picked_f_v(NL, 0),
       qkv_f_v(NL, qkv_f_shared), cv_f_v(NL, cv_f_shared), moe_s_v(NL, moe_s0);
@@ -984,7 +1042,7 @@ bool Flash::gpu_pass(const int32_t* ids, int n, Want want, Ver* ver) {
       mix_h_v[L] = GH->dec_alloc((size_t)n * H * 2);
       mix_f_v[L] = GH->dec_alloc((size_t)n * H * 4);
       rlog_f_v[L] = GH->dec_alloc((size_t)n * (NE + 1) * 4);
-      picked_f_v[L] = GH->dec_alloc((size_t)n * c.K * 8);
+      picked_f_v[L] = GH->dec_alloc((size_t)n * c.K * 12);
       if (ver) {
         qkv_f_v[L] = GH->dec_alloc((size_t)n * PW * 4);
         cv_f_v[L] = GH->dec_alloc((size_t)n * C * 4);
@@ -1012,6 +1070,7 @@ bool Flash::gpu_pass(const int32_t* ids, int n, Want want, Ver* ver) {
   else {
     std::vector<const float*> embs_p(n);
     for (int i = 0; i < n; i++) embs_p[i] = ver->embs.data() + (size_t)i * H;
+    core->pos = S->pos;  // (the hooks' and the pick log's position 0 of the pass)
     core->chunk_start(n, ids, embs_p.data());
   }
 
@@ -1034,7 +1093,9 @@ bool Flash::gpu_pass(const int32_t* ids, int n, Want want, Ver* ver) {
     cb_open = GH->dec_cb_open();
     return cb_open;
   };
-  const bool rc_gpu_on = core->ns.on && core->comp.loaded && dc_.rc_ok;
+  // layers per command buffer: all of them while their experts are held; a missing one stops the pass there and what was
+  // encoded behind it is encoded again, so the window halves when that was much and grows back after a clean one
+  if (gpu_win_ <= 0) gpu_win_ = NL;
   int resume_L = -1;
   auto flush_cb = [&]() -> bool {
     resume_L = -1;
@@ -1049,6 +1110,8 @@ bool Flash::gpu_pass(const int32_t* ids, int n, Want want, Ver* ver) {
       const int miss_L = ab ? (int)ab - 1 : -1;
       const long now_tok = core->tok_clock;
       const int steps = core->mi.steps;
+      if (miss_L < 0) gpu_win_ = std::min(NL, 2 * gpu_win_);
+      else if (gpu_routed_layers.back() - miss_L >= 4) gpu_win_ = std::max(4, gpu_win_ / 2);
       static thread_local std::vector<int> seen_slots;
       for (int Lr : gpu_routed_layers) {
         if (miss_L >= 0 && Lr >= miss_L) break;
@@ -1056,7 +1119,12 @@ bool Flash::gpu_pass(const int32_t* ids, int n, Want want, Ver* ver) {
           std::memcpy(ver->gp[Lr].data(), GH->dec_ptr(qkv_f_v[Lr]), (size_t)n * PW * 4);
           std::memcpy(ver->cvp[Lr].data(), GH->dec_ptr(cv_f_v[Lr]), (size_t)n * C * 4);
         }
+        // the picks computed, the released router's weights and picks (dec_route_moe)
         const int32_t* pk_p = (const int32_t*)GH->dec_ptr(picked_f_v[Lr]);
+        const float* rel_w = (const float*)(pk_p + (size_t)n * c.K);
+        const int32_t* rel_pk = pk_p + (size_t)2 * n * c.K;
+        if (core->pick_log)
+          for (int i = 0; i < n; i++) core->log_picks(core->pos + i, Lr, rel_pk + (size_t)i * c.K);
         const ExpertFormat& F = core->mi.formats[core->mi.layer_fmt[Lr]];
         const long now_s = now_tok * steps + Lr;
         uint64_t uniq_exp = 0;
@@ -1088,7 +1156,18 @@ bool Flash::gpu_pass(const int32_t* ids, int n, Want want, Ver* ver) {
             run_rows(*core->pool, j1.data(), (int)j1.size(), 16, core->o.ref, &T->bytes_res);
           }
           core->hook->after_router(*core, Lr);
-          core->hook->after_moe(*core, Lr, pk_p, (const float*)(pk_p + (size_t)n * c.K));
+          core->hook->after_moe(*core, Lr, rel_pk, rel_w);
+          core->hook->release(*core, Lr);
+        } else if (core->hook && n >= 2) {  // a verify pass: its inputs for Core::chunk_commit, its names given back
+          if (core->chunk_xn != n) {
+            core->chunk_xn = n;
+            core->chunk_x.resize((size_t)steps * n * H);
+          }
+          std::memcpy(core->chunk_x.data() + (size_t)Lr * n * H, GH->dec_ptr(mix_f_v[Lr]), (size_t)n * H * 4);
+          if (core->chunk_named) {
+            core->hook->chunk_after_moe(*core, Lr, n, rel_pk);
+            core->hook->chunk_release(*core, Lr, n);
+          }
         }
       }
       gpu_routed_layers.clear();
@@ -1175,10 +1254,8 @@ bool Flash::gpu_pass(const int32_t* ids, int n, Want want, Ver* ver) {
     if (!open_cb()) return false;
     GH->dec_hc_norm(n, HC, H, c.eps, hyp_f, dc_.lw[L].ahc_nw, nrm_f, nrm_h);
     GH->dec_barrier();
-    GH->dec_mat(W.ahc.down, LOW, n, nrm_h, lo_f, LOW);
-    GH->dec_mat(W.ahc.inj, HC, n, nrm_h, rinj_f, HC);
-    GH->dec_barrier();
-    GH->dec_hc_lo(n, HC, LOW, lo_f, LOW, lo_h, rinj_f, HC, inj_f);
+    GH->dec_mat(W.ahc.down, LOW, n, nrm_h, lo_h, LOW, true, GpuHalf::POST_HC_LO, (float)HC);
+    GH->dec_mat(W.ahc.inj, HC, n, nrm_h, inj_f, HC, true, GpuHalf::POST_HC_INJ, (float)HC);
     GH->dec_barrier();
     GH->dec_mat(W.ahc.up, N, n, lo_h, up_f, N);
     GH->dec_barrier();
@@ -1209,30 +1286,39 @@ bool Flash::gpu_pass(const int32_t* ids, int n, Want want, Ver* ver) {
       GH->dec_mat(W.k, c.NKV * HD, n, mix_h, qkv_f + (size_t)2 * c.NQ * HD * 4, (uint32_t)PW);
       GH->dec_mat(W.v, c.NKV * HD, n, mix_h, qkv_f + (size_t)(2 * c.NQ + c.NKV) * HD * 4, (uint32_t)PW);
       GH->dec_mat(W.ix, (c.IXH + 1) * c.IXD, n, mix_h, qkv_f + (size_t)(2 * c.NQ + 2 * c.NKV) * HD * 4, (uint32_t)PW);
-      if (!flush_cb()) return false;
-      if (resume_L >= 0) { L = resume_L + 1; resume_L = -1; continue; }
-      const auto t_qsa = clk::now();
-      float* qkv_p = (float*)GH->dec_ptr(qkv_f);
-      _Float16* att_hp = (_Float16*)GH->dec_ptr(att_h);
-      const int qd = c.NQ * HD;
-      std::vector<float> qtmp(qd), gtmp(qd), atmp(qd);
-      for (int i = 0; i < n; i++) {
-        const int pos = S->pos + i;
-        float* qp = qkv_p + (size_t)i * PW;
-        const float* kp = qp + 2 * qd;
-        const float* vp = kp + c.NKV * HD;
-        float* ixq = (float*)(vp + c.NKV * HD);
-        qsa_kv(L, pos, qp, kp, vp, ixq, qtmp.data(), gtmp.data());
-        if ((pos + 1) % c.ratio == 0) pool_key(L, pos / c.ratio);
-        qsa_select(L, pos, ixq, sel_, true);
-        parallel_for(*core->pool, c.NQ, [&](int h) {
-          qsa_head(L, h, qtmp.data() + (size_t)h * HD, gtmp.data() + (size_t)h * HD, sel_, atmp.data() + (size_t)h * HD);
-        });
-        _Float16* dst = att_hp + (size_t)i * qd;
-        for (int k = 0; k < qd; k++) dst[k] = (_Float16)atmp[k];
+      bool on_gpu = false;
+      if (qsa_gpu) {
+        const LState& st = S->ls[L];
+        qc.K = st.K, qc.V = st.V, qc.ixk = st.ixk, qc.ixp = st.ixp, qc.pj_off = qkv_f;
+        qc.qn_coff = dc_.lw[L].qn, qc.kn_coff = dc_.lw[L].kn, qc.ixqn_coff = dc_.lw[L].ixqn, qc.ixkn_coff = dc_.lw[L].ixkn;
+        on_gpu = GH->dec_qsa(qc);
       }
-      if (gpu_prof) qsa_ms += ms_since(t_qsa);
-      if (!open_cb()) return false;
+      if (!on_gpu) {
+        if (!flush_cb()) return false;
+        if (resume_L >= 0) { L = resume_L + 1; resume_L = -1; continue; }
+        const auto t_qsa = clk::now();
+        float* qkv_p = (float*)GH->dec_ptr(qkv_f);
+        _Float16* att_hp = (_Float16*)GH->dec_ptr(att_h);
+        const int qd = c.NQ * HD;
+        std::vector<float> qtmp(qd), gtmp(qd), atmp(qd);
+        for (int i = 0; i < n; i++) {
+          const int pos = S->pos + i;
+          float* qp = qkv_p + (size_t)i * PW;
+          const float* kp = qp + 2 * qd;
+          const float* vp = kp + c.NKV * HD;
+          float* ixq = (float*)(vp + c.NKV * HD);
+          qsa_kv(L, pos, qp, kp, vp, ixq, qtmp.data(), gtmp.data());
+          if ((pos + 1) % c.ratio == 0) pool_key(L, pos / c.ratio);
+          qsa_select(L, pos, ixq, sel_, true);
+          parallel_for(*core->pool, c.NQ, [&](int h) {
+            qsa_head(L, h, qtmp.data() + (size_t)h * HD, gtmp.data() + (size_t)h * HD, sel_, atmp.data() + (size_t)h * HD);
+          });
+          _Float16* dst = att_hp + (size_t)i * qd;
+          for (int k = 0; k < qd; k++) dst[k] = (_Float16)atmp[k];
+        }
+        if (gpu_prof) qsa_ms += ms_since(t_qsa);
+        if (!open_cb()) return false;
+      }
       GH->dec_mat(W.o, H, n, att_h, blk_f, H);
       GH->dec_barrier();
       GH->dec_hc_add(n, HC, H, hyp_f, blk_f, H, inj_f);
@@ -1241,10 +1327,8 @@ bool Flash::gpu_pass(const int32_t* ids, int n, Want want, Ver* ver) {
     GH->dec_barrier();
     GH->dec_hc_norm(n, HC, H, c.eps, hyp_f, dc_.lw[L].mhc_nw, nrm_f, nrm_h);
     GH->dec_barrier();
-    GH->dec_mat(W.mhc.down, LOW, n, nrm_h, lo_f, LOW);
-    GH->dec_mat(W.mhc.inj, HC, n, nrm_h, rinj_f, HC);
-    GH->dec_barrier();
-    GH->dec_hc_lo(n, HC, LOW, lo_f, LOW, lo_h, rinj_f, HC, inj_f);
+    GH->dec_mat(W.mhc.down, LOW, n, nrm_h, lo_h, LOW, true, GpuHalf::POST_HC_LO, (float)HC);
+    GH->dec_mat(W.mhc.inj, HC, n, nrm_h, inj_f, HC, true, GpuHalf::POST_HC_INJ, (float)HC);
     GH->dec_barrier();
     GH->dec_mat(W.mhc.up, N, n, lo_h, up_f, N);
     GH->dec_barrier();
@@ -1254,19 +1338,21 @@ bool Flash::gpu_pass(const int32_t* ids, int n, Want want, Ver* ver) {
     if (W.shgate.kind != Weight::NONE) GH->dec_mat(W.shgate, 1, n, mix_h, rlog_f + (size_t)NE * 4, NE + 1);
     const MoeView& mv = views[L];
     if (can_route_gpu) {
-      if (core->cache.budget_req.load(std::memory_order_relaxed) >= 0) core->cache.apply_budget();
-      if (!core->cache.floor_keys.empty()) core->cache.expire_floors();
-      if (core->cache.tier_due()) core->cache.tier_step();
+      if (gpu_routed_layers.empty()) {  // (these give slots away: not while the open command buffer reads some)
+        if (core->cache.budget_req.load(std::memory_order_relaxed) >= 0) core->cache.apply_budget();
+        if (!core->cache.floor_keys.empty()) core->cache.expire_floors();
+        if (core->cache.tier_due()) core->cache.tier_step();
+      }
       static thread_local std::vector<int32_t> slot_tab;
       slot_tab.resize(NE);
       const SlotPool& P = core->cache.P[0];
+      const bool tiers = core->cache.two_plane && core->cache.tp_layer[L];
       for (int e = 0; e < NE; e++) {
         const int sl = core->cache.slot_of(L, e);
         slot_tab[e] = (sl >= 0 && sl < P.n && core->cache.ready(L, sl)) ? sl : -1;
+        if (tiers && slot_tab[e] >= 0 && core->cache.tp_tier[0][sl] != 2) slot_tab[e] |= GpuHalf::SLOT_COARSE;
       }
       const ExpertFormat& EF = core->mi.formats[core->mi.layer_fmt[L]];
-      Weight dummy_g, dummy_u, dummy_d;
-      EF.mats(P.slab, dummy_g, dummy_u, dummy_d);
       const bool do_sticky = core->ns.on && core->ns.sticky_beta > 0;
       const float sscale = !core->ns.sticky_depth ? 1.0f :
           (L < NL / 4 ? 0.70f : L < NL / 2 ? 0.85f : L < (3 * NL) / 4 ? 1.35f : 1.00f);
@@ -1275,7 +1361,7 @@ bool Flash::gpu_pass(const int32_t* ids, int n, Want want, Ver* ver) {
       const float tau_L = core->ns.dynk_thr > 0 ? (float)std::min(0.995, core->ns.dynk_thr / std::max(0.5, ds)) : 0.f;
       GpuHalf::DecRouteCfg rc_cfg{};
       rc_cfg.layer = L; rc_cfg.W = n; rc_cfg.H = H; rc_cfg.NE = NE; rc_cfg.K = c.K; rc_cfg.I = c.I; rc_cfg.SI = c.SI;
-      rc_cfg.RI = rc_gpu_on ? core->comp.inter : 0;
+      rc_cfg.RI = RI;
       rc_cfg.act = (int)mv.act;
       rc_cfg.k_base = (core->ns.k1 > 0 && core->ns.k1 < c.K) ? core->ns.k1 : c.K;
       rc_cfg.renorm = mv.renorm;
@@ -1291,13 +1377,15 @@ bool Flash::gpu_pass(const int32_t* ids, int n, Want want, Ver* ver) {
       rc_cfg.read_mass = (float)core->ns.read_mass;
       rc_cfg.gate_thr = (float)core->ns.gate_thr;
       rc_cfg.gate_keep = std::max(1, core->ns.prog_fine);
-      rc_cfg.exp_fmt = dummy_g.kind == Weight::AFF8 ? 8u : dummy_g.kind == Weight::NVFP4 ? 14u : dummy_g.kind == Weight::MXFP4 ? 24u : 4u;
-      rc_cfg.exp_gmul = dummy_g.gmul;
+      rc_cfg.exp_fmt = fmt_id(xg.kind);
+      rc_cfg.exp_fmt_coarse = fmt_id(Weight::msb2_of(xg.kind));
+      rc_cfg.prog_fine = coarse_from;
+      rc_cfg.exp_gmul = xg.gmul;
       rc_cfg.slab_base = P.slab; rc_cfg.slab_bytes = P.slab_bytes; rc_cfg.rec_bytes = P.rec;
       rc_cfg.gu_c = EF.gu_c; rc_cfg.gu_s = EF.gu_s; rc_cfg.gu_b = EF.gu_b;
       rc_cfg.up_c = EF.up_c; rc_cfg.up_s = EF.up_s; rc_cfg.up_b = EF.up_b;
       rc_cfg.dn_c = EF.dn_c; rc_cfg.dn_s = EF.dn_s; rc_cfg.dn_b = EF.dn_b;
-      rc_cfg.fused_gu = (dummy_u.kind == Weight::NONE);
+      rc_cfg.fused_gu = (xu.kind == Weight::NONE);
       rc_cfg.slot_tab = slot_tab.data();
       rc_cfg.rlog_f_off = rlog_f; rc_cfg.x_h_off = mix_h; rc_cfg.y_f_off = blk_f;
       rc_cfg.picked_out_off = picked_f_v[L];
@@ -1317,6 +1405,7 @@ bool Flash::gpu_pass(const int32_t* ids, int n, Want want, Ver* ver) {
         for (size_t ti = 0; ti < df_taps.size(); ti++)
           if (df_taps[ti] == L && L < NL - 1)
             GH->dec_copy_tap(n, H, N, (int)df_taps.size(), (int)ti, hyp_f, df_taps_f);
+        if ((int)gpu_routed_layers.size() >= gpu_win_ && L < NL - 1 && !flush_cb()) return false;
         if (resume_L >= 0) { L = resume_L + 1; resume_L = -1; continue; }
         L++;
         continue;
@@ -1389,9 +1478,7 @@ bool Flash::gpu_pass(const int32_t* ids, int n, Want want, Ver* ver) {
       if (!open_cb()) return false;
       GH->dec_hc_norm(n, HC, H, c.eps, hyp_f, dc_.fin_nw, nrm_f, nrm_h);
       GH->dec_barrier();
-      GH->dec_mat(fin.down, LOW, n, nrm_h, lo_f, LOW);
-      GH->dec_barrier();
-      GH->dec_hc_lo(n, HC, LOW, lo_f, LOW, lo_h, 0, 0, ~(size_t)0);
+      GH->dec_mat(fin.down, LOW, n, nrm_h, lo_h, LOW, true, GpuHalf::POST_HC_LO, (float)HC);
       GH->dec_barrier();
       GH->dec_mat(fin.up, N, n, lo_h, up_f, N);
       GH->dec_barrier();

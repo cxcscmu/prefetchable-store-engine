@@ -62,9 +62,15 @@ struct HImpl {
   id<MTLCommandQueue> q;
   id<MTLLibrary> lib = nil;
   id<MTLComputePipelineState> ps[3][4];          // hg [mode][variant 0..3]
-  id<MTLComputePipelineState> ps_hmv[10][3][3];  // hmv_k [fmt_idx][mode][wb_idx 0..2] (lazy function-constant)
+  id<MTLComputePipelineState> ps_hmv[10][4][3];  // hmv_k [fmt_idx][mode][wb_idx 0..2] (lazy function-constant)
   id<MTLComputePipelineState> comb, qa, gd, df_norm, df_add, df_silu, df_attn, df_tap_copy;
-  id<MTLComputePipelineState> hc_norm, hc_lo, hc_mix, hc_add, gd_conv, gd_dec, gd_dec1, route_pick;
+  id<MTLComputePipelineState> hc_norm, hc_mix, hc_add, hc_add_norm, gd_conv, gd_dec, gd_dec1, route_pick;
+  id<MTLComputePipelineState> qsa_prep, qsa_pool, qsa_score, qsa_select;
+  struct QsaAttn {
+    uint32_t HD, QB;  // head width, query heads per threadgroup (function constants)
+    id<MTLComputePipelineState> ps, merge;  // (nil: not available)
+  };
+  std::vector<QsaAttn> qsa_attn;
   size_t page = 16384, max_len = 0;
   struct WB {
     id<MTLBuffer> b;
@@ -113,8 +119,15 @@ struct HImpl {
     id<MTLComputeCommandEncoder> en = nil;
     std::vector<id<MTLBuffer>> keep;
     std::unordered_map<const void*, std::pair<size_t, id<MTLBuffer>>> state_bufs;
-    struct PMat { uint32_t jidx, wb, fmt, var, nt; };
+    struct PMat { uint32_t jidx, wb, fmt, var, nt, mode; float arg; };
     std::vector<PMat> pmats;
+    struct PAdd {  // a hyper-connection add held back: the norm that follows it runs in the same kernel (dec_hc_norm)
+      bool on = false;
+      int W = 0, HC = 0, H = 0;
+      uint32_t ld_blk = 0;
+      size_t hyp = 0, blk = 0, inj = 0, bias = 0;
+    } padd;  // (on: pmats is empty)
+    bool bad = false;  // a product could not be encoded: the command buffer's results are not to be used
     double t0 = 0;
   } dec;
   bool grow(id<MTLBuffer> __strong& b, size_t& cap, size_t need) {
@@ -259,6 +272,23 @@ struct HImpl {
     }
     ps_hmv[fi][mode][wi] = p;
     return p;
+  }
+  QsaAttn get_qsa_attn(uint32_t HD, uint32_t QB) {
+    for (auto& a : qsa_attn)
+      if (a.HD == HD && a.QB == QB) return a;
+    MTLFunctionConstantValues* fv = [MTLFunctionConstantValues new];
+    [fv setConstantValue:&HD type:MTLDataTypeUInt atIndex:2];
+    [fv setConstantValue:&QB type:MTLDataTypeUInt atIndex:3];
+    auto make = [&](NSString* nm) -> id<MTLComputePipelineState> {
+      NSError* err = nil;
+      id<MTLFunction> fn = [lib newFunctionWithName:nm constantValues:fv error:&err];
+      id<MTLComputePipelineState> p = fn ? [dev newComputePipelineStateWithFunction:fn error:&err] : nil;
+      if (p && p.maxTotalThreadsPerThreadgroup >= 128 && p.threadExecutionWidth == 32) return p;
+      fprintf(stderr, "gpu_half: %s(%u,%u): %s\n", nm.UTF8String, HD, QB, err ? err.localizedDescription.UTF8String : "too few threads");
+      return nil;
+    };
+    qsa_attn.push_back({HD, QB, make(@"qsa_attn_k"), make(@"qsa_merge_k")});
+    return qsa_attn.back();
   }
   // encode the groups of modes [m0, m1] (a barrier between modes)
   void encode(id<MTLComputeCommandEncoder> en, int m0, int m1) {
