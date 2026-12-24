@@ -301,6 +301,7 @@ struct Inkling : Model {
     return true;
   }
   int head_argmax(const float* hn, float* conf) override;
+  int head_argmax_n(const float* hns, int n, int32_t* out_ids, float* out_conf) override;
   std::vector<float> vhn;  // the last verify's post-norm final hidden per position
   XBuf dh_x;
   std::vector<float> dh_lg;
@@ -3211,6 +3212,11 @@ int Inkling::head_argmax(const float* hn, float* conf) {
   for (int r = 0; r < c.VU; r++) zs += std::exp((double)(softcap(dh_lg[r], c.softcap) - top));
   if (conf) *conf = (float)(1.0 / zs);
   return id;
+}
+
+int Inkling::head_argmax_n(const float* hns, int n, int32_t* out_ids, float* out_conf) {
+  if (!ref && gpu_head_argmax_n(gpu, head, c.VU, c.softcap, hns, n, out_ids, out_conf)) return n;
+  return Model::head_argmax_n(hns, n, out_ids, out_conf);
 }
 
 bool Inkling::verify(State& s0, const int32_t* ids, int n, Want want) {

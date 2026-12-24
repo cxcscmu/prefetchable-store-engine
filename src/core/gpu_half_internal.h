@@ -51,6 +51,7 @@ inline int hmv_fmt_idx(uint32_t fmt) {
     case 32: return 8;
     case 15: return 9;
     case 28: return 10;
+    case 9: return 11;
     default: return 0;
   }
 }
@@ -63,12 +64,13 @@ struct HImpl {
   id<MTLCommandQueue> q;
   id<MTLLibrary> lib = nil;
   id<MTLComputePipelineState> ps[3][4];          // hg [mode][variant 0..3]
-  id<MTLComputePipelineState> ps_hmv[11][4][3];  // hmv_k [fmt_idx][mode][wb_idx 0..2] (lazy function-constant)
+  id<MTLComputePipelineState> ps_hmv[12][4][3];  // hmv_k [fmt_idx][mode][wb_idx 0..2] (lazy function-constant)
   id<MTLComputePipelineState> comb, qa, gd, df_norm, df_add, df_silu, df_attn, df_tap_copy;
   id<MTLComputePipelineState> hc_norm, hc_mix, hc_add, hc_add_norm, gd_conv, gd_dec, gd_dec1, route_pick;
   id<MTLComputePipelineState> qsa_prep, qsa_pool, qsa_score, qsa_select;
   id<MTLComputePipelineState> ink_norm, ink_depth, ink_gate, ink_sconv, ink_prep, ink_attn, ink_merge;  // (nil: not available)
   id<MTLComputePipelineState> ds_mix, ds_norm, ds_engram, ds_prep, ds_pool, ds_group, ds_score, ds_bmax, ds_select, ds_attn, ds_merge;  // (or nil)
+  id<MTLComputePipelineState> head_arg;  // (or nil)
   struct QsaAttn {
     uint32_t HD, QB;  // head width, query heads per threadgroup (function constants)
     id<MTLComputePipelineState> ps, merge;  // (nil: not available)

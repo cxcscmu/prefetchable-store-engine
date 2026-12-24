@@ -813,6 +813,7 @@ int Flash::head_argmax(const float* hn, float* conf) {
 
 int Flash::head_argmax_n(const float* hns, int n, int32_t* out_ids, float* out_conf) {
   if (n <= 0) return 0;
+  if (!ref && gpu_head_argmax_n(gpu, head, mi.vocab_out > 0 ? mi.vocab_out : c.V, 0.f, hns, n, out_ids, out_conf)) return n;
   if (n == 1) {
     out_ids[0] = head_argmax(hns, out_conf);
     return out_ids[0] >= 0 ? 1 : 0;

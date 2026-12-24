@@ -572,6 +572,13 @@ int Flash::head_argmax(const float* x, float* conf) {
   if(conf) *conf = (float)(1.0/zs);
   return id;
 }
+int Flash::head_argmax_n(const float* hns, int n, int32_t* out_ids, float* out_conf) {
+  if(!ref && gpu_head_argmax_n(gpu, head, mi.vocab, 0.f, hns, n, out_ids, out_conf)) {
+    core->t.bytes_res+=head.bytes();
+    return n;
+  }
+  return Model::head_argmax_n(hns, n, out_ids, out_conf);
+}
 void Flash::step(State& st,int32_t tok,Want want) {
   auto& s=static_cast<Sequence&>(st);
   if(s.pos>=s.ctx || tok<0 || tok>=mi.vocab) throw std::out_of_range("DeepSeek token/context outside bounds");

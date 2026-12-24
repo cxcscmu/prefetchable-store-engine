@@ -498,8 +498,177 @@ static int ds_model_check() {
       line("gpu step, screened head", b, run(false, 1, all, false, false, true), tol, true);
       line("gpu verify, screened head", b, run(false, 1, all, true, false, true), tol, true);
     }
+    for (int split = 0; split <= (q8 ? 1 : 0); split++) {  // Model::head_argmax_n with gpu_decode=0: on the GPU, as head_argmax
+      Engine e;
+      const int n = 7;
+      bool ok = (int)seq[0].size() == T && open(e, false, 0, all, false) && (!split || e.M->set_option("fast_head", "1", e.err));
+      std::vector<float> hn;
+      int32_t id[n];
+      float cf[n];
+      double err = 0;
+      for (int i = 0; ok && i < n; i++) {
+        e.M->step(*e.S, seq[0][i], Want::LAST);
+        hn.insert(hn.end(), e.M->final_hidden(-1), e.M->final_hidden(-1) + H);
+      }
+      ok = ok && e.M->head_argmax_n(hn.data(), n, id, cf) == n;
+      ok = ok && !e.F().gpu.half() && e.F().gpu.hh && e.F().gpu.hh->dec_cbs == 1 && e.F().gpu.hh->wrapped_bytes() < ((size_t)1 << 20);
+      for (int i = 0; ok && i < n; i++) {
+        float c = 0;
+        ok = e.M->head_argmax(hn.data() + (size_t)i * H, &c) == id[i];
+        err = worst(err, std::fabs(c - cf[i]));
+      }
+      ok = ok && err < 2e-3;
+      fail += !ok;
+      printf("{\"ds_model\":\"head_argmax_n%s\",\"resident\":%d,\"conf_err\":%.2e,\"ok\":%s}\n", split ? ", screened head" : "", q8 ? 8 : 16, err, ok ? "true" : "false");
+    }
     for (auto& f : files) unlink(f.c_str());
     rmdir(dir.c_str());
+  }
+  return fail;
+}
+
+// GpuHalf::head_argmax_n: the ids and confidences of n positions against the CPU's scan of every logit (Flash::head_argmax,
+// Inkling::head_argmax), on a head that nothing wrapped before; each layout a model's head can have, VO < the head's rows, a tie
+// (the first row wins), logits far beyond the softcap. big: a real vocabulary, the CPU's kernels as the reference, both timed
+static int head_argmax_check() {
+  int fail = 0;
+  std::mt19937 rng(77);
+  std::normal_distribution<float> nd(0.f, 1.f);
+  Pool pool(8);
+  struct Case {
+    const char* nm;
+    Weight::Kind kind;
+    int R, VO, K;
+    bool big;
+  } cases[] = {{"AFF8", Weight::AFF8, 4096, 4001, 512, false},   {"AFF8S", Weight::AFF8S, 4070, 4070, 512, false}, {"AFF4", Weight::AFF4, 4096, 4001, 512, false},
+               {"BF16", Weight::BF16, 4096, 4001, 512, false},   {"F32", Weight::F32, 2048, 2047, 512, false},     {"MXFP8", Weight::MXFP8, 4096, 4001, 512, false},
+               {"AFF8", Weight::AFF8, 262144, 262007, 1024, true}, {"AFF8S", Weight::AFF8S, 262144, 262007, 1024, true}};
+  for (const Case& c : cases) {
+    const size_t nb = (size_t)c.R * c.K * 4 + ((size_t)1 << 20);
+    uint8_t* reg = region(nb);
+    if (!reg) return printf("{\"head_argmax\":\"no memory\",\"ok\":false}\n"), 1;
+    uint8_t* p = reg + 256;  // (not at a page's start)
+    Weight w;
+    const bool split = c.kind == Weight::AFF8S, dense = c.kind == Weight::BF16 || c.kind == Weight::F32;
+    if (dense) {
+      w.kind = c.kind, w.rows = c.R, w.cols = c.K, w.w = p;
+      for (size_t i = 0; i < (size_t)c.R * c.K; i++) {
+        const float v = 0.02f * nd(rng);
+        if (c.kind == Weight::F32) ((float*)p)[i] = v;
+        else ((uint16_t*)p)[i] = (uint16_t)(*(const uint32_t*)&v >> 16);
+      }
+    } else {
+      const int R1 = c.big ? 4096 : c.R;  // (big: these rows again and again, each group's codes then moved by its own amount)
+      make_kind(p, split ? Weight::AFF8 : c.kind, R1, c.K, rng, w);
+      if (c.big) {
+        const size_t cb = (size_t)c.R * c.K, sb = (size_t)c.R * (c.K / 64) * 2, c1 = (size_t)R1 * c.K, s1 = (size_t)R1 * (c.K / 64) * 2;
+        const std::vector<uint8_t> t(p, p + c1 + 2 * s1);
+        parallel_for(pool, c.R / R1, [&](int j) {
+          for (size_t i = 0; i < c1; i++) p[j * c1 + i] = (uint8_t)(t[i] ^ ((i / 64 + j) * 0x9E3779B97F4A7C15ull >> 56));
+          std::memcpy(p + cb + j * s1, t.data() + c1, s1), std::memcpy(p + cb + sb + j * s1, t.data() + c1 + s1, s1);
+        });
+        w.rows = c.R, w.s = p + cb, w.b = p + cb + sb;
+      }
+    }
+    auto val = [&](int r, int k) -> double {
+      if (c.kind == Weight::F32) return ((const float*)w.w)[(size_t)r * c.K + k];
+      if (c.kind != Weight::BF16) return wv(w, r, k);
+      const uint32_t u = (uint32_t)((const uint16_t*)w.w)[(size_t)r * c.K + k] << 16;
+      return *(const float*)&u;
+    };
+    // the last position's best row again further down: a tie
+    const int N = 8, tie0 = 1201, tie1 = c.VO - 3;
+    auto twin = [&](const void* b, size_t row) { std::memcpy((uint8_t*)b + tie1 * row, (const uint8_t*)b + tie0 * row, row); };
+    if (dense) twin(w.w, (size_t)c.K * (c.kind == Weight::F32 ? 4 : 2));
+    else if (c.kind == Weight::MXFP8) twin(w.c, c.K), twin(w.s, c.K / 32);
+    else twin(w.c, c.kind == Weight::AFF4 ? c.K / 2 : c.K), twin(w.s, c.K / 64 * 2), twin(w.b, c.K / 64 * 2);
+    // hidden states along a row of the head (its logit t), and noise: confidences from near 1 / VO to near 1, logits to 90
+    std::vector<float> x((size_t)N * c.K);
+    for (int i = 0; i < N; i++) {
+      const int r = i == N - 1 ? tie0 : (int)(rng() % c.VO);
+      const float t[N] = {4, 7, 9, 11, 14, 28, 90, 10};
+      double ss = 0;
+      for (int k = 0; k < c.K; k++) ss += val(r, k) * val(r, k);
+      for (int k = 0; k < c.K; k++) x[(size_t)i * c.K + k] = (float)(val(r, k) * t[i] / ss + 1.0 / std::sqrt(ss) * nd(rng));
+    }
+    std::vector<std::vector<float>> lg(N, std::vector<float>(c.R));
+    double cpu_ms = 0;
+    std::string err;
+    if (split && !aff8s_split(w, pool, err)) return printf("{\"head_argmax\":\"%s\",\"ok\":false}\n", err.c_str()), 1;
+    if (c.big) {
+      std::vector<XBuf> xb(N);
+      std::vector<const XQ*> xq(N);
+      std::vector<const float*> xf(N);
+      std::vector<float*> lo(N);
+      for (int i = 0; i < N; i++) xb[i].init(c.K, Prec::I16), xb[i].prep(x.data() + (size_t)i * c.K, c.K), xq[i] = &xb[i].q, xf[i] = x.data() + (size_t)i * c.K, lo[i] = lg[i].data();
+      JobN j = {&w, N, xq.data(), xf.data(), lo.data(), nullptr};
+      const auto t0 = hc::now();
+      run_rows_n(pool, &j, 1, 64, false);
+      cpu_ms = std::chrono::duration<double, std::milli>(hc::now() - t0).count();
+    } else {
+      std::vector<uint8_t> buf;
+      const Weight keep = w;
+      if (split) w = aff8s_view(w, 0, c.R, buf);
+      for (int i = 0; i < N; i++)
+        for (int r = 0; r < c.VO; r++) {
+          double s = 0;
+          for (int k = 0; k < c.K; k++) s += val(r, k) * x[(size_t)i * c.K + k];
+          lg[i][r] = (float)s;
+        }
+      w = keep;
+    }
+    auto gp = std::make_unique<GpuHalf>();
+    GpuHalf& g = *gp;
+    if (!g.init()) return printf("{\"head_argmax\":\"no gpu\",\"ok\":false}\n"), 1;
+    for (float cap : {0.f, 30.f}) {
+      int want[N];
+      double conf[N], worst_conf = 0, lo_conf = 1, hi_conf = 0;
+      const auto t0 = hc::now();
+      for (int i = 0; i < N; i++) {
+        int id = 0;
+        for (int r = 1; r < c.VO; r++)
+          if (lg[i][r] > lg[i][id]) id = r;
+        auto sc = [&](float v) { return cap > 0 ? softcap(v, cap) : v; };
+        double z = 0;
+        for (int r = 0; r < c.VO; r++) z += std::exp((double)(sc(lg[i][r]) - sc(lg[i][id])));
+        want[i] = id, conf[i] = 1 / z;
+        lo_conf = std::min(lo_conf, conf[i]), hi_conf = std::max(hi_conf, conf[i]);
+      }
+      const double scan_ms = std::chrono::duration<double, std::milli>(hc::now() - t0).count();
+      bool ran = true, ids = want[N - 1] == tie0, quiet = true;
+      double ms = 1e30;
+      for (int n = 1; n <= N; n++) {
+        int32_t id[N + 1], id2[N];
+        float cf[N + 1];
+        for (int i = 0; i <= N; i++) id[i] = -7, cf[i] = -7.f;
+        const float* h = x.data() + (size_t)(N - n) * c.K;  // (the tie is in every pass)
+        ran = g.head_argmax_n(w, c.VO, cap, h, n, id, cf) && ran;
+        if (n == N - 1) {
+          for (int rep = 0; rep < 5; rep++) {
+            const auto t2 = hc::now();
+            ran = g.head_argmax_n(w, c.VO, cap, h, n, id, cf) && ran;
+            ms = std::min(ms, std::chrono::duration<double, std::milli>(hc::now() - t2).count());
+          }
+        }
+        ran = g.head_argmax_n(w, c.VO, cap, h, n, id2, nullptr) && ran;
+        for (int i = 0; i < n; i++) {
+          ids = ids && id[i] == want[N - n + i] && id2[i] == id[i];
+          worst_conf = worst(worst_conf, std::fabs(cf[i] - conf[N - n + i]));
+        }
+        quiet = quiet && id[n] == -7 && cf[n] == -7.f;  // (nothing past the n-th)
+      }
+      int32_t none[9] = {-7};
+      std::vector<float> x9((size_t)9 * c.K, 0.f);
+      const bool refused = !g.head_argmax_n(w, c.VO, cap, x9.data(), 9, none, nullptr) && !g.head_argmax_n(w, c.R + 1, cap, x.data(), 1, none, nullptr) && none[0] == -7;
+      const bool ok = ran && ids && quiet && refused && worst_conf < 2e-3;
+      fail += !ok;
+      printf("{\"head_argmax\":\"%s\",\"rows\":%d,\"K\":%d,\"softcap\":%.0f,\"ran\":%s,\"ids_equal\":%s,\"conf_err\":%.2e,\"conf\":[%.1e,%.3f],\"refused\":%s,\"ms_n7\":%.3f", c.nm, c.VO,
+             c.K, cap, ran ? "true" : "false", ids ? "true" : "false", worst_conf, lo_conf, hi_conf, refused && quiet ? "true" : "false", ms);
+      if (c.big) printf(",\"cpu_ms_n8\":[%.3f,%.3f]", cpu_ms, scan_ms);  // (the products, the serial scans)
+      printf(",\"ok\":%s}\n", ok ? "true" : "false");
+    }
+    gp.reset();  // (its buffers before their memory)
+    munmap(reg, nb);
   }
   return fail;
 }
@@ -1951,6 +2120,9 @@ int main(int argc, char** argv) {
       for (auto* c : C) munmap(c, cb);
     }
   }
+  const auto th = hc::now();
+  fail += head_argmax_check();
+  fprintf(stderr, "head_argmax_check: %.1f s\n", std::chrono::duration<double>(hc::now() - th).count());
   fail += ds_model_check();
   printf("{\"pass\":%s}\n", fail ? "false" : "true");
   return fail ? 1 : 0;

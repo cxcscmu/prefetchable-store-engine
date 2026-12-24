@@ -1330,4 +1330,91 @@ bool GpuHalf::dec_mats_run(int n, const DecMatJob* jobs, int nj, uint8_t* done) 
   return n_ok == nj;
 }
 
+// the pages that hold a weight's codes, scales and biases, when they lie together (their gaps under a page: every page of the
+// range has bytes of the weight, so all are mapped)
+static bool weight_pages(const Weight& w, size_t page, const void** base, size_t* bytes) {
+  const size_t R = (size_t)w.rows, K = (size_t)w.cols;
+  struct { const void* p; size_t n; } part[3] = {};
+  switch (w.kind) {
+    case Weight::F32: part[0] = {w.w, R * K * 4}; break;
+    case Weight::BF16: case Weight::F16: part[0] = {w.w, R * K * 2}; break;
+    case Weight::AFF8: case Weight::AFF4: case Weight::AFF4_MSB2:
+      part[0] = {w.c, w.kind == Weight::AFF8 ? R * K : R * (K / 2)}, part[1] = {w.s, R * (K / 64) * 2}, part[2] = {w.b, R * (K / 64) * 2};
+      break;
+    case Weight::NVFP4: case Weight::NVFP4_MSB2: part[0] = {w.c, R * (K / 2)}, part[1] = {w.s, R * (K / 16)}; break;
+    case Weight::MXFP4: case Weight::MXFP4_MSB2: part[0] = {w.c, R * (K / 2)}, part[1] = {w.s, R * (K / 32)}; break;
+    case Weight::MXFP8: part[0] = {w.c, R * K}, part[1] = {w.s, R * (K / 32)}; break;
+    default: return false;
+  }
+  std::sort(part, part + 3, [](const auto& a, const auto& b) { return (uintptr_t)a.p < (uintptr_t)b.p; });
+  uintptr_t lo = 0, hi = 0;
+  for (const auto& a : part) {
+    if (!a.n) continue;
+    const uintptr_t p = (uintptr_t)a.p;
+    if (!p || (hi && p > hi && p - hi >= page)) return false;
+    if (!hi) lo = p;
+    hi = std::max(hi, p + a.n);
+  }
+  if (!hi) return false;
+  lo = lo / page * page;
+  *base = (const void*)lo;
+  *bytes = hi - lo;
+  return true;
+}
+
+bool GpuHalf::head_argmax_n(const Weight& head, int VO, float softcap, const float* hns, int n, int32_t* out_ids, float* out_conf) {
+  @autoreleasepool {
+    if (!impl || !hns || !out_ids || n < 1 || n > 8 || VO < 1 || VO > head.rows || !dec_ready()) return false;
+    HImpl& g = *(HImpl*)impl;
+    HImpl::Dec& d = g.dec;
+    if (!g.head_arg || d.en) return false;  // (d.en: a pass is being encoded in the workspace this one would take)
+    // the screened head's codes, split into nibble planes (AFF8S: the bytes of an AFF8 matrix in another order): hmv_w8's KFMT 9.
+    // Not among find_w's kinds: the passes' own heads stay the screened one, which is exact
+    const bool split = head.kind == Weight::AFF8S;
+    Weight w = head;
+    if (split) w.kind = Weight::AFF8, w.rows = std::max(head.rows, head.srows);
+    if (g.find_w(w, true) < 0) {
+      const void* base = nullptr;
+      size_t bytes = 0;
+      if (!weight_pages(w, g.page, &base, &bytes) || !wrap(base, bytes) || g.find_w(w, true) < 0) return false;
+    }
+    const int H = head.cols, nm = split ? std::max(n, 3) : n;  // (split: hmv_w8 from one position on, the others zero)
+    const size_t bx = (size_t)nm * H * 2, by = (size_t)nm * VO * 4;
+    if (!dec_begin_pass(al(bx) + al(by) + 4096)) return false;
+    const size_t ox = dec_alloc(bx), oy = dec_alloc(by), oi = dec_alloc((size_t)n * 4), oc = dec_alloc((size_t)n * 4);
+    _Float16* x = (_Float16*)dec_ptr(ox);
+    for (size_t k = 0; k < (size_t)n * H; k++) x[k] = (_Float16)hns[k];
+    std::memset(x + (size_t)n * H, 0, (size_t)(nm - n) * H * 2);
+    if (!dec_cb_open()) return false;
+    if (!dec_mat(w, VO, nm, ox, oy, (uint32_t)VO) || (split && !g.get_hmv(9, 0, 6))) {
+      d.pmats.clear();
+      dec_cb_commit_wait();  // (closes the encoder)
+      return false;
+    }
+    if (split) {
+      HJob& j = ((HJob*)d.jb.contents)[d.nj - 1];
+      j.fmt = d.pmats.back().fmt = 9;
+      j.co2 = (uint64_t)w.rows;
+    }
+    dec_flush_mats(g);
+    struct P { uint32_t VO, ld, conf; float cap; uint64_t y, id, cf; } p{
+      (uint32_t)VO, (uint32_t)VO, out_conf ? 1u : 0u, softcap, oy, oi, oc};
+    [d.en setComputePipelineState:g.head_arg];
+    [d.en setBuffer:d.st offset:0 atIndex:0];
+    [d.en setBytes:&p length:sizeof(p) atIndex:1];
+    const NSUInteger nt = std::min<NSUInteger>(g.head_arg.maxTotalThreadsPerThreadgroup, 1024) / 32 * 32;
+    [d.en dispatchThreadgroups:MTLSizeMake((NSUInteger)n, 1, 1) threadsPerThreadgroup:MTLSizeMake(nt, 1, 1)];
+    if (!dec_cb_commit_wait()) return false;
+    const uint32_t* id = (const uint32_t*)dec_ptr(oi);
+    const float* cf = (const float*)dec_ptr(oc);
+    for (int i = 0; i < n; i++)  // (logits that are not numbers)
+      if (id[i] >= (uint32_t)VO || (out_conf && !(cf[i] > 0.f && cf[i] <= 1.001f))) return false;
+    for (int i = 0; i < n; i++) {
+      out_ids[i] = (int32_t)id[i];
+      if (out_conf) out_conf[i] = std::min(cf[i], 1.f);
+    }
+    return true;
+  }
+}
+
 }  // namespace dm

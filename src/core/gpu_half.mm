@@ -86,6 +86,7 @@ bool GpuHalf::init() {
     g->ds_mix = kern("ds_mix_k"), g->ds_norm = kern("ds_norm_k"), g->ds_engram = kern("ds_engram_k"), g->ds_prep = kern("ds_prep_k");
     g->ds_pool = kern("ds_pool_k"), g->ds_group = kern("ds_group_k"), g->ds_score = kern("ds_score_k"), g->ds_bmax = kern("ds_bmax_k");
     g->ds_select = kern("ds_select_k"), g->ds_attn = kern("ds_attn_k"), g->ds_merge = kern("ds_merge_k");
+    g->head_arg = kern("head_argmax_k");
     if (!g->qa) fprintf(stderr, "gpu_half: no attention kernel (%s)\n", err ? err.localizedDescription.UTF8String : "");
     g->q = [g->dev newCommandQueue];
     if (!g->comb || !g->q) {

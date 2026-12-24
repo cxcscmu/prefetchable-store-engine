@@ -194,6 +194,7 @@ struct Flash final : Model {
   }
   bool embed_row(int32_t tok, float* out) const override;
   int head_argmax(const float* h, float* conf = nullptr) override;
+  int head_argmax_n(const float* hns, int n, int32_t* out_ids, float* out_conf) override;
   std::vector<float> head_in, df_tap_step, df_pf_tap;
   std::vector<int> df_taps;
   int df_pf_n = 0;

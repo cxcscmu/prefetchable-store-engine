@@ -15,6 +15,7 @@ namespace dm {
 
 struct GpuGemm;
 struct GpuHalf;
+struct Weight;
 class Core;
 
 struct PrefillOpts {
@@ -73,6 +74,8 @@ struct GpuShare {
   bool slab_wrapped = false;
   std::unique_ptr<GpuHalf> h;  // the fast prompt path's half-precision products (PrefillOpts::fast), the resident weights and
                                // the expert slab(s) wrapped
+  std::unique_ptr<GpuHalf> hh;  // the output head's alone (gpu_head_argmax_n without h)
+  bool hh_tried = false;
   GpuHalf* half() const { return h.get(); }
   GpuShare();
   ~GpuShare();
@@ -85,6 +88,11 @@ struct GpuShare {
 // res_size: the resident weights' region). false + err on a bad value; handled = false if the name is not a prefill option.
 bool prefill_option(const std::string& name, const std::string& value, PrefillOpts& o, GpuShare& gpu, const void* res_base, size_t res_size,
                     Core* core, bool& handled, std::string& err);
+
+// Model::head_argmax_n on the GPU (GpuHalf::head_argmax_n): on the fast prompt path's GpuHalf when there is one, else on one of
+// its own that wraps nothing but the head (gpu_decode=0, exact mode: neither that path nor the options change). false: not
+// computed, the caller's CPU path does it
+bool gpu_head_argmax_n(GpuShare& gpu, const Weight& head, int VO, float softcap, const float* hns, int n, int32_t* out_ids, float* out_conf);
 
 // A span's MoE settings on the core (Core::chunk_waves, chunk_wave_gpu_min, chunk_pack_affine / _shared,
 // chunk_dn_rows) for the life of the object, put back after: every family's span pass holds one around its layers

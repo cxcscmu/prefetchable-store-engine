@@ -215,7 +215,8 @@ HG(hg_c2, 128, 16, 4, 1, 2)
 HG(hg_d2, 64, 8, 4, 1, 2)
 
 // Unified vectorized Matvec kernel (16 elems/lane = 512 elems/iter) specialized via Metal function constants + template WB.
-// KFMT: 4=AFF4, 8=AFF8, 2=AFF4_MSB2, 14=NVFP4, 12=NVFP4_MSB2, 24=MXFP4, 22=MXFP4_MSB2, 28=MXFP8, 16=BF16, 32=F32
+// KFMT: 4=AFF4, 8=AFF8, 2=AFF4_MSB2, 14=NVFP4, 12=NVFP4_MSB2, 24=MXFP4, 22=MXFP4_MSB2, 28=MXFP8, 16=BF16, 32=F32,
+// 9=AFF8S (hmv_w8 in KMODE 0 only: head_argmax_n)
 // KMODE: 0=fp32 out, 1=fused gate+up SwiGLU half out, 2=half out, 3=by job.ps: 0 silu(y / gcap) half, 1 2 sigmoid(y / gcap) fp32, 2 y half
 constant uint KFMT [[function_constant(0)]];
 constant uint KMODE [[function_constant(1)]];
@@ -634,10 +635,12 @@ struct HmxQuant {
   static constant constexpr uint BK = 64;
   uint4 c0, c1;
   half s0, s1, b;
+  ulong lo = 0ul;  // KFMT 9 (AFF8S, weights.h): from a row's high nibbles to its low ones
+  inline void planes(ulong d) { lo = d; }
   inline void fetch(device const uchar* c, device const uchar* s, device const uchar* o, uint k, uint) {
     const bool b8 = KFMT == 8u || KFMT == 28u;
     c0 = *(device const uint4*)(c + (b8 ? k : k / 2u));
-    c1 = b8 ? *(device const uint4*)(c + k + 16u) : uint4(0u);
+    c1 = b8 ? *(device const uint4*)(c + k + 16u) : KFMT == 9u ? *(device const uint4*)(c + lo + k / 2u) : uint4(0u);
     b = 0.h;
     if (KFMT == 14u || KFMT == 12u) {
       s0 = half(nv_e4m3_x256_inv(s[k / 16u]) * 32768.f);
@@ -658,6 +661,15 @@ struct HmxQuant {
       for (uint i = 0u; i < 4u; i++) {
         T[i] = fma(half4(as_type<uchar4>(c0[i])), s0, b);
         T[i + 4u] = fma(half4(as_type<uchar4>(c1[i])), s0, b);
+      }
+      return;
+    }
+    if (KFMT == 9u) {  // 16 bytes of either plane: codes 0..15 in the low nibbles, 16..31 in the high ones
+      const uint4 a = ((c0 & 0x0F0F0F0Fu) << 4) | (c1 & 0x0F0F0F0Fu), d = (c0 & 0xF0F0F0F0u) | ((c1 >> 4) & 0x0F0F0F0Fu);
+#pragma unroll
+      for (uint i = 0u; i < 4u; i++) {
+        T[i] = fma(half4(as_type<uchar4>(a[i])), s0, b);
+        T[i + 4u] = fma(half4(as_type<uchar4>(d[i])), s0, b);
       }
       return;
     }
@@ -693,6 +705,7 @@ struct HmxDense {
   using E = float;
   static constant constexpr uint BK = 32;
   float4 v[4];
+  inline void planes(ulong) {}
   inline void fetch(device const uchar* c, device const uchar*, device const uchar*, uint k, uint kb) {
 #pragma unroll
     for (uint i = 0u; i < 4u; i++) {
@@ -731,7 +744,8 @@ inline void hmx_impl(device const uchar* w, device uchar* st, device const HJob*
   const ulong wr = fused ? 2ul * r + (up ? 1u : 0u) : (ulong)r;
   const ulong cb = KFMT == 32u ? K * 4ul : (KFMT == 16u || KFMT == 15u) ? K * 2ul : (KFMT == 8u || KFMT == 28u) ? K : K / 2u;
   const ulong sb = (KFMT == 14u || KFMT == 12u) ? K / 16u : K / 32u;  // (affine: a half per 64)
-  device const uchar* c = w + (rec2 ? j.co2 : j.co) + wr * cb;
+  // (KFMT 9: blocks of 64 rows, each its rows' high nibbles, then their low ones; co2: the rows of the whole layout)
+  device const uchar* c = w + (rec2 ? j.co2 : j.co) + (KFMT == 9u ? (wr & ~63ul) * K + (wr & 63ul) * cb : wr * cb);
   device const uchar* s = w + (rec2 ? j.so2 : j.so) + wr * sb;
   device const uchar* o = w + (rec2 ? j.bo2 : j.bo) + wr * sb;
   // and its 8 of every 32 inputs of one position
@@ -741,6 +755,7 @@ inline void hmx_impl(device const uchar* w, device uchar* st, device const HJob*
   threadgroup E4* Tl = (threadgroup E4*)(T + row * BK + wk);
   threadgroup E4* Xl = (threadgroup E4*)(X + xq * BK + xk);
   Op op;
+  if (KFMT == 9u) op.planes(min(64ul, j.co2 - (wr & ~63ul)) * cb);
   uint4 xv[XN];
   op.fetch(c, s, o, ka + wk, kb);
 #pragma unroll
@@ -1952,6 +1967,43 @@ kernel void df_tap_copy_k(device uchar* st [[buffer(0)]], constant DFTapCopyP& p
   device const float* s = (device const float*)(st + p.src_f) + (ulong)w * p.src_stride;
   device float* d = (device float*)(st + p.dst_f) + ((ulong)w * p.n_tap + p.ti) * p.H;
   d[k] = s[k];
+}
+
+// The output head's rows reduced on the GPU (GpuHalf::head_argmax_n), one threadgroup per position q: the argmax of its VO logits
+// (the first on ties; the softcap is monotone, so before it), then 1 / sum exp(lg - max) over the capped ones. The precise tanh:
+// the fast one is not to be trusted far beyond the cap. No logit above -FLT_MAX: the id stays 0xFFFFFFFF (the caller rejects it)
+struct HeadArgP { uint VO, ld, conf; float cap; ulong y, id, cf; };
+kernel void head_argmax_k(device uchar* st [[buffer(0)]], constant HeadArgP& p [[buffer(1)]], uint q [[threadgroup_position_in_grid]],
+                          uint tid [[thread_index_in_threadgroup]], uint nt [[threads_per_threadgroup]],
+                          uint sg [[simdgroup_index_in_threadgroup]], uint ns [[simdgroups_per_threadgroup]]) {
+  threadgroup float mv[32], zv[32];  // per simdgroup (at most 1,024 threads)
+  threadgroup uint mi[32];
+  device const float* y = (device const float*)(st + p.y) + (ulong)q * p.ld;
+  float v = -FLT_MAX;
+  uint id = 0xFFFFFFFFu;
+  for (uint r = tid; r < p.VO; r += nt)
+    if (y[r] > v) v = y[r], id = r;
+  const float sm = simd_max(v);
+  const uint si = simd_min(v == sm ? id : 0xFFFFFFFFu);
+  if (simd_is_first()) mv[sg] = sm, mi[sg] = si;
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  float top = mv[0];
+  uint best = mi[0];
+  for (uint s = 1u; s < ns; s++)
+    if (mv[s] > top || (mv[s] == top && mi[s] < best)) top = mv[s], best = mi[s];
+  if (tid == 0u) ((device uint*)(st + p.id))[q] = best;
+  if (p.conf == 0u) return;
+  const float cap = p.cap;
+  if (cap > 0.f) top = cap * precise::tanh(top / cap);
+  float z = 0.f;
+  for (uint r = tid; r < p.VO; r += nt) z += exp(min((cap > 0.f ? cap * precise::tanh(y[r] / cap) : y[r]) - top, 0.f));
+  z = simd_sum(z);
+  if (simd_is_first()) zv[sg] = z;
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  if (tid != 0u) return;
+  z = 0.f;
+  for (uint s = 0u; s < ns; s++) z += zv[s];
+  ((device float*)(st + p.cf))[q] = 1.f / z;
 }
 
 // Inkling's block (src/models/inkling2_loop): fp32 throughout, as its CPU path; a position's values do not depend on the pass's
