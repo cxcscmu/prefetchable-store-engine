@@ -14,6 +14,8 @@
 
 namespace dm {
 
+struct ModelInfo;  // core.h
+
 class DFlashSource : public DraftSource {
  public:
   static constexpr int NB = 6;
@@ -21,17 +23,21 @@ class DFlashSource : public DraftSource {
   ~DFlashSource();
 
   // The matrices as AFF8 (default), or with DMENG_DFLASH_F16=1 as the file's own fp16 values (Weight::F16, twice the memory)
-  bool load(const std::string& path, int H_model, Pool* pool, std::string& err);
+  // mi: the model it drafts for. The file is refused unless its width, its taps (-1: the final hidden state, else a layer of
+  // the model) and its union head (one row of mi.experts scores per layer) are that model's.
+  bool load(const std::string& path, const ModelInfo& mi, Pool* pool, std::string& err);
 
   std::function<const float*()> hidden;            // post-norm final hidden state of last committed pos
   std::function<bool(int32_t, float*)> embed;      // embedding row [H]
   std::function<int(const float*, float*)> head;   // target head_argmax(h, &conf)
   std::function<int(const float*, int, int32_t*, float*)> head_n;  // batched head_argmax_n(hns, n, out, conf)
   std::function<double(int)> est;                  // Drafter::est(n)
-  std::function<void(int, const int32_t*, int)> prefetch;  // t=0 Draft-as-Address union prefetch(step, picks, k)
+  // t=0 Draft-as-Address union prefetch(layer, picks, k), layers 0, 1, .. of one batch per run; null: the union head is not run
+  std::function<void(int, const int32_t*, int)> prefetch;
+  std::function<void()> release;  // the last batch is no longer wanted (restart())
   int union_k = 8;
-  bool cpu_only = std::getenv("DMENG_DFLASH_CPU") != nullptr;  // run() on the CPU kernels, not Metal
-  bool on_gpu = false;                                         // the last run() was computed by Metal
+  bool cpu_only = env_cpu();  // run() on the CPU kernels, not Metal
+  bool on_gpu = false;        // the last run() was computed by Metal
 
   // The tapped hidden states [n_tap * H] of committed positions, in order (null: skipped): projected to every layer's context
   // key and value once. On Metal up to 8 positions per command buffer, into the ring the GPU keeps (GpuHalf::dflash_push_ctx),
@@ -85,8 +91,15 @@ class DFlashSource : public DraftSource {
   long runs = 0, offers = 0, accepted_tot = 0, drafted_tot = 0;
   long verified = 0, backoffs = 0, skipped_backoff = 0, skipped_lookup = 0, skipped_cold = 0, pushed = 0;
   double ms_total = 0.0, push_ms_total = 0.0;
+  // ms_total's parts: the net, the output head, the union head (its product on the CPU, the top-k, the prefetch calls). On
+  // Metal the union head's product is in the net's command buffer, so in net_ms_total.
+  double net_ms_total = 0.0, head_ms_total = 0.0, union_ms_total = 0.0;
 
  private:
+  static bool env_cpu() {  // DMENG_DFLASH_CPU=1 (unset or 0: Metal where there is one)
+    const char* e = std::getenv("DMENG_DFLASH_CPU");
+    return e && std::atoi(e) != 0;
+  }
   struct Layer {
     std::vector<float> n1, n2;
     Weight q, k, v, o, g, u, d;
@@ -112,6 +125,7 @@ class DFlashSource : public DraftSource {
   std::vector<float> pend_;            // [MAX_CTX][n_tap * H] the taps kept while resting, a ring of pend_n_ pushes
   long pend_n_ = 0;
   double run_ms_ = 0, last_ms_ = 0, push_ms_ = 0;
+  double net_ms_ = 0, head_ms_ = 0, union_ms_ = 0;  // the last run()'s parts
   double exp_tok_ = 3, exp_len_ = 7;   // a verified draft's committed tokens and length (running)
   double win_earn_ = 0, win_spend_ = 0, last_gain_ = 0;  // the window: ms of plain steps its tokens were worth, ms spent
   int win_n_ = 0;

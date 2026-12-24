@@ -685,6 +685,7 @@ int main(int argc, char** argv) {
   dso.mode = a.draft;
   dso.dflash_path = a.dflash_path;
   dso.ctl.max = a.draft_max;
+  dso.max_explicit = a.g.draft_max.has_value();
   dso.ctl.early = a.early;
   dso.ctl.probe_every = a.probe_every;
   dso.ctl.gate = a.draft_gate != 0;
@@ -984,6 +985,7 @@ int main(int argc, char** argv) {
            if (!drafting) return std::string("{}");
            std::string dj = dr.stats_json();
            if (ds.has_head()) dj.insert(dj.size() - 1, ",\"head\":" + ds.hs.stats_json());  // the draft head's own counters (the session's)
+           if (ds.dflash()) dj.insert(dj.size() - 1, ",\"dflash\":" + ds.df.stats_json());  // (likewise)
            return dj;
          }() << ",\"decode_first50\":" << first50 << ",\"mb_by_step\":[" << [&] {
            std::ostringstream q;

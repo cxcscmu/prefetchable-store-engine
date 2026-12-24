@@ -384,6 +384,20 @@ class Drafter {
 
  private:
   std::vector<DraftSource*> srcs_;
+  // The plain-step baseline (c1, ws[1]) against a cold start. Everything the controller decides is relative to it, and one
+  // that is too high keeps itself: drafts then always look worth it, so no plain step corrects it (one too low is corrected
+  // by the plain steps it causes). So
+  //  - in its first BASE_WARM samples, a step under BASE_DROP of the mean says the ones before it were the cold start: the
+  //    baseline starts again from that step (rebase: the passes' ratios, taken over the old one, are rescaled);
+  //  - any sample counts for at most BASE_CAP times the mean (one slow step moves it little, a lasting change still does);
+  //  - after base_gap_ passes without a sample the drafter runs plain steps until there is one (two: the step after a pass
+  //    is not a sample). The gap doubles from 16 to BASE_GAP_MAX passes.
+  static constexpr int BASE_WARM = 16, BASE_GAP_MAX = 64;
+  static constexpr double BASE_DROP = 0.6, BASE_CAP = 2.0;
+  int base_n_ = 0, base_gap_ = 16;
+  long base_age_ = 0;  // passes since the last sample
+  void rebase(double r);
+  static constexpr double PB_STEPS = 16;  // the MB budget holds at most this many plain steps' reads (Drafter::step)
   std::map<std::pair<long, long>, std::vector<std::array<int, 3>>> ea_held_;
   void early(const Draft& d, int L, long p);
   double rho0_[DraftCtl::DMAX + 1] = {0};  // the family's prior compute ratios

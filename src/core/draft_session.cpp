@@ -44,6 +44,13 @@ void DraftSession::seed_prefill(Model& M, DFlashSource* df) {
   if (n <= 0) df->push_ctx(M.dflash_tap(-1));
 }
 
+void DraftSession::release_df_pins() {
+  if (df_core_)
+    for (size_t i = 0; i < df_held_.size(); i++) df_core_->cache.unpin_pf(df_held_[i].first, df_held_[i].second, df_held_e_[i]);
+  df_held_.clear();
+  df_held_e_.clear();
+}
+
 bool DraftSession::init(Model& M, Core& C, const std::string& model_dir, int ctx, const DraftSessionOpts& o, std::string& err) {
   if (o.mode == "none") return true;
   const ModelInfo& mi = M.info();
@@ -64,22 +71,28 @@ bool DraftSession::init(Model& M, Core& C, const std::string& model_dir, int ctx
     dr.extra.push_back(&comp);
   }
   if (!o.dflash_path.empty()) {
-    if (!df.load(o.dflash_path, mi.hidden, C.pool.get(), err)) return false;
+    if (!df.load(o.dflash_path, mi, C.pool.get(), err)) return false;
     M.set_dflash_taps(df.tap_ids);
     df.hidden = [&M] { return M.dflash_tap(-1); };
     df.embed = [&M](int32_t t, float* e) { return M.embed_row(t, e); };
     df.head = [&M](const float* z, float* c) { return M.head_argmax(z, c); };
-    df.head_n = [&M](const float* z, int n, int32_t* id, float* c) { return M.head_argmax_n(z, n, id, c); };
-    df.prefetch = [&C](int l, const int32_t* e, int k) {
+    df.head_n = [this, &M](const float* z, int n, int32_t* id, float* c) {  // on the CPU: head_argmax row by row, never the GPU's
+      return df.cpu_only ? M.Model::head_argmax_n(z, n, id, c) : M.head_argmax_n(z, n, id, c);
+    };
+    df_core_ = &C;
+    df.prefetch = [this, &C](int l, const int32_t* e, int k) {
+      if (l == 0) release_df_pins();  // a new batch
       for (int i = 0; i < k; i++) {
         Cache::PfHint hint(C.cache, i);
-        C.cache.name(l, e[i], false, C.ra_reserve);
+        const int sl = C.cache.name(l, e[i], C.now(l), C.ra_reserve);
+        if (sl >= 0) df_held_.push_back({l, sl}), df_held_e_.push_back(e[i]);
       }
     };
+    df.release = [this] { release_df_pins(); };
     df.est = [this](int n) { return dr.est_whole(n); };
     df.adaptive = dr.o.mode != "fixed" && dr.o.gate;  // (a parity or ablation run drafts every step)
     dr.extra.push_back(&df);
-    if (dr.o.max < df.block_len - 1) dr.o.max = std::min(DraftCtl::DMAX - 1, df.block_len - 1);
+    if (!o.max_explicit && dr.o.max < df.block_len - 1) dr.o.max = std::min(DraftCtl::DMAX - 1, df.block_len - 1);
     fprintf(stderr, "dmeng: loaded DFlash %s (%dx%d, block=%d, %.1f MB)\n", o.dflash_path.c_str(), df.n_layers, df.H, df.block_len,
             df.weight_bytes() / 1e6);
   }

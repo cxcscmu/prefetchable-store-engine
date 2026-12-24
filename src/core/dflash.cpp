@@ -9,16 +9,18 @@
 #include <cstring>
 #include <sstream>
 
+#include "dmeng/core.h"
 #include "dmeng/kernels.h"
 #include "dmeng/pool.h"
 
 namespace dm {
 
 namespace {
-inline uint16_t f32_to_bf16(float f) {
+inline uint16_t f32_to_bf16(float f) {  // to nearest, ties to even; a NaN stays one (quiet)
   uint32_t u;
   std::memcpy(&u, &f, 4);
-  return (uint16_t)(u >> 16);
+  if ((u & 0x7fffffffu) > 0x7f800000u) return (uint16_t)((u >> 16) | 0x40u);
+  return (uint16_t)((u + 0x7fffu + ((u >> 16) & 1u)) >> 16);
 }
 
 void read_f16_vec(FILE* f, std::vector<float>& dst, size_t n) {
@@ -74,7 +76,7 @@ int DFlashSource::bin(double p) {
   return b;
 }
 
-bool DFlashSource::load(const std::string& path, int H_model, Pool* pool, std::string& err) {
+bool DFlashSource::load(const std::string& path, const ModelInfo& mi, Pool* pool, std::string& err) {
   if (!pool) return (err = "dflash: null thread pool"), false;
   FILE* f = fopen(path.c_str(), "rb");
   if (!f) return (err = "dflash: cannot open " + path), false;
@@ -93,7 +95,7 @@ bool DFlashSource::load(const std::string& path, int H_model, Pool* pool, std::s
   n_moe = (int)hdr[6];
   n_exp = (int)hdr[7];
   flags = hdr[8];
-  if (H != H_model || n_layers <= 0 || n_tap <= 0 || NH <= 0 || (H % NH) != 0 || block_len < 2) {
+  if (H != mi.hidden || n_layers <= 0 || n_tap <= 0 || NH <= 0 || (H % NH) != 0 || block_len < 2) {
     fclose(f);
     return (err = "dflash: incompatible dimensions in " + path), false;
   }
@@ -102,13 +104,25 @@ bool DFlashSource::load(const std::string& path, int H_model, Pool* pool, std::s
     fclose(f);
     return (err = "dflash: truncated tap_ids"), false;
   }
+  for (int t : tap_ids)
+    if (t < -1 || t >= mi.layers) {
+      fclose(f);
+      return (err = "dflash: tap " + std::to_string(t) + " is not a layer of the model (" + std::to_string(mi.layers) + " layers): " + path), false;
+    }
+  // (a row of the union head names experts of the physical layer of its index, so there are no more rows than layers either)
+  if ((flags & 1u) && (n_moe <= 0 || n_moe > mi.steps || n_moe > mi.layers || n_exp != mi.experts)) {
+    fclose(f);
+    return (err = "dflash: the union head is " + std::to_string(n_moe) + " x " + std::to_string(n_exp) + ", the model has " +
+                  std::to_string(mi.layers) + " layers, " + std::to_string(mi.steps) + " MoE steps of " + std::to_string(mi.experts) +
+                  " experts: " + path), false;
+  }
   if (H % 64 || inter <= 0 || inter % 64) {
     fclose(f);
     return (err = "dflash: widths must be multiples of 64 in " + path), false;
   }
   const char* e16 = std::getenv("DMENG_DFLASH_F16");
   f16_ = e16 && std::atoi(e16) != 0;
-  const bool has_union = (flags & 1u) && n_moe > 0 && n_exp > 0;
+  const bool has_union = (flags & 1u) != 0;
   size_t off = 0, tot = mat_bytes(f16_, H, H * n_tap) + (has_union ? mat_bytes(f16_, n_moe * n_exp, H) : 0);
   tot += n_layers * (4 * mat_bytes(f16_, H, H) + 2 * mat_bytes(f16_, inter, H) + mat_bytes(f16_, H, inter));
   gpu_.reset();
@@ -368,6 +382,7 @@ void DFlashSource::outcome(const DraftCtl&, int, double, bool chosen, int accept
 }
 
 void DFlashSource::restart() {  // (what was learned of its worth stays: a next sequence that loses again rests as long)
+  if (release) release();
   reset_ctx();
   resting_ = false, until_ = 0;
   win_earn_ = win_spend_ = 0, win_n_ = 0;
@@ -376,7 +391,9 @@ void DFlashSource::restart() {  // (what was learned of its worth stays: a next 
 int DFlashSource::run(int32_t anchor_tok, int block_w, int32_t* out, float* conf) {
   if (!pool_ || !embed || !head || block_w < 2) return 0;
   on_gpu = false;
+  net_ms_ = head_ms_ = union_ms_ = 0;
   flush_ctx();
+  const auto t0 = std::chrono::steady_clock::now();
   const int W = std::min(block_len, block_w);
   const int S = std::min(ctx_pos_, MAX_CTX);
   const int KV = S + W;
@@ -416,6 +433,7 @@ int DFlashSource::run(int32_t anchor_tok, int block_w, int32_t* out, float* conf
       gpu_->dflash_forward(n_layers, W, S, H, NH, inter, x, gpu_layers().data(), ctx_pos_, norm_.data(), want_u ? &union_proj_ : nullptr, U,
                            nx, want_u ? ulog_.data() : nullptr)) {
     on_gpu = true;
+    net_ms_ = ms_since(t0);
     return finish(nx, W, out, conf, want_u ? ulog_.data() : nullptr);
   }
   if (!sync_ctx(false)) return 0;
@@ -516,27 +534,31 @@ int DFlashSource::run(int32_t anchor_tok, int block_w, int32_t* out, float* conf
   }
 
   for (int w = 0; w < W; w++) rmsnorm(x + (size_t)w * H, norm_.data(), H, 1e-6f, nx + (size_t)w * H);
+  net_ms_ = ms_since(t0);
   if (want_u) {
+    const auto tu = std::chrono::steady_clock::now();
     prep_w(nx, H);
     for (int i = 0; i < W; i++) yo[i] = ulog_.data() + (size_t)i * U;
     JobN ju = {&union_proj_, W, xq.data(), xf.data(), yo.data()};
     run_rows_n(*pool_, &ju, 1, 64, false);
+    union_ms_ = ms_since(tu);
   }
   return finish(nx, W, out, conf, want_u ? ulog_.data() : nullptr);
 }
 
 // the drafts from the final hidden states nx [W][H]; ulog [W][n_moe * n_exp] (or null): the experts named ahead
 int DFlashSource::finish(const float* nx, int W, int32_t* out, float* conf, const float* ulog) {
+  const auto th = std::chrono::steady_clock::now();
+  int got = 0;
   if (head_n) {
-    const int got = head_n(nx, W - 1, out, conf);
-    if (got < W - 1) return got;
+    got = head_n(nx, W - 1, out, conf);
   } else {
-    for (int w = 0; w < W - 1; w++) {
-      out[w] = head(nx + (size_t)w * H, conf ? &conf[w] : nullptr);
-      if (out[w] < 0) return w;
-    }
+    for (; got < W - 1; got++)
+      if ((out[got] = head(nx + (size_t)got * H, conf ? &conf[got] : nullptr)) < 0) break;
   }
-  if (!ulog) return W - 1;
+  head_ms_ = ms_since(th);
+  if (got < W - 1 || !ulog) return got;
+  const auto tu = std::chrono::steady_clock::now();
   const int U = n_moe * n_exp, K = std::min(union_k, n_exp);
   std::vector<std::pair<float, int32_t>> sc(n_exp);
   std::vector<int32_t> picks(K);
@@ -550,6 +572,7 @@ int DFlashSource::finish(const float* nx, int W, int32_t* out, float* conf, cons
     for (int k = 0; k < K; k++) picks[k] = sc[k].second;
     prefetch(l, picks.data(), K);
   }
+  union_ms_ += ms_since(tu);
   return W - 1;
 }
 
@@ -565,6 +588,7 @@ bool DFlashSource::propose(const std::vector<int32_t>& hist, int max, Draft& d) 
   const int n = run(hist.back(), W, toks.data(), conf.data());
   const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
   ms_total += ms;
+  net_ms_total += net_ms_, head_ms_total += head_ms_, union_ms_total += union_ms_;
   last_ms_ = ms;
   runs++;
   run_ms_ = runs <= 2 ? ms : 0.8 * run_ms_ + 0.2 * ms;  // (the first run builds the kernels)
@@ -581,9 +605,11 @@ bool DFlashSource::propose(const std::vector<int32_t>& hist, int max, Draft& d) 
 
 std::string DFlashSource::stats_json() const {
   std::ostringstream o;
+  const double nr = (double)std::max<long>(1, runs);
   o << "{\"runs\":" << runs << ",\"offers\":" << offers << ",\"drafted\":" << drafted_tot
     << ",\"accepted\":" << accepted_tot << ",\"ms_total\":" << ms_total
-    << ",\"ms_per_run\":" << ms_total / std::max<long>(1, runs) << ",\"run_ms\":" << run_ms_ << ",\"pushed\":" << pushed
+    << ",\"ms_per_run\":" << ms_total / nr << ",\"net_ms_per_run\":" << net_ms_total / nr << ",\"head_ms_per_run\":" << head_ms_total / nr
+    << ",\"union_ms_per_run\":" << union_ms_total / nr << ",\"run_ms\":" << run_ms_ << ",\"pushed\":" << pushed
     << ",\"push_ms_total\":" << push_ms_total << ",\"push_ms_per_token\":" << push_ms_ << ",\"verified\":" << verified
     << ",\"adaptive\":" << (adaptive ? "true" : "false") << ",\"min_gain\":" << min_gain << ",\"window_gain\":" << last_gain_
     << ",\"backoffs\":" << backoffs << ",\"skipped_backoff\":" << skipped_backoff << ",\"skipped_lookup\":" << skipped_lookup

@@ -1571,6 +1571,7 @@ void Cache::issue(int L, int slot, int e, bool urgent, long step, float pp) {
   }
   const size_t nread = tp_coarse ? tp_p0 : S.rec;
   (urgent ? st.bytes_urgent : st.bytes_pf) += nread;
+  x.st_epoch = st_epoch;
   n_reads[(size_t)L * NE + e]++;
   if (bg_issue) st.bytes_bg += nread;
   if (skip_reads) return;  // timing without reads: the slot keeps whatever bytes it has
@@ -1866,12 +1867,22 @@ void Cache::unpin_pf(int L, int slot, int e) {
   x.pins--;
 }
 
+void Cache::reset_stats() {
+  tp_collect();  // (the readers' bytes so far belong to the statistics that end here)
+  st = CacheStats();
+  st_epoch++;
+}
+
+void Cache::uncount_pf(int L, int slot) {
+  if (pool(L).s[slot].st_epoch != st_epoch) return;
+  st.bytes_pf -= std::min<uint64_t>(st.bytes_pf, slot_read_bytes(L, slot));
+}
+
 bool Cache::cancel(int L, int slot) {
   if (skip_reads || !rd.cancel(layer_pool[L], slot)) return false;
   SlotPool& S = pool(L);
   Slot& b = S.s[slot];
-  const size_t rb = slot_read_bytes(L, slot);
-  st.bytes_pf = st.bytes_pf >= rb ? st.bytes_pf - rb : 0;
+  uncount_pf(L, slot);
   if (two_plane && slot < S.n) tp_tier[layer_pool[L]][slot] = 0;  // (never read: nothing to judge)
   if (b.layer >= 0) {
     tab[(size_t)b.layer * NE + b.e] = -1;
@@ -1898,8 +1909,7 @@ int Cache::cancel_stale(long step) {
     SlotPool& S = P[ps.first];
     Slot& b = S.s[ps.second];
     if (b.layer >= 0) {
-      const size_t rb = slot_read_bytes(b.layer, ps.second);
-      st.bytes_pf = st.bytes_pf >= rb ? st.bytes_pf - rb : 0;
+      uncount_pf(b.layer, ps.second);
       if (two_plane && ps.second < S.n) tp_tier[ps.first][ps.second] = 0;
       tab[(size_t)b.layer * NE + b.e] = -1;
       n_reads[(size_t)b.layer * NE + b.e]--;

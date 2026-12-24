@@ -224,6 +224,7 @@ struct Slot {
   bool pf_unused = false;  // landed by a name and not used since
   bool bg_unused = false;  // landed by a background read and not used since
   bool apart = false;      // read by the prompt running now (Cache::apart_on), not used by a decode step since
+  uint32_t st_epoch = 0;   // the statistics period its read was counted in (Cache::reset_stats)
   // probation slots (spare tier, store.h header): the statistics' token of the first use (-1: none yet), uses since the
   // read, marked for promotion, and the read's sequence number (the budget drops the oldest)
   long ptok = -1;  // (the last token of a use)
@@ -527,6 +528,10 @@ struct Cache {
   double use_cnt[VB] = {0}, use_pos[VB] = {0};
   float use_tab[VB] = {0};
   CacheStats st;
+  // st from zero. A read counted before it and cancelled after it is not taken off the new counts (uncount_pf), so bytes_pf
+  // is always the bytes of names issued since and still wanted: never below zero, never above the bytes of all reads.
+  void reset_stats();
+  uint32_t st_epoch = 1;
   std::atomic<int>* pend_[MAXP] = {nullptr};  // per pool: the readers' view of the pending counts
   // learned keep-score (a logistic next-use predictor trained offline, e.g. the 35B design study's
   // q36_d_evict_policy.json): features per (layer, expert) = log2 decayed use counts at half-lives 2 / 8 / 32 tokens,
@@ -808,6 +813,7 @@ struct Cache {
   int slots(int pool) const { return P[pool].n; }
 
  private:
+  void uncount_pf(int L, int slot);     // a cancelled name's bytes, if this period counted them
   int prob_slots_ = 0;                  // probation slots of all pools (0: the tier is off)
   std::unique_ptr<std::atomic<uint8_t>[]> drop_state_;  // [NL * NE] the readers' page-drop states (Readers::drop_pages)
   bool prob_bypass_ = false;            // victim() for a promotion: the slab's choice only

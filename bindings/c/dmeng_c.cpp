@@ -666,6 +666,7 @@ dm_engine* dm_open(const char* model_dir, const dm_open_opts* opts) {
     dso.mode = ro.draft;
     dso.dflash_path = dflash_path;
     dso.ctl.max = ro.draft_max;
+    dso.max_explicit = g.draft_max.has_value();
     dso.ctl.early = ro.early;
     dso.cost_file = e->draft_cost;
     e->ds = std::make_unique<DraftSession>();
@@ -1165,6 +1166,7 @@ const char* dm_stats_json(dm_engine* e) {
   if (e->ds) {  // drafting since the last stats call (the counters dmeng and dmserve report), dm_step_n's calls, its memory
     std::string dj = e->ds->dr.stats_json();
     if (e->ds->has_head()) dj.insert(dj.size() - 1, ",\"head\":" + e->ds->hs.stats_json());  // (the head's own counters: since open)
+    if (e->ds->dflash()) dj.insert(dj.size() - 1, ",\"dflash\":" + e->ds->df.stats_json());  // (likewise)
     std::ostringstream m;
     m.setf(std::ios::fixed);
     m.precision(4);

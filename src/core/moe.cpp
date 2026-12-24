@@ -251,8 +251,7 @@ bool Core::init(const ModelInfo& info, const CoreOpts& opts, const std::string& 
 }
 
 void Core::reset_stats() {
-  cache.tp_collect();  // (the readers' bytes so far belong to the statistics that end here)
-  cache.st = CacheStats();
+  cache.reset_stats();
   ns.reset_stats();
   lite.n_hit = lite.n_late = lite.n_read = lite.n_pf_issued = lite.n_pf_dropped = lite.n_pf_unused_evicted = lite.n_dropped_for_full = 0;
   lite.bytes_urgent = lite.bytes_pf = 0;

@@ -2,8 +2,11 @@
 // head_n on the CPU, and both on Metal, must draft the same ids with confidences within 5e-3. The context comes from push_ctx:
 // 75 random positions (the ring of 64 wraps), whose keys and values on Metal, pushed one by one, in batches or after a rest,
 // must be the CPU's within CTX_TOL; and a run may take the other side's context. The cost rule on made-up step times.
+// With a union head the experts it names (the top k of every anchor and layer, as sets) must agree too: the same ones on one
+// backend, all but PICK_TOL_CROSS of them across the two. A file that does not fit the model is refused.
 // DMENG_DFLASH_CPU=1: CPU only. DMENG_DFLASH_F16=1: fp16 weights.
-//   dflash_check FILE.dmdf1.bin [H]
+//   dflash_check FILE.dmdf1.bin [H [LAYERS STEPS EXPERTS]]   (the model's; not given: the smallest the file's header fits)
+#include "dmeng/core.h"
 #include "dmeng/dflash.h"
 #include "dmeng/pool.h"
 
@@ -12,6 +15,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <iterator>
 #include <random>
 #include <vector>
 
@@ -19,30 +24,39 @@ namespace {
 constexpr float CONF_TOL_SAME = 1e-4f;
 // 5-layer FP16 Metal vs I16 CPU softmax probability rounding on H=2304 Inkling reaches 8.53e-3 with 0/42 ID diffs.
 constexpr float CONF_TOL_CROSS = 1e-2f;
+// Of the experts named: a top-k over near-ties, up to 0.26% apart on the four v4 files (hidden states 3e-4 apart).
+constexpr double PICK_TOL_CROSS = 0.01;
 constexpr float CTX_TOL = 2e-3f;  // of a row's norm: products of fp16 against I16 (or fp32) inputs, twice
 constexpr int ANCHORS = 6, VOCAB = 256, POSITIONS = 75, WINDOW = 64;
 
 struct Result {
-  std::vector<int32_t> ids, picks;  // over every anchor: the drafts, the experts named for prefetch
+  std::vector<int32_t> ids;                 // over every anchor: the drafts
+  std::vector<std::vector<int32_t>> picks;  // ... per layer: the experts named for prefetch, sorted
   std::vector<float> conf;
   double min_ms = 1e9;
   bool ok = true, gpu = true;  // every run complete; every run on Metal
 };
 
 // Metal's activations are fp16 and the CPU's I16, so their hidden states differ by rounding; the two heads of one backend see
-// the same bits. The prefetch picks (a top-k over near-ties) are counted, not held to anything.
-// ids equal and confidences within CONF_TOL
-bool same(const char* what, const Result& a, const Result& b, float tol) {
-  size_t ids = 0, picks = 0;
+// the same bits.
+// ids equal, confidences within tol, at most pick_tol of the experts named by a not named by b for the same anchor and layer
+bool same(const char* what, const Result& a, const Result& b, float tol, double pick_tol) {
+  size_t ids = 0, picks = 0, named = 0;
   float dc = 0;
   for (size_t i = 0; i < a.ids.size(); i++) {
     ids += a.ids[i] != b.ids[i];
     dc = std::max(dc, std::fabs(a.conf[i] - b.conf[i]));
   }
-  for (size_t i = 0; i < std::min(a.picks.size(), b.picks.size()); i++) picks += a.picks[i] != b.picks[i];
-  const bool ok = ids == 0 && dc <= tol && a.picks.size() == b.picks.size();
-  printf("%-28s ids_differ=%zu/%zu max_conf_diff=%.2e prefetch_picks_differ=%zu/%zu %s\n", what, ids, a.ids.size(), dc, picks, a.picks.size(),
-         ok ? "ok" : "FAIL");
+  bool shape = a.picks.size() == b.picks.size();
+  for (size_t i = 0; shape && i < a.picks.size(); i++) {
+    std::vector<int32_t> miss;
+    std::set_difference(a.picks[i].begin(), a.picks[i].end(), b.picks[i].begin(), b.picks[i].end(), std::back_inserter(miss));
+    picks += miss.size(), named += a.picks[i].size();
+    shape = a.picks[i].size() == b.picks[i].size();
+  }
+  const bool ok = ids == 0 && dc <= tol && shape && (double)picks <= pick_tol * (double)named;
+  printf("%-28s ids_differ=%zu/%zu max_conf_diff=%.2e union_pick_diffs=%zu/%zu (%.3f%%, at most %.1f%%) %s\n", what, ids, a.ids.size(), dc, picks,
+         named, named ? 100.0 * picks / named : 0.0, 100 * pick_tol, ok ? "ok" : "FAIL");
   return ok;
 }
 
@@ -74,6 +88,44 @@ double ms_of(F f) {
   const auto t0 = std::chrono::steady_clock::now();
   f();
   return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+}
+
+struct Need {  // what a file's header asks of the model
+  int max_tap = -1, n_moe = 0, n_exp = 0;
+};
+Need header_of(const char* path) {  // (a bad file: zeros; load() says why)
+  Need n;
+  char magic[5];
+  uint32_t h[9];
+  FILE* f = fopen(path, "rb");
+  if (!f) return n;
+  if (fread(magic, 1, 5, f) == 5 && !std::memcmp(magic, "DMDF1", 5) && fread(h, 4, 9, f) == 9) {
+    if (h[8] & 1u) n.n_moe = (int)h[6], n.n_exp = (int)h[7];
+    int32_t t;
+    for (uint32_t i = 0; i < h[1] && fread(&t, 4, 1, f) == 1; i++) n.max_tap = std::max(n.max_tap, (int)t);
+  }
+  fclose(f);
+  return n;
+}
+// the same file for models it does not fit: every load must fail
+bool refusals(const char* path, const dm::ModelInfo& mi, const Need& need, dm::Pool& pool) {
+  int tried = 0, refused = 0;
+  auto bad = [&](auto change) {
+    dm::ModelInfo m = mi;
+    change(m);
+    dm::DFlashSource d;
+    std::string e;
+    tried++, refused += !d.load(path, m, &pool, e) && !e.empty();
+  };
+  bad([](dm::ModelInfo& m) { m.hidden += 64; });
+  if (need.max_tap >= 0) bad([&](dm::ModelInfo& m) { m.layers = need.max_tap; });
+  if (need.n_moe > 0) {
+    bad([&](dm::ModelInfo& m) { m.steps = need.n_moe - 1; });
+    bad([](dm::ModelInfo& m) { m.experts++; });
+    bad([](dm::ModelInfo& m) { m.experts--; });
+  }
+  printf("metadata: refused for %d/%d models it does not fit %s\n", refused, tried, refused == tried ? "ok" : "FAIL");
+  return refused == tried;
 }
 
 // The cost rule over N tokens of a made-up engine: a plain step takes t1 ms, a verify of a draft tv ms and keeps `kept` of
@@ -115,17 +167,24 @@ Sim simulate(dm::DFlashSource& df, double t1, double tv, int kept, int N) {
 
 int main(int argc, char** argv) {
   if (argc < 2) {
-    fprintf(stderr, "usage: %s FILE.dmdf1.bin [H]\n", argv[0]);
+    fprintf(stderr, "usage: %s FILE.dmdf1.bin [H [LAYERS STEPS EXPERTS]]\n", argv[0]);
     return 2;
   }
   dm::Pool pool(4);
   dm::DFlashSource df;
   std::string err;
   const int H = argc > 2 ? atoi(argv[2]) : 64;  // (the tiny test file's)
-  if (!df.load(argv[1], H, &pool, err)) {
+  dm::ModelInfo mi;
+  const Need need = header_of(argv[1]);
+  mi.hidden = H;
+  mi.layers = argc > 3 ? atoi(argv[3]) : std::max(need.max_tap + 1, need.n_moe);
+  mi.steps = argc > 4 ? atoi(argv[4]) : need.n_moe;
+  mi.experts = argc > 5 ? atoi(argv[5]) : need.n_exp;
+  if (!df.load(argv[1], mi, &pool, err)) {
     fprintf(stderr, "LOAD FAIL: %s\n", err.c_str());
     return 1;
   }
+  const bool meta = refusals(argv[1], mi, need, pool);
   std::mt19937 rng(7);
   std::normal_distribution<float> nd;
   const bool cpu_only = df.cpu_only;  // DMENG_DFLASH_CPU
@@ -166,7 +225,10 @@ int main(int argc, char** argv) {
     df.head = head;
     df.head_n = nullptr;
     if (batched) df.head_n = head_n;
-    df.prefetch = [&](int, const int32_t* e, int k) { r.picks.insert(r.picks.end(), e, e + k); };
+    df.prefetch = [&](int, const int32_t* e, int k) {
+      r.picks.emplace_back(e, e + k);
+      std::sort(r.picks.back().begin(), r.picks.back().end());
+    };
     r.ids.assign((size_t)ANCHORS * n, -1);
     r.conf.assign((size_t)ANCHORS * n, 0.f);
     for (int t = 0; t < ANCHORS; t++) {
@@ -176,15 +238,15 @@ int main(int argc, char** argv) {
       r.gpu &= df.on_gpu;
     }
     if (!r.ok) fprintf(stderr, "RUN FAIL: %s %s: short run or a non-finite hidden state\n", cpu ? "cpu" : "metal", batched ? "head_n" : "head");
-    if ((df.flags & 1u) && r.picks.empty()) {
-      fprintf(stderr, "UNION PREFETCH FAIL: flags=1 but nothing named\n");
+    if (r.picks.size() != ((df.flags & 1u) ? (size_t)ANCHORS * df.n_moe : 0)) {
+      fprintf(stderr, "UNION PREFETCH FAIL: %zu batches of picks, want one per anchor and layer of the union head\n", r.picks.size());
       r.ok = false;
     }
     return r;
   };
 
   // ---- the context
-  bool ok = true;
+  bool ok = meta;
   double push_cpu = 0, push_metal = 0, push_metal8 = 0;
   auto push_each = [&] { for (const float* t : taps) df.push_ctx(t); };
   Rows rc, rm;
@@ -221,11 +283,11 @@ int main(int argc, char** argv) {
   };
   context(true);
   const Result ref = run(true, false), cpu_n = run(true, true);
-  ok = ok && ref.ok && cpu_n.ok && same("cpu head_n vs cpu head", ref, cpu_n, CONF_TOL_SAME);
+  ok = ok && ref.ok && cpu_n.ok && same("cpu head_n vs cpu head", ref, cpu_n, CONF_TOL_SAME, 0);
   double metal_ms = -1;
   if (!cpu_only) {
     const Result up = run(false, true);  // Metal's net on the CPU's context, sent to the ring
-    ok &= up.ok && up.gpu && df.ctx_on_gpu() == WINDOW && same("metal net, cpu ctx vs cpu", ref, up, CONF_TOL_CROSS);
+    ok &= up.ok && up.gpu && df.ctx_on_gpu() == WINDOW && same("metal net, cpu ctx vs cpu", ref, up, CONF_TOL_CROSS, PICK_TOL_CROSS);
     context(false);
     const Result gpu = run(false, false), gpu_n = run(false, true);
     if (!gpu.gpu || !gpu_n.gpu) {  // (run() falls back to the CPU: never a pass that compared the CPU with itself)
@@ -233,11 +295,11 @@ int main(int argc, char** argv) {
       ok = false;
     }
     ok &= gpu.ok && gpu_n.ok;
-    ok &= same("metal head vs cpu head", ref, gpu, CONF_TOL_CROSS);
-    ok &= same("metal head_n vs metal head", gpu, gpu_n, CONF_TOL_SAME);
+    ok &= same("metal head vs cpu head", ref, gpu, CONF_TOL_CROSS, PICK_TOL_CROSS);
+    ok &= same("metal head_n vs metal head", gpu, gpu_n, CONF_TOL_SAME, 0);
     metal_ms = std::min(gpu.min_ms, gpu_n.min_ms);
     const Result down = run(true, true);  // and the other way
-    ok &= down.ok && !down.gpu && same("cpu net, metal ctx vs cpu", ref, down, CONF_TOL_CROSS);
+    ok &= down.ok && !down.gpu && same("cpu net, metal ctx vs cpu", ref, down, CONF_TOL_CROSS, PICK_TOL_CROSS);
   }
   // ---- the cost rule
   df.cpu_only = cpu_only;

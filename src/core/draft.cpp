@@ -782,7 +782,8 @@ void DraftCtl::accepted(int s, const Draft& d, int l, int acc) {
 void DraftCtl::cost(int n, double ms) {
   if (n < 1 || n > DMAX) return;
   if (++seen[n] <= 2) return;  // a width's first passes allocate buffers: not its cost
-  if (n == 1) c1 = c1 > 0 ? 0.8 * c1 + 0.2 * ms : ms;
+  // (a plain step far under the first ones: those were the cold start; a slow one counts for at most twice the mean)
+  if (n == 1) c1 = c1 <= 0 || (seen[1] <= 18 && ms > 0 && ms < 0.6 * c1) ? ms : 0.8 * c1 + 0.2 * std::min(ms, 2 * c1);
   else if (c1 > 0) rr[n] = 0.8 * rr[n] + 0.2 * (ms / c1);
   // widths not measured yet: the measured passes' cost per extra position (their mean slope), not the prior's (a pass's
   // cost depends on how much of its union is named, which the prior table, measured without names, does not know)
@@ -887,22 +888,47 @@ bool Drafter::Fit::solve(double a0, double b0, double pw, double& a, double& b) 
   return true;
 }
 
+// c1 restarted at 1/r of what it was: the passes measured so far, whose compute was taken over the old one
+void Drafter::rebase(double r) {
+  for (int k = 2; k <= DraftCtl::DMAX; k++) ws[k].d_ref /= r;
+  f_rho.sy = r * (f_rho.sw + f_rho.sy) - f_rho.sw;  // (y = compute / c1 - 1)
+  f_rho.sxy = r * (f_rho.sx + f_rho.sxy) - f_rho.sx;
+}
+
 void Drafter::measure(int n, int tok, double cmp, double wait, double urg, double tot, double ra) {
   gen_steps_++;
   WidthStat& W = ws[n];
   W.n++;
   W.tokens += tok;
   W.s_cmp += cmp, W.s_wait += wait, W.s_urg += urg, W.s_tot += tot;
+  if (n > 1) base_age_++;
   if (gen_steps_ > 2) {
     if (n == 1) {
-      c1 = plain_n == 0 ? cmp : 0.9 * c1 + 0.1 * cmp;
+      const bool warm = base_n_ < BASE_WARM;
+      if (c1 <= 0) {
+        c1 = cmp;
+      } else if (warm && cmp > 0 && cmp < BASE_DROP * c1) {
+        rebase(c1 / cmp);
+        c1 = cmp;
+      } else {
+        c1 = 0.9 * c1 + 0.1 * std::min(cmp, BASE_CAP * c1);
+      }
       plain_n++;
       if (pend_n_ > 1) {  // the step after a pass: what the pass left it to wait for
         const double x = ws[1].wait >= 0 ? wait - ws[1].wait : 0;
         nx_s = 0.95 * nx_s + x, nx_w = 0.95 * nx_w + 1;
       } else {  // a plain step after a plain step: the baseline (decayed means)
-        W.d_n = 0.98 * W.d_n + 1, W.d_wait = 0.98 * W.d_wait + wait, W.d_urg = 0.98 * W.d_urg + urg, W.d_tot = 0.98 * W.d_tot + tot;
-        W.d_ra = 0.98 * W.d_ra + ra, W.d_cmp = 0.98 * W.d_cmp + cmp;
+        const double whole = cmp + wait + ra, mean = W.d_n > 0 ? (W.d_cmp + W.d_wait + W.d_ra) / W.d_n : 0;
+        if (warm && whole > 0 && whole < BASE_DROP * mean) {
+          W.d_n = W.d_wait = W.d_urg = W.d_tot = W.d_ra = W.d_cmp = 0;
+          nx_s = nx_w = 0;  // (excess waits over the old mean)
+        }
+        const double f = W.d_n > 0 && mean > 0 && whole > BASE_CAP * mean ? BASE_CAP * mean / whole : 1;
+        W.d_n = 0.98 * W.d_n + 1, W.d_wait = 0.98 * W.d_wait + f * wait, W.d_urg = 0.98 * W.d_urg + f * urg, W.d_tot = 0.98 * W.d_tot + f * tot;
+        W.d_ra = 0.98 * W.d_ra + f * ra, W.d_cmp = 0.98 * W.d_cmp + f * cmp;
+        base_n_++;
+        if (base_age_ >= base_gap_) base_gap_ = std::min(BASE_GAP_MAX, 2 * base_gap_);
+        base_age_ = 0;
         W.wait = W.d_wait / W.d_n, W.urg = W.d_urg / W.d_n, W.ra = W.d_ra / W.d_n, W.rho = 1;
       }
     } else if (c1 > 0 && W.n > 1) {  // (a width's first pass allocates its buffers: not its cost)
@@ -979,7 +1005,8 @@ int Drafter::step(DraftTarget& T, const std::vector<int32_t>& hist, int vocab, i
   std::vector<std::array<double, 3>> asked;  // (source, chosen length, gain) of each source that proposed
   bool rested = false;                       // a source sat this step out, backed off
   double bg = 0;  // the best offer's value (expected tokens per estimated ms over a plain step's)
-  if (on() && budget > 1) {
+  const bool sample_plain = o.gate && !ctl.fixed && base_age_ >= base_gap_;  // the baseline is old: no draft this step
+  if (on() && budget > 1 && !sample_plain) {
     const int maxL = std::min(o.max, budget - 1);
     int bl = 0;
     Draft cand;
@@ -1162,11 +1189,16 @@ int Drafter::step(DraftTarget& T, const std::vector<int32_t>& hist, int vocab, i
         pb_ms -= xm, pb_mb -= xb;
         if (n > 1 && L > 0) pb_xb = pb_xb < 0 ? xb / L : 0.8 * pb_xb + 0.2 * xb / L;
       } else if (n > 1) {
-        pb_ms += std::max(0.0, -xm), pb_mb += std::max(0.0, -xb);
+        pb_ms += std::max(0.0, -xm);
+        // (MB saved over a baseline of a few cold steps are not credit, and a pass earns at most what it read itself)
+        if (base_n_ >= 3) pb_mb += std::min(tt, std::max(0.0, -xb));
       }
     }
     gamble_ = false;
     measure(n, 1 + acc, std::max(0.0, ms - t_timed - wt - rat), wt, ur, tt, rat);  // compute = time - wait - run-ahead
+    // the MB budget holds what the widest probe may cost (probe_ok: 7 drafts of two plain steps' MB, or of the measured
+    // excess), not all that was ever saved
+    if (ws[1].d_n > 0) pb_mb = std::min(pb_mb, std::max(PB_STEPS * ws[1].d_tot / ws[1].d_n, DraftCtl::DMAX * std::max(0.0, pb_xb)));
   }
   if (reads) {
     const auto& S = reads->cache.st;
