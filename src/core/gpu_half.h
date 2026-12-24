@@ -114,9 +114,18 @@ struct GpuHalf {
     const float *n1, *n2;
     const Weight *q, *k, *v, *o, *g, *u, *d;
   };
-  bool dflash_forward(int n_layers, int W, int S, int H, int NH, int inter, const float* x_in,
-                      const DFlashLayerW* layers, const float* const* ctx_k, const float* const* ctx_v, int ctx_pos, int max_ctx,
-                      const float* norm_w, const Weight* union_proj, int U, float* nx_out, float* ulog_out);
+  // Its context, kept on the GPU between drafts: per layer the projected keys and values of the last max_ctx committed
+  // positions, a ring of fp32 rows [n_layers][k, v][max_ctx][H] in shared memory. dflash_ctx_init allocates it (once; again
+  // only for other sizes, which empties it).
+  static constexpr int DFLASH_PUSH_MAX = 8;
+  bool dflash_ctx_init(int n_layers, int n_tap, int H, int max_ctx);
+  float* dflash_ctx_row(int layer, bool value, int slot);  // the row in shared memory, between command buffers (null: no ring)
+  // n <= DFLASH_PUSH_MAX positions' taps [n_tap H] into slots slot .. slot + n - 1 (no wrap), one command buffer: tap_proj,
+  // then per layer the norm n1 and the k and v products, written straight to the ring. false: the slots are not to be used
+  bool dflash_push_ctx(int slot, int n, const float* const* taps, const Weight& tap_proj, const DFlashLayerW* layers);
+  // W positions after the ring's last S = min(S, max_ctx) positions, the next one's slot being ctx_pos % max_ctx
+  bool dflash_forward(int n_layers, int W, int S, int H, int NH, int inter, const float* x_in, const DFlashLayerW* layers,
+                      int ctx_pos, const float* norm_w, const Weight* union_proj, int U, float* nx_out, float* ulog_out);
   // ---- Composable Single-CB Metal Decode / Verify API (W=1..8)
   bool dec_ready() const;
   bool dec_supports(const Weight& w, bool allow_dense = true) const;
@@ -307,8 +316,12 @@ struct GpuHalf {
     const float *n1, *n2;
     const Weight *q, *k, *v, *o, *g, *u, *d;
   };
-  bool dflash_forward(int, int, int, int, int, int, const float*, const DFlashLayerW*, const float* const*, const float* const*, int, int,
-                      const float*, const Weight*, int, float*, float*) { return false; }
+  static constexpr int DFLASH_PUSH_MAX = 8;
+  bool dflash_ctx_init(int, int, int, int) { return false; }
+  float* dflash_ctx_row(int, bool, int) { return nullptr; }
+  bool dflash_push_ctx(int, int, const float* const*, const Weight&, const DFlashLayerW*) { return false; }
+  bool dflash_forward(int, int, int, int, int, int, const float*, const DFlashLayerW*, int, const float*, const Weight*, int, float*,
+                      float*) { return false; }
   bool dec_ready() const { return false; }
   bool dec_supports(const Weight&, bool = true) const { return false; }
   void dec_const_reset() {}

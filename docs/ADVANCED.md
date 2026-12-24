@@ -55,6 +55,10 @@ loading the model.
   `--draft lookup|fixed|head|both|dflash|comp`, `--dflash F` (optional `DMDF1` block-diffusion drafter), `--comp-ram 0|1`,
   `--draft-max`, `--draft-thr`, `--head-backoff`, `--early`, `--verify-names`, `--skeleton`, `--probe-every`,
   `--copy-free`, `--draft-cost`. Set `DMENG_DFLASH_CPU=1` to force `DFlash` onto CPU instead of Metal.
+  `DMENG_DFLASH_F16=1` keeps its matrices as the file's fp16 values instead of 8-bit ones (about twice the memory).
+  DFlash is judged by the steps it runs in and rests (32 tokens, doubling to 256) while they are slower per token than
+  plain decoding; `--draft-fixed 1` or `--draft-gate 0` runs it every step. With an expert cache under 1.5 GB a neural
+  drafter must gain more (its share of the cache, 10% to 50%) before its drafts run, and the trade is logged.
 - **Outputs and checks**: `--json`, `--out-ids`, `--steps-out`, `--record`, `--dump-names`, teacher forcing
   (`--teacher`, `--dump-logits`, `--nll-out`, `--ref-nll`, `--qual-out`, `--ref-qual`, `--taps-out`), `--state-check`,
   `--verify-check`, `--draft-check`, `--skip-reads`, `--force-routing`; the worker's `--check`, `--prefill-bench`,

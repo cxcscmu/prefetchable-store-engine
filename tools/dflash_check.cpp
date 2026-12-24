@@ -1,5 +1,8 @@
 // DFlashSource (DMDF1 loader + forward pass) on synthetic taps and a synthetic output head: the scalar head and the batched
-// head_n on the CPU, and both on Metal, must draft the same ids with confidences within 1e-3. DMENG_DFLASH_CPU=1: CPU only.
+// head_n on the CPU, and both on Metal, must draft the same ids with confidences within 5e-3. The context comes from push_ctx:
+// 75 random positions (the ring of 64 wraps), whose keys and values on Metal, pushed one by one, in batches or after a rest,
+// must be the CPU's within CTX_TOL; and a run may take the other side's context. The cost rule on made-up step times.
+// DMENG_DFLASH_CPU=1: CPU only. DMENG_DFLASH_F16=1: fp16 weights.
 //   dflash_check FILE.dmdf1.bin [H]
 #include "dmeng/dflash.h"
 #include "dmeng/pool.h"
@@ -15,7 +18,8 @@
 namespace {
 constexpr float CONF_TOL_SAME = 1e-4f;
 constexpr float CONF_TOL_CROSS = 5e-3f;
-constexpr int ANCHORS = 6, VOCAB = 256;
+constexpr float CTX_TOL = 2e-3f;  // of a row's norm: products of fp16 against I16 (or fp32) inputs, twice
+constexpr int ANCHORS = 6, VOCAB = 256, POSITIONS = 75, WINDOW = 64;
 
 struct Result {
   std::vector<int32_t> ids, picks;  // over every anchor: the drafts, the experts named for prefetch
@@ -40,6 +44,72 @@ bool same(const char* what, const Result& a, const Result& b, float tol) {
          ok ? "ok" : "FAIL");
   return ok;
 }
+
+using Rows = std::vector<std::vector<float>>;  // [layer x position of the window x (k, v)][H]
+bool rows_of(dm::DFlashSource& df, Rows& r) {
+  r.clear();
+  for (int l = 0; l < df.n_layers; l++)
+    for (int b = 0; b < WINDOW; b++) {
+      std::vector<float> k(df.H), v(df.H);
+      if (!df.ctx_row(l, b, k.data(), v.data())) return false;
+      r.push_back(k), r.push_back(v);
+    }
+  std::vector<float> x(df.H);
+  return !df.ctx_row(0, WINDOW, x.data(), x.data());  // (nothing past the window)
+}
+bool same_rows(const char* what, const Rows& a, const Rows& b, double tol) {
+  double worst = a.size() == b.size() && !a.empty() ? 0 : INFINITY;
+  for (size_t i = 0; i < std::min(a.size(), b.size()); i++) {
+    double d = 0, s = 0;
+    for (size_t j = 0; j < a[i].size(); j++) d += std::pow((double)a[i][j] - b[i][j], 2), s += std::pow((double)a[i][j], 2);
+    const double e = std::sqrt(d / s);
+    worst = e >= 0 ? std::max(worst, e) : INFINITY;  // (not a number: infinite)
+  }
+  printf("%-40s rows=%zu worst_rel_err=%.2e %s\n", what, b.size(), worst, worst <= tol ? "ok" : "FAIL");
+  return worst <= tol;
+}
+template <class F>
+double ms_of(F f) {
+  const auto t0 = std::chrono::steady_clock::now();
+  f();
+  return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+}
+
+// The cost rule over N tokens of a made-up engine: a plain step takes t1 ms, a verify of a draft tv ms and keeps `kept` of
+// it (kept < 0: the controller declines every offer). The source really runs. -> its runs
+struct Sim {
+  long runs = 0, longest_rest = 0;
+  double slowdown = 0;  // the time over plain decoding's
+};
+Sim simulate(dm::DFlashSource& df, double t1, double tv, int kept, int N) {
+  Sim s;
+  dm::DraftCtl ctl;
+  dm::Draft d;
+  df.restart();
+  df.est = [&](int n) { return n <= 1 ? t1 : tv; };
+  std::vector<int32_t> hist{1};
+  double ms = 0;
+  long rest = 0;
+  while ((int)hist.size() <= N) {
+    int out = 1;
+    if (df.ask(hist, 0)) {
+      rest = 0;
+      double run = ms_of([&] { df.propose(hist, 7, d); });
+      const int L = (int)d.toks.size();
+      const double step = run + (kept < 0 ? t1 : tv);
+      if (kept >= 0) df.feedback(L, kept), out += kept;
+      df.outcome(ctl, kept < 0 ? 0 : L, 1, kept >= 0, std::max(0, kept), step);
+      ms += step;
+      s.runs++;
+    } else {
+      s.longest_rest = std::max(s.longest_rest, ++rest);
+      ms += t1;
+    }
+    for (int i = 0; i < out; i++) hist.push_back(1);
+  }
+  s.slowdown = ms / (((double)hist.size() - 1) * t1);
+  return s;
+}
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -57,9 +127,12 @@ int main(int argc, char** argv) {
   }
   std::mt19937 rng(7);
   std::normal_distribution<float> nd;
-  std::vector<float> tap((size_t)df.n_tap * H, 0.05f), out_w((size_t)VOCAB * H);
-  df.push_ctx(tap.data());
-  df.push_ctx(tap.data());
+  const bool cpu_only = df.cpu_only;  // DMENG_DFLASH_CPU
+  std::vector<float> tap((size_t)POSITIONS * df.n_tap * H), out_w((size_t)VOCAB * H);
+  std::vector<const float*> taps;
+  for (float& v : tap) v = nd(rng);
+  for (int i = 0; i < POSITIONS; i++) taps.push_back(tap.data() + (size_t)i * df.n_tap * H);
+  for (int k = 0; k < df.n_tap * H; k++) tap[(size_t)(POSITIONS - 3) * df.n_tap * H + k] *= 1e5f;  // (past fp16's range)
   for (float& v : out_w) v = nd(rng) / std::sqrt((float)H);
   df.embed = [&](int32_t t, float* o) {
     for (int i = 0; i < H; i++) o[i] = 0.01f * (float)((t + i) % 13);
@@ -109,11 +182,50 @@ int main(int argc, char** argv) {
     return r;
   };
 
-  const bool cpu_only = df.cpu_only;  // DMENG_DFLASH_CPU
+  // ---- the context
+  bool ok = true;
+  double push_cpu = 0, push_metal = 0, push_metal8 = 0;
+  auto push_each = [&] { for (const float* t : taps) df.push_ctx(t); };
+  Rows rc, rm;
+  df.cpu_only = true;
+  push_cpu = ms_of(push_each) / POSITIONS;
+  ok &= df.ctx_on_gpu() == 0 && rows_of(df, rc);
+  if (!cpu_only) {
+    df.cpu_only = false;
+    df.push_ctx(taps[0]);  // (the kernels are built)
+    df.reset_ctx();
+    push_metal = ms_of(push_each) / POSITIONS;
+    if (df.ctx_on_gpu() != WINDOW) fprintf(stderr, "METAL FAIL: push_ctx fell back to the CPU\n"), ok = false;
+    ok &= rows_of(df, rm) && same_rows("metal push_ctx vs cpu push_ctx", rc, rm, CTX_TOL);
+    df.reset_ctx();
+    df.push_ctx(taps.data(), 3);
+    df.push_ctx(nullptr, 0);
+    push_metal8 = ms_of([&] { for (int i = 3; i < POSITIONS; i += 8) df.push_ctx(taps.data() + i, 8); }) / (POSITIONS - 3);
+    Rows rb;
+    ok &= df.ctx_on_gpu() == WINDOW && rows_of(df, rb) && same_rows("metal push_ctx, 8 at once vs cpu", rc, rb, CTX_TOL);
+    df.reset_ctx();
+    df.push_ctx(taps.data(), POSITIONS);
+    ok &= df.ctx_on_gpu() == WINDOW && rows_of(df, rb) && same_rows("metal push_ctx, all at once vs cpu", rc, rb, CTX_TOL);
+  }
+  // the nets' context: positions alike but for a fifth of their size. (Over a window of noise the net is ill-conditioned: taps
+  // moved by 1e-4 of their size move the CPU's own confidences by up to 5e-2, so it could tell nothing about a backend.)
+  std::vector<float> tap_net(tap.size());
+  std::vector<const float*> taps_net;
+  for (float& v : tap_net) v = 0.05f * (1 + 0.2f * nd(rng));
+  for (int i = 0; i < POSITIONS; i++) taps_net.push_back(tap_net.data() + (size_t)i * df.n_tap * H);
+  auto context = [&](bool cpu) {
+    df.reset_ctx();
+    df.cpu_only = cpu;
+    for (const float* t : taps_net) df.push_ctx(t);
+  };
+  context(true);
   const Result ref = run(true, false), cpu_n = run(true, true);
-  bool ok = ref.ok && cpu_n.ok && same("cpu head_n vs cpu head", ref, cpu_n, CONF_TOL_SAME);
+  ok = ok && ref.ok && cpu_n.ok && same("cpu head_n vs cpu head", ref, cpu_n, CONF_TOL_SAME);
   double metal_ms = -1;
   if (!cpu_only) {
+    const Result up = run(false, true);  // Metal's net on the CPU's context, sent to the ring
+    ok &= up.ok && up.gpu && df.ctx_on_gpu() == WINDOW && same("metal net, cpu ctx vs cpu", ref, up, CONF_TOL_CROSS);
+    context(false);
     const Result gpu = run(false, false), gpu_n = run(false, true);
     if (!gpu.gpu || !gpu_n.gpu) {  // (run() falls back to the CPU: never a pass that compared the CPU with itself)
       fprintf(stderr, "METAL FAIL: a run fell back to the CPU (DMENG_DFLASH_CPU=1 checks the CPU alone)\n");
@@ -123,7 +235,50 @@ int main(int argc, char** argv) {
     ok &= same("metal head vs cpu head", ref, gpu, CONF_TOL_CROSS);
     ok &= same("metal head_n vs metal head", gpu, gpu_n, CONF_TOL_SAME);
     metal_ms = std::min(gpu.min_ms, gpu_n.min_ms);
+    const Result down = run(true, true);  // and the other way
+    ok &= down.ok && !down.gpu && same("cpu net, metal ctx vs cpu", ref, down, CONF_TOL_CROSS);
   }
+  // ---- the cost rule
+  df.cpu_only = cpu_only;
+  df.prefetch = nullptr;
+  df.head_n = [&](const float*, int m, int32_t* ids, float* conf) {
+    for (int i = 0; i < m; i++) ids[i] = 1, conf[i] = 0.9f;
+    return m;
+  };
+  dm::Draft d;
+  for (int i = 0; i < 3; i++) df.propose({1}, 7, d);
+  const double rms = df.run_ms();
+  constexpr int N = 1200;
+  const Sim bad = simulate(df, rms, 3 * rms, -1, N);    // declined every time, each run as dear as a plain step
+  const double g_bad = df.expected_gain();
+  const Sim lose = simulate(df, 4 * rms, 9 * rms, 0, N);  // verified, nothing kept
+  const Sim win = simulate(df, 20 * rms, 30 * rms, 4, N);  // 5 tokens for 1.6 steps
+  const double g_win = df.expected_gain();
+  const bool earlier = !df.ask({1}, g_win * 1.01) && df.ask({1}, g_win * 0.5);
+  df.adaptive = false;
+  const Sim fixed = simulate(df, rms, 3 * rms, -1, 100);
+  df.adaptive = true;
+  df.restart();
+  df.est = [](int) { return -1.0; };
+  const bool cold = !df.ask({1}, 0);  // no plain step measured yet
+  const bool rule = bad.runs <= 40 && bad.longest_rest >= 256 && bad.slowdown < 1.06 && lose.runs <= 40 && lose.slowdown < 1.10 && win.longest_rest == 0 &&
+                    win.slowdown < 0.6 && earlier && fixed.runs == 100 && cold;
+  printf("cost rule over %d tokens: declined runs=%ld time=%.3fx, rejected runs=%ld time=%.3fx, kept runs=%ld time=%.3fx, not adaptive runs=%ld/100, "
+         "expected gain %.2f / %.2f, earlier offer first=%d, cold=%d %s\n", N, bad.runs, bad.slowdown, lose.runs, lose.slowdown, win.runs, win.slowdown,
+         fixed.runs, g_bad, g_win, earlier, cold, rule ? "ok" : "FAIL");
+  ok &= rule;
+  // a rest keeps the taps and projects them before the next run: the same window
+  df.est = [&](int n) { return n <= 1 ? 1e-3 : 1.0; };  // (every run loses)
+  dm::DraftCtl ctl;
+  std::vector<int32_t> hist{1};
+  while (!df.resting()) df.ask(hist, 0), df.propose(hist, 7, d), df.outcome(ctl, 0, 1, false, 0, 1), hist.push_back(1);
+  df.reset_ctx();
+  const double push_rest = ms_of(push_each) / POSITIONS;
+  const bool kept = df.ctx_on_gpu() == 0;
+  Rows rr;
+  ok &= kept && rows_of(df, rr) && df.ctx_on_gpu() == (cpu_only ? 0 : WINDOW) && same_rows("push_ctx while resting vs cpu", rc, rr, cpu_only ? 0 : CTX_TOL);
+  printf("push_ctx ms per token: cpu %.3f, metal %.3f, metal by 8 %.3f, resting %.4f; metal/cpu run (net only, %d positions of context) %.2f ms\n", push_cpu,
+         push_metal, push_metal8, push_rest, WINDOW, rms);
   printf("ids[0]");
   for (int i = 0; i < n; i++) printf(" %d:%.4f", ref.ids[i], ref.conf[i]);
   printf("\n%s backends=%s layers=%d H=%d block=%d bytes=%zu tok0=%d cpu_min_ms=%.2f metal_min_ms=%.2f\n", ok ? "DFLASH_CPP_PASS" : "DFLASH_CPP_FAIL",

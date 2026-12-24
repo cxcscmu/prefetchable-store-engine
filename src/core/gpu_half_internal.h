@@ -115,6 +115,12 @@ struct HImpl {
     std::vector<id<MTLCommandBuffer>> cbs;
     std::vector<id<MTLBuffer>> keep;
   } moe;
+  struct DFlash {  // the DFlash drafter's context ring [L][k, v][cap][H] (fp32), then a push's workspace, in one buffer
+    id<MTLBuffer> b = nil;
+    int L = 0, n_tap = 0, H = 0, cap = 0;
+    size_t tap = 0, ctx = 0, nx = 0, nw = 0;  // [n][n_tap H] half; [n][H] fp32; [L][n][H] half; [L][H] fp32
+    size_t row(int l, bool v, int slot) const { return (((size_t)l * 2 + v) * cap + slot) * H * 4; }
+  } df;
   struct Dec {  // Persistent Single-CB decode/verify workspace & encoder
     id<MTLBuffer> st = nil, jb = nil, tt = nil, cbuf = nil;
     size_t st_cap = 0, jb_cap = 0, tt_cap = 0, cbuf_cap = 0;
@@ -199,9 +205,9 @@ struct HImpl {
   int push(const Weight& g, const Weight* u, int wbi, int R, int n, int mode, int var) {
     const uint8_t* B = wb[wbi].base;
     HJob j{};
-    if (g.kind == Weight::BF16 || g.kind == Weight::F32) {
+    if (g.kind == Weight::BF16 || g.kind == Weight::F16 || g.kind == Weight::F32) {
       j.co = (uint64_t)((const uint8_t*)g.w - B);
-      j.fmt = g.kind == Weight::F32 ? 32 : 16;
+      j.fmt = g.kind == Weight::F32 ? 32 : g.kind == Weight::F16 ? 15 : 16;
     } else {
       j.co = (uint64_t)(g.c - B);
       j.so = g.s ? (uint64_t)((const uint8_t*)g.s - B) : 0;

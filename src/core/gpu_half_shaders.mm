@@ -1055,16 +1055,21 @@ kernel void df_silu_mul(device uchar* st [[buffer(0)]], constant DFSiluP& p [[bu
   ((device half*)(st + p.out_h))[(ulong)w * p.n + r] = half((gv / (1.0f + exp(-gv))) * uv);
 }
 
-struct DFAttnP { uint W, S, H, NH, hd, ld; float inv_hd; uint pad; ulong q, kw, vw, ck, cv, att_h; };
-kernel void df_rope_attn(device uchar* st [[buffer(0)]], constant DFAttnP& p [[buffer(1)]],
+// The context's keys and values: rows of the ring at ck, cv in ctx, the oldest of the S at slot `start` of `cap`
+struct DFAttnP { uint W, S, H, NH, hd, ld; float inv_hd; uint start, cap, pad; ulong q, kw, vw, ck, cv, att_h; };
+inline ulong df_slot(uint j, constant DFAttnP& p) {
+  const uint s = p.start + j;
+  return (ulong)(s < p.cap ? s : s - p.cap);
+}
+kernel void df_rope_attn(device uchar* st [[buffer(0)]], constant DFAttnP& p [[buffer(1)]], device const uchar* ctx [[buffer(2)]],
                          uint2 tgi [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]],
                          uint sg [[simdgroup_index_in_threadgroup]], uint ln [[thread_index_in_simdgroup]]) {
   const uint w = tgi.x, h = tgi.y, half_d = p.hd / 2u, KV = p.S + p.W;
   device const float* q = (device const float*)(st + p.q) + (ulong)w * p.ld + h * p.hd;
   device const float* kw_b = (device const float*)(st + p.kw) + h * p.hd;
   device const float* vw_b = (device const float*)(st + p.vw) + h * p.hd;
-  device const float* ck_b = (device const float*)(st + p.ck) + h * p.hd;
-  device const float* cv_b = (device const float*)(st + p.cv) + h * p.hd;
+  device const float* ck_b = (device const float*)(ctx + p.ck) + h * p.hd;
+  device const float* cv_b = (device const float*)(ctx + p.cv) + h * p.hd;
   threadgroup float qrot[256];
   threadgroup float sc[80];
   threadgroup float red[4];
@@ -1078,7 +1083,7 @@ kernel void df_rope_attn(device uchar* st [[buffer(0)]], constant DFAttnP& p [[b
   float mx = -1e30f;
   for (uint j = 0; j < KV; j++) {
     const bool is_c = j < p.S;
-    device const float* kj = is_c ? (ck_b + (ulong)j * p.H) : (kw_b + (ulong)(j - p.S) * p.ld);
+    device const float* kj = is_c ? (ck_b + df_slot(j, p) * p.H) : (kw_b + (ulong)(j - p.S) * p.ld);
     const uint pos_j = j;
     float dot = 0.0f;
     for (uint i = tid; i < half_d; i += 128u) {
@@ -1110,7 +1115,7 @@ kernel void df_rope_attn(device uchar* st [[buffer(0)]], constant DFAttnP& p [[b
   for (uint i = tid; i < p.hd; i += 128u) {
     float acc = 0.0f;
     for (uint j = 0; j < KV; j++) {
-      device const float* vj = (j < p.S) ? (cv_b + (ulong)j * p.H) : (vw_b + (ulong)(j - p.S) * p.ld);
+      device const float* vj = (j < p.S) ? (cv_b + df_slot(j, p) * p.H) : (vw_b + (ulong)(j - p.S) * p.ld);
       acc = fma(sc[j] * inv, vj[i], acc);
     }
     ow[i] = half(acc);

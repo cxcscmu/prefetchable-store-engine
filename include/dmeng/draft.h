@@ -73,6 +73,7 @@ class DraftSource {
   // the controller weighs this source's drafts against a plain step's whole time (compute, waits and run-ahead; false:
   // compute and waits, the earlier rule)
   virtual bool whole_plain() const { return false; }
+  virtual bool resting() const { return false; }  // ask() said no because the source is backed off
   bool timed = false;  // its proposal time is left out of the controller's pass costs (a source that runs a model part)
 };
 
@@ -301,6 +302,7 @@ struct DraftOpts {
   bool lookup = true;         // the lookup source (off: only the skeleton and the extra sources draft)
   bool gate = true;           // the cost model from per-pass counters (WidthStat); off: the cost ratio table alone (the earlier rule)
   double margin = 0.05;       // a draft runs only when its estimated time per token beats a plain step's by this share
+  double neural_margin = 0;   // added to margin for the sources that run a model part (timed): DraftSession's small-cache guard
   bool copy_free = true;      // copy drafts (the lookup) are not rationed once they are being kept (Drafter::step)
   double copy_keep = 0.75;    // ... share of its recent drafts kept from which they count as being kept
 };

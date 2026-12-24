@@ -18,6 +18,7 @@ struct DraftSessionOpts {
   double head_thr = -1;       // the model's draft head; -1: its rule's default (0.9; under the cost rule 0)
   int head_backoff0 = 32, head_backoff_max = 256;
   bool head_exact = false, head_q8 = true;
+  double tight_cache_gb = 1.5;  // an expert cache under this: the neural drafters' memory is weighed against it (guard_memory)
   bool comp_ram = false;      // comp: stop at the first predicted miss
   std::string light_path, light_dump;  // LightHeadSource
   bool light_q8 = true, light_backoff = true;
@@ -55,6 +56,11 @@ class DraftSession {
   int light_li = -1;         // LightHeadSource's position in the last pass (-1: a single step), kept by the front end's target
   double head_load_s = 0;
   std::string cost_err;      // the cost file could not be read (the prior is in force)
+
+ private:
+  // The drafters' weights take memory the expert cache could have. Under tight_cache_gb a neural draft must gain that share of
+  // the cache more (10% to 50%) before it runs, and the trade is logged; with the cost model off it is only logged.
+  void guard_memory(Model& M, Core& C, const DraftSessionOpts& o);
 };
 
 }  // namespace dm

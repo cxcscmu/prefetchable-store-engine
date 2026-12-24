@@ -673,6 +673,199 @@ static int head_argmax_check() {
   return fail;
 }
 
+// ---- the DFlash drafter: dflash_push_ctx into the context ring and dflash_forward over it, a tiny random net in fp64 beside them
+static int dflash_kernels_check() {
+  constexpr int L = 2, NT = 3, H = 256, NH = 4, HD = H / NH, I = 512, CAP = 16, U = 320;
+  int fail = 0;
+  for (Weight::Kind kind : {Weight::AFF8, Weight::F16}) {
+    std::mt19937 rng(5);
+    std::normal_distribution<float> nd(0.f, 1.f);
+    const size_t nb = (size_t)16 << 20;
+    uint8_t* reg = region(nb);
+    auto gp = std::make_unique<GpuHalf>();
+    GpuHalf& g = *gp;
+    if (!reg || !g.init() || !g.wrap(reg, nb)) return printf("{\"dflash\":\"no gpu\",\"ok\":false}\n"), 1;
+    size_t off = 0;
+    using Vec = std::vector<double>;
+    struct M {
+      Weight w;
+      Vec v;  // its values
+      Vec mul(const Vec& x) const {
+        Vec y(w.rows, 0.0);
+        for (int r = 0; r < w.rows; r++)
+          for (int k = 0; k < w.cols; k++) y[r] += v[(size_t)r * w.cols + k] * x[k];
+        return y;
+      }
+    };
+    auto mat = [&](int R, int K) {
+      M m;
+      if (kind == Weight::F16) {
+        m.w.kind = kind, m.w.rows = R, m.w.cols = K, m.w.w = reg + off;
+        for (size_t i = 0; i < (size_t)R * K; i++) ((_Float16*)(reg + off))[i] = (_Float16)(nd(rng) / std::sqrt((float)K));
+        off += ((size_t)R * K * 2 + 255) & ~size_t(255);
+      } else {
+        off += make_kind(reg + off, kind, R, K, rng, m.w);
+        for (int i = 0; i < R * (K / 64); i++) ((_Float16*)m.w.s)[i] *= 4, ((_Float16*)m.w.b)[i] *= 4;  // (so the layers weigh in the sum)
+      }
+      for (int r = 0; r < R; r++)
+        for (int k = 0; k < K; k++) m.v.push_back(kind == Weight::F16 ? (double)((const _Float16*)m.w.w)[(size_t)r * K + k] : wv(m.w, r, k));
+      return m;
+    };
+    auto vec = [&](int n) {
+      std::vector<float> v(n);
+      for (float& x : v) x = 1.f + 0.3f * nd(rng);
+      return v;
+    };
+    auto norm = [&](const Vec& x, const std::vector<float>& w) {
+      double ss = 0;
+      for (double a : x) ss += a * a;
+      Vec y(x);
+      for (size_t i = 0; i < y.size(); i++) y[i] *= w[i] / std::sqrt(ss / (double)x.size() + 1e-6);
+      return y;
+    };
+    struct Lay {
+      std::vector<float> n1, n2;
+      M q, k, v, o, g, u, d;
+    } lay[L];
+    const M tp = mat(H, NT * H);
+    std::vector<GpuHalf::DFlashLayerW> gl;
+    for (Lay& y : lay) {
+      y.n1 = vec(H), y.n2 = vec(H);
+      y.q = mat(H, H), y.k = mat(H, H), y.v = mat(H, H), y.o = mat(H, H), y.g = mat(I, H), y.u = mat(I, H), y.d = mat(H, I);
+      gl.push_back({y.n1.data(), y.n2.data(), &y.q.w, &y.k.w, &y.v.w, &y.o.w, &y.g.w, &y.u.w, &y.d.w});
+    }
+    const M un = mat(U, H);
+    const std::vector<float> nf = vec(H);
+    auto rel = [](const Vec& a, const float* b) {
+      double d = 0, s = 0;
+      for (size_t i = 0; i < a.size(); i++) d += (a[i] - b[i]) * (a[i] - b[i]), s += a[i] * a[i];
+      return std::sqrt(d / s);
+    };
+
+    // 40 positions, one of them far past fp16's range and one tiny; pushed 1 .. 8 at once, the ring wrapping
+    constexpr int P = 40;
+    std::vector<std::vector<float>> tap(P);
+    std::vector<const float*> tpp;
+    std::vector<std::array<std::array<Vec, 2>, L>> kv(P);
+    for (int p = 0; p < P; p++) {
+      for (int i = 0; i < NT * H; i++) tap[p].push_back(nd(rng) * (p == P - 4 ? 3e5f : p == P - 6 ? 3e-3f : 8.f));
+      tpp.push_back(tap[p].data());
+      const Vec c = tp.mul(Vec(tap[p].begin(), tap[p].end()));
+      for (int l = 0; l < L; l++) {
+        const Vec n = norm(c, lay[l].n1);
+        kv[p][l] = {lay[l].k.mul(n), lay[l].v.mul(n)};
+      }
+    }
+    const size_t row = (size_t)H * 4;
+    bool ran = g.dflash_ctx_row(0, false, 0) == nullptr && !g.dflash_push_ctx(0, 1, tpp.data(), tp.w, gl.data());  // (no ring yet)
+    ran = ran && g.dflash_ctx_init(L, NT, H, CAP);
+    auto put = [&](int p, int n) { return g.dflash_push_ctx(p % CAP, n, tpp.data() + p, tp.w, gl.data()); };
+    double err = 0;
+    bool others = true;
+    std::vector<float> before((size_t)L * 2 * CAP * H);
+    auto ring = [&] { return ran ? g.dflash_ctx_row(0, false, 0) : before.data(); };
+    for (int p = 0, n = 1; p < P; n = n % 8 + 1) {
+      const int m = std::min({n, P - p, CAP - p % CAP});
+      std::memcpy(before.data(), ring(), before.size() * 4);
+      ran = ran && put(p, m);
+      for (int l = 0; l < L; l++)
+        for (int v = 0; v < 2; v++)
+          for (int s = 0; s < CAP; s++) {
+            const float* r = g.dflash_ctx_row(l, v != 0, s);
+            const int at = s - p % CAP;
+            if (!ran) continue;
+            if (at >= 0 && at < m) err = worst(err, rel(kv[p + at][l][v], r));
+            else others = others && !std::memcmp(r, before.data() + (r - ring()), row);  // (the other slots as they were)
+          }
+      p += m;
+    }
+    std::memcpy(before.data(), ring(), before.size() * 4);
+    for (int p = P - CAP; p < P; p++) ran = ran && put(p, 1);
+    const bool same = ran && !std::memcmp(before.data(), ring(), before.size() * 4);  // one at a time: the same bits
+    const bool refused = !g.dflash_push_ctx(0, 9, tpp.data(), tp.w, gl.data()) && !g.dflash_push_ctx(CAP - 1, 2, tpp.data(), tp.w, gl.data()) &&
+                         !g.dflash_ctx_row(L, false, 0) && !g.dflash_ctx_row(0, false, CAP) && !std::memcmp(before.data(), ring(), before.size() * 4);
+    bool ok = ran && same && others && refused && err < 3e-3;
+    fail += !ok;
+    printf("{\"dflash_push_ctx\":\"%s\",\"ran\":%s,\"err_rel\":%.2e,\"n8_n1_identical\":%s,\"other_slots_kept\":%s,\"refused\":%s,\"ok\":%s}\n",
+           kind == Weight::F16 ? "F16" : "AFF8", ran ? "true" : "false", err, same ? "true" : "false", others ? "true" : "false", refused ? "true" : "false", ok ? "true" : "false");
+
+    // W positions after the last S: the ring from the pushes, or rows written into it (a context computed on the CPU)
+    struct F {
+      int W, S, pos;
+      bool wrote;
+    } cases[] = {{1, 5, 5, false}, {2, 16, 40, false}, {3, 0, 0, false}, {5, 11, 40, false}, {8, 16, 40, false}, {8, 7, 23, true}, {12, 16, 40, false}};
+    for (const F& f : cases) {
+      if (f.pos != P && ran)
+        for (int p = std::max(0, f.pos - CAP); p < f.pos; p++) {
+          if (!f.wrote) ran = ran && put(p, 1);
+          else
+            for (int l = 0; l < L; l++)
+              for (int v = 0; v < 2; v++)
+                for (int i = 0; i < H; i++) g.dflash_ctx_row(l, v != 0, p % CAP)[i] = (float)kv[p][l][v][i];
+        }
+      std::vector<float> x((size_t)f.W * H), nx(x.size(), NAN), ul((size_t)f.W * U, NAN);
+      for (float& v : x) v = nd(rng);
+      const bool r = ran && g.dflash_forward(L, f.W, f.S, H, NH, I, x.data(), gl.data(), f.pos, nf.data(), &un.w, U, nx.data(), ul.data());
+      std::vector<Vec> h(f.W);
+      for (int w = 0; w < f.W; w++) h[w].assign(x.begin() + w * H, x.begin() + (w + 1) * H);
+      auto rope = [&](Vec& a, int pos) {
+        for (int n = 0; n < NH; n++)
+          for (int i = 0; i < HD / 2; i++) {
+            const double t = pos * std::pow(10000.0, -2.0 * i / HD), c = std::cos(t), s = std::sin(t);
+            double &u = a[n * HD + i], &v = a[n * HD + i + HD / 2];
+            const double u0 = u;
+            u = u0 * c - v * s, v = v * c + u0 * s;
+          }
+      };
+      for (int l = 0; l < L; l++) {
+        const Lay& y = lay[l];
+        std::vector<Vec> q, k, v;
+        for (int j = 0; j < f.S; j++) k.push_back(kv[f.pos - f.S + j][l][0]), v.push_back(kv[f.pos - f.S + j][l][1]), rope(k.back(), j);
+        for (int w = 0; w < f.W; w++) {
+          const Vec n = norm(h[w], y.n1);
+          q.push_back(y.q.mul(n)), k.push_back(y.k.mul(n)), v.push_back(y.v.mul(n));
+          rope(q.back(), f.S + w), rope(k.back(), f.S + w);
+        }
+        for (int w = 0; w < f.W; w++) {
+          Vec a(H, 0.0);
+          for (int n = 0; n < NH; n++) {
+            Vec s;
+            double mx = -INFINITY, z = 0;
+            for (const Vec& kj : k) {
+              double d = 0;
+              for (int i = 0; i < HD; i++) d += q[w][n * HD + i] * kj[n * HD + i];
+              s.push_back(d / std::sqrt((double)HD)), mx = std::max(mx, s.back());
+            }
+            for (double& e : s) z += e = std::exp(e - mx);
+            for (size_t j = 0; j < s.size(); j++)
+              for (int i = 0; i < HD; i++) a[n * HD + i] += s[j] / z * v[j][n * HD + i];
+          }
+          const Vec o = y.o.mul(a);
+          for (int i = 0; i < H; i++) h[w][i] += o[i];
+          const Vec n = norm(h[w], y.n2), gt = y.g.mul(n), up = y.u.mul(n);
+          Vec m(I);
+          for (int i = 0; i < I; i++) m[i] = gt[i] / (1 + std::exp(-gt[i])) * up[i];
+          const Vec d = y.d.mul(m);
+          for (int i = 0; i < H; i++) h[w][i] += d[i];
+        }
+      }
+      double ex = 0, eu = 0;
+      for (int w = 0; w < f.W; w++) {
+        const Vec n = norm(h[w], nf);
+        ex = worst(ex, rel(n, nx.data() + w * H)), eu = worst(eu, rel(un.mul(n), ul.data() + w * U));
+      }
+      ok = r && ex < 1e-2 && eu < 1e-2;
+      fail += !ok;
+      printf("{\"dflash_forward\":\"%s\",\"W\":%d,\"ctx\":%d,\"pos\":%d,\"ctx_from\":\"%s\",\"ran\":%s,\"err_rel\":%.2e,\"union_err\":%.2e,\"ok\":%s}\n",
+             kind == Weight::F16 ? "F16" : "AFF8", f.W, f.S, f.pos, f.wrote ? "cpu" : "push", r ? "true" : "false", ex, eu, ok ? "true" : "false");
+      if (f.pos != P) for (int p = P - CAP; p < P; p++) ran = ran && put(p, 1);
+    }
+    gp.reset();  // (its buffers before their memory)
+    munmap(reg, nb);
+  }
+  return fail;
+}
+
 int main(int argc, char** argv) {
   if (argc > 1 && (std::strcmp(argv[1], "--bench-chain") == 0 || std::strcmp(argv[1], "--bench-bw") == 0)) {
     GpuHalf g;
@@ -2123,6 +2316,7 @@ int main(int argc, char** argv) {
   const auto th = hc::now();
   fail += head_argmax_check();
   fprintf(stderr, "head_argmax_check: %.1f s\n", std::chrono::duration<double>(hc::now() - th).count());
+  fail += dflash_kernels_check();
   fail += ds_model_check();
   printf("{\"pass\":%s}\n", fail ? "false" : "true");
   return fail ? 1 : 0;

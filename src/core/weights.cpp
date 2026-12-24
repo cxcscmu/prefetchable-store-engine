@@ -113,6 +113,9 @@ void mv(const Weight& w, int r0, int r1, const XQ* xq, const float* xf, float* y
     case Weight::BF16:
       for (int r = r0; r < r1; r++) y[r - r0] = dot_bf16((const uint16_t*)w.w + (size_t)r * w.cols, xf, w.cols);
       break;
+    case Weight::F16:
+      for (int r = r0; r < r1; r++) y[r - r0] = dot_f16((const _Float16*)w.w + (size_t)r * w.cols, xf, w.cols);
+      break;
     case Weight::F32: mv_f32((const float*)w.w, w.cols, r0, r1, xf, y); break;
     default: fprintf(stderr, "mv: empty weight\n"); abort();
   }
@@ -745,6 +748,21 @@ float dot_bf16(const uint16_t* w, const float* x, int n) {
     t = t + p;
   }
   for (; i < n; i++) t = __builtin_fmaf(bf16_to_f32(w[i]), x[i], t);
+  return t;
+}
+
+float dot_f16(const _Float16* w, const float* x, int n) {  // fp32 accumulation
+  float32x4_t a0 = vdupq_n_f32(0), a1 = a0, a2 = a0, a3 = a0;
+  int i = 0;
+  for (; i + 16 <= n; i += 16) {
+    const float16x8_t v0 = vld1q_f16((const float16_t*)w + i), v1 = vld1q_f16((const float16_t*)w + i + 8);
+    a0 = vfmaq_f32(a0, vcvt_f32_f16(vget_low_f16(v0)), vld1q_f32(x + i));
+    a1 = vfmaq_f32(a1, vcvt_high_f32_f16(v0), vld1q_f32(x + i + 4));
+    a2 = vfmaq_f32(a2, vcvt_f32_f16(vget_low_f16(v1)), vld1q_f32(x + i + 8));
+    a3 = vfmaq_f32(a3, vcvt_high_f32_f16(v1), vld1q_f32(x + i + 12));
+  }
+  float t = vaddvq_f32(vaddq_f32(vaddq_f32(a0, a1), vaddq_f32(a2, a3)));
+  for (; i < n; i++) t += (float)w[i] * x[i];
   return t;
 }
 

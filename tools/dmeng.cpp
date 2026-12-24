@@ -1396,8 +1396,12 @@ int main(int argc, char** argv) {
       void commit(int a2) override {
         M.commit(S, a2);
         if (li) *li = a2 - 1;
-        if (dfp)
-          for (int i = 0; i < a2; i++) dfp->push_ctx(M.dflash_tap(i));
+        if (dfp) {
+          const float* t[DraftCtl::DMAX];
+          const int n = std::min(a2, DraftCtl::DMAX);
+          for (int i = 0; i < n; i++) t[i] = M.dflash_tap(i);
+          dfp->push_ctx(t, n);
+        }
       }
     } tgt(*M, *S, want);
     tgt.li = &ds.light_li;
@@ -1638,6 +1642,7 @@ int main(int argc, char** argv) {
         hj.insert(hj.size() - 1, ",\"load_s\":" + std::to_string(ds.head_load_s));
         dj.insert(dj.size() - 1, ",\"head\":" + hj);
       }
+      if (ds.dflash()) dj.insert(dj.size() - 1, ",\"dflash\":" + ds.df.stats_json());
       if (!a.draft_light.empty()) dj.insert(dj.size() - 1, ",\"light\":" + ds.lh.stats_json());
       if (a.draft == "comp") dj.insert(dj.size() - 1, ",\"comp\":" + ds.comp.stats_json());
       if (ds.lh.dump) fclose(ds.lh.dump), ds.lh.dump = nullptr;

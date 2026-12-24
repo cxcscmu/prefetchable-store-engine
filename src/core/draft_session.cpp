@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 
@@ -37,7 +38,9 @@ void DraftSession::seed_prefill(Model& M, DFlashSource* df) {
   if (!df) return;
   df->reset_ctx();
   const int n = M.dflash_prefill_count();
-  for (int i = 0; i < n; i++) df->push_ctx(M.dflash_prefill_tap(i));  // (push_ctx skips a null tap)
+  std::vector<const float*> t;
+  for (int i = 0; i < n; i++) t.push_back(M.dflash_prefill_tap(i));  // (push_ctx skips a null tap)
+  df->push_ctx(t.data(), n);
   if (n <= 0) df->push_ctx(M.dflash_tap(-1));
 }
 
@@ -71,6 +74,7 @@ bool DraftSession::init(Model& M, Core& C, const std::string& model_dir, int ctx
       for (int i = 0; i < k; i++) C.cache.name(l, e[i], false, C.ra_reserve);
     };
     df.est = [this](int n) { return dr.est_whole(n); };
+    df.adaptive = dr.o.mode != "fixed" && dr.o.gate;  // (a parity or ablation run drafts every step)
     dr.extra.push_back(&df);
     if (dr.o.max < df.block_len - 1) dr.o.max = std::min(DraftCtl::DMAX - 1, df.block_len - 1);
     fprintf(stderr, "dmeng: loaded DFlash %s (%dx%d, block=%d, %.1f MB)\n", o.dflash_path.c_str(), df.n_layers, df.H, df.block_len,
@@ -103,9 +107,25 @@ bool DraftSession::init(Model& M, Core& C, const std::string& model_dir, int ctx
 
   dr.init(mi.family, dr.o.early > 0 ? &C : nullptr, draft_cost_prior(model_dir));
   dr.reads = &C;
+  guard_memory(M, C, o);
   struct stat sb;
   if (!o.cost_file.empty() && stat(o.cost_file.c_str(), &sb) == 0) dr.load_cost(o.cost_file, cost_err);
   return true;
+}
+
+void DraftSession::guard_memory(Model& M, Core& C, const DraftSessionOpts& o) {
+  const double cache = (double)C.cache.budget_bytes();
+  const double nb = (double)((dflash() ? df.weight_bytes() : 0) + (o.light_path.empty() ? 0 : lh.weight_bytes()) + (has_head() ? M.draft_head_bytes() : 0));
+  if (nb <= 0 || cache <= 0 || cache >= o.tight_cache_gb * 1e9) return;
+  const double share = nb / cache;
+  const bool ruled = dr.o.mode != "fixed" && dr.o.gate;
+  if (ruled) {
+    dr.o.neural_margin = std::min(0.5, std::max(0.1, share));
+    df.min_gain = 1 + dr.o.neural_margin;
+  }
+  fprintf(stderr, "dmeng: small expert cache (%.2f GB): the draft model's %.0f MB are %.0f%% of it; %s\n", cache / 1e9, nb / 1e6, 100 * share,
+          ruled ? ("a neural draft runs only when expected to gain " + std::to_string((int)std::lround(100 * (dr.o.margin + dr.o.neural_margin))) + "%").c_str()
+                : "drafting every step as asked (the cost model is off)");
 }
 
 }  // namespace dm

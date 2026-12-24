@@ -164,8 +164,12 @@ struct PrefixTarget : DraftTarget {
   const float* logits_at(int i) const override { return pc.logits_at(i); }
   void commit(int a) override {
     pc.commit(a);
-    if (dfp && mp)
-      for (int i = 0; i < a; i++) dfp->push_ctx(mp->dflash_tap(i));
+    if (dfp && mp) {
+      const float* t[DraftCtl::DMAX];
+      a = std::min(a, DraftCtl::DMAX);
+      for (int i = 0; i < a; i++) t[i] = mp->dflash_tap(i);
+      dfp->push_ctx(t, a);
+    }
   }
 };
 

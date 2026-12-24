@@ -976,6 +976,7 @@ int Drafter::step(DraftTarget& T, const std::vector<int32_t>& hist, int vocab, i
   int bs = -1, L = 0;
   double t_timed = 0;                        // proposal ms of the timed sources (left out of the pass costs)
   std::vector<std::array<double, 3>> asked;  // (source, chosen length, gain) of each source that proposed
+  bool rested = false;                       // a source sat this step out, backed off
   double bg = 0;  // the best offer's value (expected tokens per estimated ms over a plain step's)
   if (on() && budget > 1) {
     const int maxL = std::min(o.max, budget - 1);
@@ -984,7 +985,10 @@ int Drafter::step(DraftTarget& T, const std::vector<int32_t>& hist, int vocab, i
     for (int s = 0; s < (int)srcs_.size(); s++) {
       if (srcs_[s] == &skeleton && skeleton.empty()) continue;
       if (srcs_[s] == &lookup && !o.lookup) continue;
-      if (!srcs_[s]->ask(hist, bs >= 0 && bl > 0 ? bg : 0)) continue;
+      if (!srcs_[s]->ask(hist, bs >= 0 && bl > 0 ? bg : 0)) {
+        rested |= srcs_[s]->resting();
+        continue;
+      }
       auto tp = std::chrono::steady_clock::now();
       const bool got = srcs_[s]->propose(hist, maxL, cand) && !cand.toks.empty();
       if (srcs_[s]->timed) t_timed += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tp).count();
@@ -1004,7 +1008,7 @@ int Drafter::step(DraftTarget& T, const std::vector<int32_t>& hist, int vocab, i
           const double v = tk > 0 ? ctl.expected(s, cand, k) * t1 / tk : 0;
           if (v > best) best = v, l = k;
         }
-        if (best < 1 + o.margin) l = 0;
+        if (best < 1 + o.margin + (srcs_[s]->timed ? o.neural_margin : 0)) l = 0;
         // exploration: every 6th pass that follows a fully kept one runs two drafts more than the estimate chose, so the
         // fitted lines see more than one width (a run of equal passes leaves the slope to the prior)
         if (l > 0 && l < Lm && last_full_ && ++explore_ % 6 == 0 && probe_ok(2)) l = std::min(Lm, l + 2), explored++, gamble_ = true;
@@ -1065,6 +1069,9 @@ int Drafter::step(DraftTarget& T, const std::vector<int32_t>& hist, int vocab, i
       }
     }
   }
+  // the steps a source rests count towards the probe interval: its offers alone, a few between backoffs, would never reach it,
+  // and a source whose passes were never measured (a pessimistic prior) could not show they pay
+  if (rested && bs < 0 && o.gate && !ctl.fixed) ctl.since_probe = std::min<long>(ctl.since_probe + 1, std::max(0, ctl.probe_every - 1));
   const long p = T.pos();
   // early names: for a pass, its positions and `early` past them (the next pass's); for a plain step, only when a probe is
   // due next: the next positions of the copied span, so the probe finds its drafted position's experts read, as a pass in
@@ -1197,7 +1204,7 @@ std::string Drafter::stats_json() const {
      << "},\"cost_ratio\":[";
   for (int k = 1; k <= DraftCtl::DMAX; k++) o2 << (k > 1 ? "," : "") << ctl.rr[k];
   o2 << "],\"one_position_ms\":" << ctl.c1 << ",\"ms_per_step\":" << ms_steps / std::max<long>(1, steps);
-  o2 << ",\"model\":{\"on\":" << (o.gate ? "true" : "false") << ",\"margin\":" << o.margin << ",\"plain_compute_ms\":" << c1
+  o2 << ",\"model\":{\"on\":" << (o.gate ? "true" : "false") << ",\"margin\":" << o.margin << ",\"neural_margin\":" << o.neural_margin << ",\"plain_compute_ms\":" << c1
      << ",\"plain_wait_ms\":" << ws[1].wait << ",\"plain_mb_urgent\":" << ws[1].urg << ",\"widths\":[";
   bool first = true;
   for (int k = 1; k <= DraftCtl::DMAX; k++) {

@@ -252,6 +252,7 @@ void run_rows_n(Pool& pool, const JobN* jobs, int nj, int chunk, bool ref = fals
 
 // ---------------------------------------------------------------------------------------------- numerics
 float dot_bf16(const uint16_t* w, const float* x, int n);
+float dot_f16(const _Float16* w, const float* x, int n);
 // rmsnorm's factor 1 / rms(x) of N rows (row s: x[s], len elements): each row's sum of squares in double, in order, the
 // scale in float. A sum is a chain of dependent adds; the N rows' chains run side by side, so N factors take about the
 // time of one, each the same bits as alone.

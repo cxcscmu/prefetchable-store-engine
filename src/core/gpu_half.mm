@@ -572,7 +572,7 @@ bool GpuHalf::gdn(Pool& pool, int n, int NKH, int NVH, int DK, int DV, float* S,
 size_t GpuHalf::buffer_bytes() const {
   if (!impl) return 0;
   const HImpl& g = *(const HImpl*)impl;
-  return g.st_cap + g.jb_cap + g.tt_cap;
+  return g.st_cap + g.jb_cap + g.tt_cap + (g.df.b ? (size_t)g.df.b.length : 0);
 }
 
 void GpuHalf::trim() {
