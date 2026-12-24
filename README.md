@@ -92,7 +92,7 @@ Measured on **Base M4 16 GB** (`mac` profile, `6.6 GB` expert cache, 3-repeat me
 | **Inkling 2 Mini** | iPhone 15 Plus 6 GB | `1.45 tok/s` CPU / `1.03 tok/s` Metal (`64/64` exact parity) | **`5.76 tok/s`** CPU repeat (`6.12` first arm looped; `3.09 tok/s` Metal `159/159` passes, `0` fallbacks, `0` CPU `i8_experts`) | `2.19 s` prefill, `3.01 s` UI TTFT |
 | **Qwen3.8-Flash-Next 180B** | Base M4 16 GB | `4.3–4.4 tok/s` (`3.0 GB` cache) | `5.9–6.0 tok/s` (`3.0 GB` cache) | Shared `qwen4_exp` Metal prefill & verify |
 
-Source artifacts: [mac_q4_final_2026-12-24.json](results/mac_q4_final_2026-12-24.json), [ios_iphone15_inkling_metal_verified_2026-12-24.json](results/ios_iphone15_inkling_metal_verified_2026-12-24.json), [mac_inkling_metal_2026-12-20.json](results/mac_inkling_metal_2026-12-20.json). Historical Base M4 peak (`39.57 tok/s` `q4m+MTP3+lookup`) is in [mac_q4_metal_2026-12-20.json](results/mac_q4_metal_2026-12-20.json).
+Source artifacts: [mac_q4_final_2026-12-24.json](results/mac_q4_final_2026-12-24.json), [ios_iphone15_inkling_metal_verified_2026-12-24.json](results/ios_iphone15_inkling_metal_verified_2026-12-24.json), [mac_inkling_metal_2026-12-20.json](results/mac_inkling_metal_2026-12-20.json). Historical Base M4 peak (`39.57 tok/s` `q4m+MTP3+lookup`) is in [mac_q4_unified_2026-12-20.json](results/mac_q4_unified_2026-12-20.json).
 
 ### Calibrated workstation projections (simulated)
 
@@ -113,18 +113,22 @@ In standalone routing evaluations on record, the published `fast` presets achiev
 
 Note: ΔNLL on 180B and 510B is higher than `W3_g64` even where KL and top-1 improve, and joint end-to-end KL combining all resident quantizations (`q4`/`q4m`), Metal arithmetic, and experimental levers has not yet been re-evaluated across all combinations.
 
-## How it works (`exact` and `fast`)
+## Unified engine menu (`exact`, `fast`, and experimental levers)
 
-1. **Systems engine (`exact`, lossless relative to selected stored weights):**
+Every model family (`qwen4_moe`, `inkling2_loop`, `qwen4_exp`, `deepseek_v41`), platform (`mac`, `phone`, `phone-small`),
+and front end (`dmeng`, `dmserve`, `PhoneStore`) shares one unified capability menu:
+
+1. **Systems engine (`exact` — lossless relative to selected stored weights):**
    - **Early-routing MoE prefetch:** Lightweight lag-`k` routers (`linear_k2`, `mlp_k2_h512`, `xtok_s47`, `full_k4_h512`) schedule asynchronous NVMe `F_NOCACHE` priority reads ahead of compute, paired with online hazard eviction and an optional spare-memory OS probation tier.
-   - **CPU & Metal kernels (`AFF4`, `AFF8`, `FP8B`, `NVFP4`, `MXFP4`):** Measured Metal-vs-CPU bandwidth probing keeps single-token `exact` decode on the lossless CPU path by default while enabling Metal batched prefill (`prefill.fast=1`) and `hmv_w8` wide verification (`1.20–1.25×` speedup at `W=8` on Base M4).
+   - **CPU & Metal kernels (`AFF4`, `AFF8`, `FP8B`, `NVFP4`, `MXFP4`):** Measured Metal-vs-CPU bandwidth probing (`gpu_decode=-1` default) keeps single-token `exact` decode on the lossless CPU path while enabling Metal batched prefill (`prefill.fast=1`) and `hmv_w8` wide verification (`1.20–1.25×` speedup at `W=8` on Base M4).
    - **Unified drafting & policy (`DraftSession`, `RoutingPolicy`):** `dmeng`, `dmserve`, and the C API share one speculative controller (`lookup`, `MTP`, `DSpark`, `CompDraft`) and one canonical routing policy.
-2. **Research routing (`fast`, routing KL):**
+2. **Research routing (`fast` — cache-aware `RoutingPolicy`):**
    - **Cache-aware `RoutingPolicy`:** Depth-weighted sticky routing (`beta`) reuses resident experts across consecutive steps, while scale-normalized dynamic expert count (`dynk`) trims low-mass tail experts under SSD pressure.
-3. **Experimental levers (opt-in, under active evaluation):**
+3. **Experimental levers (opt-in, under active evaluation) & multi-GPU training:**
    - **Two-plane progressive storage (`tools/repack_2plane`, `DMENG_2PLANE_DIR`):** Splits 4-bit experts into `0%`-payload-bloat coarse/refinement planes (`.tpmap` sidecar). On Qwen4-35B at `3.0 GB` cache, `coarsen_pf` reduced SSD reads by `34%` (`111.3 → 73.7 MB/tok`) and reached `22.37 tok/s` vs `21.51` plain (`+4.0%`, [mac_q4_2plane_recovery_2026-12-24.json](results/mac_q4_2plane_recovery_2026-12-24.json); net-ms savings are estimated from drive busy time and currently net negative in `exact` mode).
    - **`DFlash` block-diffusion drafter (`--dflash`, `DMDF1`):** Passes C++/Metal kernel parity (`dflash_check` on Qwen4, Inkling, 180B) with `7.4 ms` net / `14.2 ms` end-to-end run time on Base M4, gated by `DraftCtl` backoff; live acceptance (`τ=1.30` offline on 180B, low live acceptance on code prompts) does not yet beat plain decoding.
-   - **Residual compensators (`DMC1`) & `MXFP4_MSB2`:** Training and kernel infrastructure are integrated (`train/train_rescomp.py`, `mxfp4_check`), but historical KL evaluations degraded baseline quality (`ResComp`: `0.225→0.458` on 180B, non-finite on Qwen4; `MXFP4_MSB2`: `4.07–4.14` KL on DeepSeek) and require further training before production use.
+   - **Residual compensators (`DMC1`, `DMENG_COMP_PATH`/`DMENG_RESCOMP_PATH`) & `MXFP4_MSB2`:** Training and kernel infrastructure are integrated (`train/train_rescomp.py`, `mxfp4_check`), but historical KL evaluations degraded baseline quality (`ResComp`: `0.225→0.458` on 180B, non-finite on Qwen4; `MXFP4_MSB2`: `4.07–4.14` KL on DeepSeek) and require further training before production use.
+   - **Multi-GPU training pipeline ([train/README.md](train/README.md)):** Covers early prediction routers, temporal cache-sticky router gates (`train/train_sticky_router.py`), residual compensators (`train/train_rescomp.py`), and speculative drafter distillation.
 
 ## Architecture and documentation
 

@@ -551,8 +551,8 @@ to move no bit.
 `bench/run.py` runs a campaign: cells (`cache`, `routers`, `policy`, `approx`, or any flags) crossed with cache sizes,
 prompts and repetitions, the loops nested so each cell's runs are spread through the campaign, every run through a
 guard script (yours; none ships) under `/usr/bin/time -l`, one model process at a time. [bench/README.md](../bench/README.md)
-has the flags and columns. The README's tables follow this protocol (`results/headline/table.py` prints the full tables
-from the run records in `results/headline/runs_final/`; the README's are a shorter selection of them):
+has the flags and columns. The README's tables follow this protocol (`results/headline/table.py` formats tables
+from the canonical JSON run records in `results/`):
 
 - base M4 MacBook Pro, 16 GB, internal SSD, plugged in; one `dmeng` process per run; greedy (`--temp 0`),
   `--ctx 16384`, `--mem mlock`, 8 compute threads, 4 reader threads; 400 generated tokens (160 for

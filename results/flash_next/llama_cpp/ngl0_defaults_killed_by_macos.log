@@ -1,3 +1,0 @@
-CMD: llama-completion -m baseline/gguf/UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf -ngl 0 -c 4096 -n 24 --temp 0 -no-cnv -p The history of the city of Pittsburgh begins with
-0.00.055.453 I llama_completion: llama backend init
-0.00.055.457 I llama_completion: load the model and apply lora adapter, if any

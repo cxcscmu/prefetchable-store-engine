@@ -49,6 +49,7 @@ target_compile_options(dmengcore PRIVATE ${DM_ARCH} ${DM_CONTRACT} -Wall -Wno-un
 # The GPU share of the batched prefill's products (src/core/gpu_gemm.mm, Metal; 8- and 4-bit; exact, see gpu_gemm.h). Built
 # on Apple platforms by default; the code path stays off unless a run asks for it (prefill_gpu_frac / prefill_gpu_experts
 # > 0, dmserve --gpu-frac / --gpu-experts).
+option(DM_BENCHMARKS "build internal kernel microbenchmarks" OFF)
 if(APPLE)
   option(DM_METAL "build the Metal split of the prefill products" ON)
 else()
@@ -76,11 +77,12 @@ if(DM_METAL)
   target_link_libraries(gpu_bw_bench PRIVATE dmengcore)
   target_compile_options(gpu_bw_bench PRIVATE ${DM_ARCH} -Wall)
   target_compile_definitions(gpu_bw_bench PRIVATE DM_METAL=1)
-  # Paper 2 Step 2A: whole-pass & per-layer Metal GPU verify benchmark on Qwen3.8-Flash-Next (180B) shapes
-  add_executable(bench_verify_180b tests/kernels/bench_verify_180b.cpp)
-  target_link_libraries(bench_verify_180b PRIVATE dmengcore)
-  target_compile_options(bench_verify_180b PRIVATE ${DM_ARCH})
-  target_compile_definitions(bench_verify_180b PRIVATE DM_METAL=1)
+  if(DM_BENCHMARKS)
+    add_executable(bench_verify_180b tests/kernels/bench_verify_180b.cpp)
+    target_link_libraries(bench_verify_180b PRIVATE dmengcore)
+    target_compile_options(bench_verify_180b PRIVATE ${DM_ARCH})
+    target_compile_definitions(bench_verify_180b PRIVATE DM_METAL=1)
+  endif()
 endif()
 # A counting build: per-thread instructions and cycles of the pool's work, the main thread's serial work and its
 # spin-waits (macOS thread_selfcounts), printed to stderr at exit when DM_COUNTS is set (see bench/README.md).
@@ -123,23 +125,11 @@ target_compile_options(dmeng_c PRIVATE ${DM_ARCH} -Wall)
 # Spare memory's mechanics on a small store of known bytes, no model (tests/spare_tier/spare_tier_check.cpp)
 add_executable(spare_tier_check tests/spare_tier/spare_tier_check.cpp)
 target_link_libraries(spare_tier_check PRIVATE dmengcore)
-add_executable(spare_tier_bench tests/spare_tier/spare_tier_bench.cpp)  # spare memory's cost to the compute, synthetic store
-target_link_libraries(spare_tier_bench PRIVATE dmengcore)
 # The C API's gate: ids through the C API only (tests/c_api/dm_gate.c)
 enable_language(C)
 add_executable(dm_gate tests/c_api/dm_gate.c)
 target_link_libraries(dm_gate PRIVATE dmeng_c)
 target_compile_options(dm_gate PRIVATE ${DM_ARCH} -Wall)
-
-# SME2 split microbenchmark (tests/kernels/sme_split.cpp): NEON i8mm vs one SME2 thread per cluster vs the split
-add_executable(sme_split tests/kernels/sme_split.cpp)
-target_link_libraries(sme_split PRIVATE dmengcore)
-target_compile_options(sme_split PRIVATE ${DM_ARCH} -Wall)
-
-# Inkling's expert kernels by users per expert (tests/kernels/expert_users.cpp): packed NVFP4 gemm vs multi-vector, MXFP8
-add_executable(expert_users tests/kernels/expert_users.cpp)
-target_link_libraries(expert_users PRIVATE dmengcore)
-target_compile_options(expert_users PRIVATE ${DM_ARCH} -Wall)
 
 # the FP8 block kernels against their definition: dequantised weights bit for bit, multi == one-vector (tests/kernels/fp8b_check.cpp)
 add_executable(fp8b_check tests/kernels/fp8b_check.cpp)
@@ -151,48 +141,12 @@ add_executable(nv_i16_check tests/kernels/nv_i16_check.cpp)
 target_link_libraries(nv_i16_check PRIVATE dmengcore)
 target_compile_options(nv_i16_check PRIVATE ${DM_ARCH} ${DM_CONTRACT} -Wall)
 
-# one decode position of the 35B's 4-bit expert kernel: NEON against streaming SVE on the SME units, alone and together
-add_executable(spinner tests/kernels/spinner.cpp)  # a co-runner for load tests
-
-# the engine's expert step on real records, its losses against streaming taken out one at a time (tests/kernels/bench_kmulti_step.cpp)
-add_executable(bench_kmulti_step tests/kernels/bench_kmulti_step.cpp)
-target_link_libraries(bench_kmulti_step PRIVATE dmengcore)
-target_compile_options(bench_kmulti_step PRIVATE ${DM_ARCH} ${DM_CONTRACT} -Wall)
-
-# Inkling's decode expert kernels and candidate rewrites on real records (tests/kernels/bench_kmulti_nv.cpp)
-add_executable(bench_kmulti_nv tests/kernels/bench_kmulti_nv.cpp)
-target_link_libraries(bench_kmulti_nv PRIVATE dmengcore)
-target_compile_options(bench_kmulti_nv PRIVATE ${DM_ARCH} ${DM_CONTRACT} -Wall)
-
-# a verify pass's products over n = 1..8 positions per kernel, Qwen4-35B-A3B's shapes (tests/kernels/bench_vmulti.cpp)
-add_executable(bench_vmulti tests/kernels/bench_vmulti.cpp)
-target_link_libraries(bench_vmulti PRIVATE dmengcore)
-target_compile_options(bench_vmulti PRIVATE ${DM_ARCH} ${DM_CONTRACT} -Wall)
-
-# the in-memory 8-bit matrices' decode fork-joins, Flash-Next's shapes beside the 35B's (tests/kernels/bench_mats.cpp)
-add_executable(bench_mats tests/kernels/bench_mats.cpp)
-target_link_libraries(bench_mats PRIVATE dmengcore)
-target_compile_options(bench_mats PRIVATE ${DM_ARCH} ${DM_CONTRACT} -Wall)
-
-# the decode's norms one row at a time against side by side (rmsnorm_n), the bits checked first (tests/kernels/bench_norms.cpp)
-add_executable(bench_norms tests/kernels/bench_norms.cpp)
-target_link_libraries(bench_norms PRIVATE dmengcore)
-target_compile_options(bench_norms PRIVATE ${DM_ARCH} ${DM_CONTRACT} -Wall)
-
-add_executable(bench_kmulti_sme4 tests/kernels/bench_kmulti_sme4.cpp)
-target_link_libraries(bench_kmulti_sme4 PRIVATE dmengcore)
-target_compile_options(bench_kmulti_sme4 PRIVATE ${DM_ARCH} ${DM_CONTRACT} -Wall)
-
-# Paper 2 Step 3B: Single-Copy 2-Plane Progressive Expert Verification & NEON Benchmark
+# Single-Copy 2-Plane Progressive Expert Verification & NEON Benchmark
 add_executable(bench_prog_2plane tests/kernels/bench_prog_2plane.cpp)
 target_link_libraries(bench_prog_2plane PRIVATE dmengcore)
 target_compile_options(bench_prog_2plane PRIVATE ${DM_ARCH} ${DM_CONTRACT} -Wall)
 
-# Paper 2 Step 4: Real 2-Plane Progressive SSD + Split Cache Benchmark
-add_executable(bench_2plane_store tests/kernels/bench_2plane_store.cpp)
-target_compile_options(bench_2plane_store PRIVATE ${DM_ARCH} ${DM_CONTRACT} -Wall)
-
-# Paper 2 Step 4: Standalone 2-Plane Store Repacker
+# Standalone 2-Plane Store Repacker
 add_executable(repack_2plane tools/repack_2plane.cpp)
 target_compile_options(repack_2plane PRIVATE ${DM_ARCH} ${DM_CONTRACT} -Wall)
 
@@ -204,3 +158,45 @@ target_compile_options(mxfp4_check PRIVATE ${DM_ARCH} ${DM_CONTRACT} -Wall)
 add_executable(dflash_check tools/dflash_check.cpp)
 target_link_libraries(dflash_check PRIVATE dmengcore)
 target_compile_options(dflash_check PRIVATE ${DM_ARCH} ${DM_CONTRACT} -Wall)
+
+if(DM_BENCHMARKS)
+  add_executable(spare_tier_bench tests/spare_tier/spare_tier_bench.cpp)
+  target_link_libraries(spare_tier_bench PRIVATE dmengcore)
+
+  add_executable(sme_split tests/kernels/sme_split.cpp)
+  target_link_libraries(sme_split PRIVATE dmengcore)
+  target_compile_options(sme_split PRIVATE ${DM_ARCH} -Wall)
+
+  add_executable(expert_users tests/kernels/expert_users.cpp)
+  target_link_libraries(expert_users PRIVATE dmengcore)
+  target_compile_options(expert_users PRIVATE ${DM_ARCH} -Wall)
+
+  add_executable(spinner tests/kernels/spinner.cpp)
+
+  add_executable(bench_kmulti_step tests/kernels/bench_kmulti_step.cpp)
+  target_link_libraries(bench_kmulti_step PRIVATE dmengcore)
+  target_compile_options(bench_kmulti_step PRIVATE ${DM_ARCH} ${DM_CONTRACT} -Wall)
+
+  add_executable(bench_kmulti_nv tests/kernels/bench_kmulti_nv.cpp)
+  target_link_libraries(bench_kmulti_nv PRIVATE dmengcore)
+  target_compile_options(bench_kmulti_nv PRIVATE ${DM_ARCH} ${DM_CONTRACT} -Wall)
+
+  add_executable(bench_vmulti tests/kernels/bench_vmulti.cpp)
+  target_link_libraries(bench_vmulti PRIVATE dmengcore)
+  target_compile_options(bench_vmulti PRIVATE ${DM_ARCH} ${DM_CONTRACT} -Wall)
+
+  add_executable(bench_mats tests/kernels/bench_mats.cpp)
+  target_link_libraries(bench_mats PRIVATE dmengcore)
+  target_compile_options(bench_mats PRIVATE ${DM_ARCH} ${DM_CONTRACT} -Wall)
+
+  add_executable(bench_norms tests/kernels/bench_norms.cpp)
+  target_link_libraries(bench_norms PRIVATE dmengcore)
+  target_compile_options(bench_norms PRIVATE ${DM_ARCH} ${DM_CONTRACT} -Wall)
+
+  add_executable(bench_kmulti_sme4 tests/kernels/bench_kmulti_sme4.cpp)
+  target_link_libraries(bench_kmulti_sme4 PRIVATE dmengcore)
+  target_compile_options(bench_kmulti_sme4 PRIVATE ${DM_ARCH} ${DM_CONTRACT} -Wall)
+
+  add_executable(bench_2plane_store tests/kernels/bench_2plane_store.cpp)
+  target_compile_options(bench_2plane_store PRIVATE ${DM_ARCH} ${DM_CONTRACT} -Wall)
+endif()

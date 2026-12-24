@@ -37,7 +37,7 @@ serves one model at a time; run separate processes and ports to serve multiple m
 | `deepseek_v41` | `approx:drop:w=0.12:beta=0.15:depth=1:unbiasw=1:dynk=0.85` |
 
 All four families support batched `prefill` with `drop_upto: 64` and Metal half-precision `prefill.fast: 1`,
-hardware-adaptive Metal GPU decode (`--model-opt gpu_decode=0|1`), speculative `verify()`/`commit()`, `ScreenHead` exact
+hardware-adaptive Metal GPU decode (`--model-opt gpu_decode=-1|0|1`, default `-1` auto), speculative `verify()`/`commit()`, `ScreenHead` exact
 top-K output head, `run_ahead_step`, and experimental opt-in levers (residual compensators `DMC1`, two-plane progressive
 storage `AFF4_MSB2`/`NVFP4_MSB2`/`MXFP4_MSB2`).
 
@@ -51,9 +51,10 @@ strings before downloading.
   asynchronous SSD reads; every selected expert is read, awaited if missing, and computed. Profiles that use quantized
   weights (such as `phone-small`) still carry that weight quantization error in `exact` mode.
 - **`fast`: cache-aware speed/quality preset.** Sticky expert reuse, dynamic expert count (`dynk`), missing-expert
-  dropping, and progressive precision reduce SSD traffic. Across all four model families (`qwen4_moe`, `inkling2_loop`,
-  `qwen4_exp`, and `deepseek_v41`), the published `fast` presets achieve lower KL divergence and higher top-1 agreement
-  than 3-bit, group-size-64 quantization (`W3_g64`) on the evaluation corpus.
+  dropping, and progressive precision reduce SSD traffic. On standalone routing evaluations, the published `fast`
+  presets achieve lower routing KL and higher top-1 agreement than 3-bit, group-size-64 quantization (`W3_g64`) on
+  Inkling, 180B, and DeepSeek (and `0.08729` KL / `-0.00223` ΔNLL / `89.79%` top-1 on Qwen4-35B; note ΔNLL on 180B and
+  510B is higher than `W3_g64`).
 
 ## Download and run
 

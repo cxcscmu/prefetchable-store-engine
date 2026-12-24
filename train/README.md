@@ -181,7 +181,7 @@ python train/train_rescomp.py --family qwen4_moe --model MODEL_DIR --rank 128 --
 ```
 
 `MODEL_DIR` is the released model (or its Hugging Face id), not a store. The engine loads the file from
-`DMENG_COMP_PATH` (or `DMENG_RESCOMP_PATH`), or as `comp.bin` in the model folder, and applies it in `fast` mode only.
+`DMENG_COMP_PATH` (or `DMENG_RESCOMP_PATH`) in `fast` mode only.
 
 | flag | meaning |
 |---|---|
@@ -203,6 +203,31 @@ python train/train_rescomp.py --family qwen4_moe --model MODEL_DIR --rank 128 --
   it, so the residual tends to overstate what a run with prefetching leaves out.
 - The residuals are held in host memory: `4 x hidden x seq-len x (n-seqs + eval-seqs)` bytes per layer (times the passes
   of a looped layer), printed before they are collected.
+
+## Multi-GPU / Babel Training Blueprint (4 Pillars)
+
+To unlock the next step-function speedups across all four flagship models on multi-GPU nodes (e.g. Babel H100/L40S),
+train four complementary artifacts—keeping the 4-bit/FP8 expert backbone frozen:
+
+1. **On-policy multi-domain `DFlash` / EAGLE-3 + shortlist draft head (`train_dflash.py`):**
+   - Replace single-domain rollouts (`v4.2`: `22.7%` `acc@0`, `6.7 ms` full-vocab head scan) with 100k+ diverse
+     chat, code, math, and agent-tool on-policy sequences + a `top-16k/32k` shortlist draft head (`~5 ms` total
+     draft pass targeting `τ = 3.0–4.0/8`). Unlocks `55–65 tok/s` Qwen4 M4, `15–38 tok/s` 180B, and `35–45+ tok/s`
+     DeepSeek 510B (128 GB).
+2. **Temporal cache-sticky router gate fine-tuning (`train_sticky_router.py`):**
+   - Freeze 99.98%+ of weights (all experts, attention, embeddings) and fine-tune ONLY `ffn.gate` (`~20–150 MB`
+     optional `fast`-mode sidecar) with $\mathcal{L} = \text{KL}(p_{\text{orig}} \| p_{\text{sticky}}) + \lambda \cdot \text{Churn}(r_t, \{r_{t-1}\dots r_{t-W}\})$.
+     Preserves all experts across domains while cutting token-to-token cache churn `2×–4×`—the primary lever for
+     running 510B in tighter RAM (`32–64 GB`).
+     ```bash
+     python train/train_sticky_router.py --tiny
+     ```
+3. **Learned 2-bit progressive coarse codebook + closed-loop KL `ResComp` (`train_rescomp.py`):**
+   - Replace naive bit truncation (`MXFP4_MSB2`) with learned 2-bit coarse centroids + closed-loop KL distillation of
+     `DMC1` compensators against the deployed `RoutingPolicy` and hazard cache.
+4. **Multi-domain high-recall early prefetch & cross-token routers (`router_*.py`):**
+   - Scale `linear_k2`, `mlp_k2_h512`, and `xtok_s47` across diverse agent/code/chat corpora to eliminate urgent
+     blocking SSD reads on mobile flash (`phone-small`).
 
 ## From a trainer's export to the engine
 
