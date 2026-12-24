@@ -255,10 +255,11 @@ int32_t dm_argmax(const float* logits, int vocab);
 /* Drafting (docs/ADVANCED.md, "Drafting"): one pass verifies several tokens and keeps exactly the tokens plain decoding
  * would produce; the controller, its sources and its statistics are dmeng's and dmserve's (include/dmeng/draft.h).
  * Whether it is on is resolved at dm_open as in dmeng and dmserve: model_options "run:draft=MODE" (none | lookup | head |
- * both | fixed; "run:drafts=1" = lookup, "run:drafts=0" = none) > the profile's declared "drafts" {"lookup", "head"} >
+ * both | fixed | dflash | comp; "run:drafts=1" = lookup, "run:drafts=0" = none) > the profile's declared "drafts" {"lookup", "head"} >
  * off. lookup: copy drafts from text already in the sequence (the prompt, the reply so far, earlier replies of the
  * session) plus the fragments of dm_set_draft_fragments; head: the model's own draft head (Inkling's mtp.safetensors);
- * both: the two. "run:draft-max=N" (1..7, default the profile's drafts.max, else 7): drafts per pass at most.
+ * both: the two; dflash: the DFlash drafter of the file DMENG_DFLASH_PATH names (which also takes the head's place in
+ * head and both). "run:draft-max=N" (1..7, default the profile's drafts.max, else 7): drafts per pass at most.
  * "run:draft-cost=FILE|none": the pass costs measured (read at open, written at the end of each generation; default
  * under a profile <derived_dir>/draft_cost.txt, as dmserve). A family without a multi-position verify, or a head the
  * folder does not have, fails dm_open (dm_last_error says why), the declared default too. With drafting off nothing of

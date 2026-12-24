@@ -485,7 +485,7 @@ static const char* PUBLISHED_DEFAULTS = R"JSON({
     "mode": "fast",
     "modes": {
      "fast": {
-      "engine": "approx:drop:w=0.10"
+      "engine": "approx:drop:w=0.10:beta=0.15:depth=1:unbiasw=1:dynk=0.80"
      }
     },
     "names": {

@@ -11,15 +11,19 @@
     },
     {
       "name": "p2_dynk0.80_beta0.15_unbiasw1_rescomp",
-      "kl": NaN,
-      "dnll": NaN,
-      "top1": 0.0
+      "kl": null,
+      "dnll": null,
+      "top1": 0.0,
+      "status": "failed",
+      "reason": "nonfinite_kl"
     },
     {
       "name": "p2_dynk0.72_beta0.35_unbiasw1_rescomp",
-      "kl": NaN,
-      "dnll": NaN,
-      "top1": 0.0
+      "kl": null,
+      "dnll": null,
+      "top1": 0.0,
+      "status": "failed",
+      "reason": "nonfinite_kl"
     }
   ]
 }

@@ -26,8 +26,7 @@
 #include <sstream>
 
 #include "dmeng/address.h"
-#include "dmeng/dflash.h"
-#include "dmeng/draft.h"
+#include "dmeng/draft_session.h"
 #include "dmeng/model.h"
 #include "dmeng/presets.h"
 #include "dmeng/sampler.h"
@@ -168,7 +167,7 @@ outputs
   --prefill-gpu-experts F  the same for the experts' products (routed experts in the slab, the shared expert;
                          the mac profile 0.4; Inkling's manifest 0.6, NVFP4 and MXFP8)
   --prefill-gpu off      the batched prefill on the CPU only (both shares 0)
-  --draft lookup|fixed|head|both   draft and verify: drafts verified up to --draft-max 7 at a time in one pass;
+  --draft lookup|fixed|head|both|dflash   draft and verify: drafts verified up to --draft-max 7 at a time in one pass;
                          accepted while each equals the token the pass itself produces (greedy: its argmax; sampled: the
                          sampler with that token's own draw, so the seed's tokens are unchanged; fast mode: the pass applies
                          the single step's leave-out rule), the rest rolled back, so the ids are one-position decoding's. Sources: the lookup (the longest earlier match of the sequence's
@@ -584,6 +583,8 @@ int main(int argc, char** argv) {
   a.run_ahead = ro.run_ahead, a.run_ahead_depth = ro.run_ahead_depth, a.ra_budget = ro.ra_budget, a.ra_max = ro.ra_max_tok, a.ra_sat = ro.ra_sat_skip;
   a.readers = ro.readers, a.bg_ranks = ro.bg_ranks, a.bg_gate = ro.bg_gate, a.draft = ro.draft, a.early = ro.early;
   a.draft_max = ro.draft_max;  // (--draft-max is a run setting: explicit, else the profile's drafts.max, else 7)
+  if (!DraftSession::resolve(a.draft, a.dflash_path, err)) return die("--draft", err);
+  ro.draft = a.draft, ro.drafts = a.draft != "none" ? 1 : 0;  // (as reported under "resolved")
   LoadOpts lo;
   std::string family;
   if (!resolve_model(a.model, a.resident, mem_of(a.res_mem), lo, family, err, "", a.embeddings, profiled ? P.profile : ""))
@@ -793,23 +794,45 @@ int main(int argc, char** argv) {
   C.ra_sat_skip = a.ra_sat != 0;
   if (a.run_ahead > 0 && a.run_ahead_depth > 1 && !M->set_option("run_ahead_depth", std::to_string(a.run_ahead_depth), err)) return die("model", err);
   if (a.start_pos > 0 && !M->seek(*S, a.start_pos)) return die("model", "--start-pos is not supported by this model");
-  const bool use_lookup = a.draft == "lookup" || a.draft == "fixed" || a.draft == "both";
-  const bool has_dflash = !a.dflash_path.empty() || (getenv("DMENG_DFLASH_PATH") && *getenv("DMENG_DFLASH_PATH"));
-  const bool use_head = (!has_dflash && (a.draft == "head" || a.draft == "both")) || !a.draft_check.empty() || !a.draft_dump.empty();
-  if (a.draft != "none" && a.draft != "comp" && a.draft != "dflash" && !use_lookup && a.draft != "head" && a.draft != "both")
-    return die("draft", "--draft lookup|fixed|head|both|dflash|comp");
-  if (a.draft == "dflash" && !has_dflash) return die("draft", "--draft dflash requires --dflash F");
   if ((a.draft != "none" || a.verify_check > 0) && !mi.has_verify)  // never silently plain decoding
     return die("draft", "drafting is not supported for this family (" + family + "): the model has no multi-position verify pass");
+  if (a.early < 0 || (a.early > 0 && a.draft == "none")) return die("early", "--early N (N >= 0) goes with drafting");
+  // before the prompt: the heads' features are taken from every committed position
   double head_load_s = 0;
-  if (use_head) {  // before the prompt: the head's features are taken from every committed position
-    auto th = clk::now();
-    if (!M->set_option("draft_ctx", std::to_string(a.ctx), err) || !M->set_option("draft_exact", std::to_string(a.draft_exact), err) ||
-        !M->set_option("draft_q8", std::to_string(a.draft_q8), err) ||
-        !M->set_option("draft_head", "1", err) ||
-        (!a.draft_dump.empty() && !M->set_option("draft_logits_depths", std::to_string(a.draft_dump_depths), err)))
-      return die("draft head", err);
-    head_load_s = ms_since(th) / 1000;
+  DraftSession ds;
+  if (!a.draft_check.empty() || !a.teacher.empty()) {
+    if (!a.draft_check.empty() || !a.draft_dump.empty()) {  // the model's draft head alone, for its checks
+      auto th = clk::now();
+      if (!DraftSession::load_head(*M, a.ctx, a.draft_exact != 0, a.draft_q8 != 0, err) ||
+          (!a.draft_dump.empty() && !M->set_option("draft_logits_depths", std::to_string(a.draft_dump_depths), err)))
+        return die("draft head", err);
+      head_load_s = ms_since(th) / 1000;
+    }
+  } else {
+    DraftSessionOpts dso;
+    dso.mode = a.draft;
+    dso.dflash_path = a.dflash_path;
+    dso.ctl.max = a.draft_max;
+    dso.ctl.early = a.early;
+    dso.ctl.probe_every = a.probe_every;
+    dso.ctl.gate = a.draft_gate != 0;
+    dso.ctl.margin = a.draft_margin;
+    dso.ctl.copy_free = a.copy_free != 0;
+    dso.fixed = a.draft_fixed != 0;
+    dso.cost_file = a.draft_cost;
+    dso.head_thr = a.draft_thr;
+    dso.head_backoff0 = a.backoff0;
+    dso.head_backoff_max = a.backoff_max;
+    dso.head_exact = a.draft_exact != 0;
+    dso.head_q8 = a.draft_q8 != 0;
+    dso.comp_ram = a.comp_ram != 0;
+    dso.light_path = a.draft_light;
+    dso.light_dump = a.draft_light_dump;
+    dso.light_q8 = a.draft_light_q8 != 0;
+    dso.light_backoff = a.draft_light_backoff != 0;
+    dso.light_thr = a.draft_light_thr;
+    if (!ds.init(*M, C, a.model, a.ctx, dso, err)) return die("draft", err);
+    if (!ds.cost_err.empty()) return die("draft cost", ds.cost_err);
   }
 
   FILE* recf = nullptr;
@@ -1286,82 +1309,7 @@ int main(int argc, char** argv) {
       fprintf(stderr, "empty prompt\n");
       return 2;
     }
-    if (a.early < 0 || (a.early > 0 && a.draft == "none")) return die("early", "--early N (N >= 0) goes with --draft lookup|fixed");
-    // draft and verify: the shared drafter (include/dmeng/draft.h); with --early it keeps every position's released picks.
-    // head / both: the model's draft head as a third source (HeadSource), lookup off for head
-    Drafter dr;
-    HeadSource hs;
-    dr.o.mode = a.draft == "none" || a.draft == "fixed" ? a.draft : "lookup";
-    if (a.draft_fixed && a.draft != "none") dr.o.mode = "fixed";  // every source's whole draft every step (a test of the verify)
-    dr.o.lookup = a.draft != "head" && a.draft != "comp" && a.draft != "dflash";
-    dr.o.max = a.draft_max;
-    dr.o.probe_every = a.probe_every;
-    dr.o.gate = a.draft_gate != 0;
-    dr.o.margin = a.draft_margin;
-    dr.o.early = a.early;
-    DFlashSource df;
-    const char* df_env = getenv("DMENG_DFLASH_PATH");
-    const std::string df_file = !a.dflash_path.empty() ? a.dflash_path : (df_env && *df_env ? std::string(df_env) : "");
-    const bool head_src = df_file.empty() && (a.draft == "head" || a.draft == "both");
-    LightHeadSource lh;
-    int light_li = -1;  // the last committed position's index in the last pass (-1: a single step)
-    if (!df_file.empty()) {
-      std::string e2;
-      if (!df.load(df_file, mi.hidden, C.pool.get(), e2)) return die("dflash", e2);
-      M->set_dflash_taps(df.tap_ids);
-      df.hidden = [&]() { return M->dflash_tap(-1); };
-      df.embed = [&](int32_t t, float* o) { return M->embed_row(t, o); };
-      df.head = [&](const float* z, float* c) { return M->head_argmax(z, c); };
-      df.head_n = [&](const float* hns, int n, int32_t* oi, float* oc) { return M->head_argmax_n(hns, n, oi, oc); };
-      df.est = [&](int n) { return dr.est_whole(n); };
-      df.prefetch = [&](int l, const int32_t* pk, int k) { for (int i = 0; i < k; i++) C.cache.name(l, pk[i], false, C.ra_reserve); };
-      dr.extra.push_back(&df);
-      if (dr.o.mode == "none") dr.o.mode = "lookup";
-      if (dr.o.max < df.block_len - 1) dr.o.max = std::min(7, df.block_len - 1);
-      fprintf(stderr, "dmeng: loaded DFlash %s (%dx%d, block=%d, %.1f MB)\n",
-              df_file.c_str(), df.n_layers, df.H, df.block_len, df.weight_bytes() / 1e6);
-    }
-    if (!a.draft_light.empty()) {
-      std::string e2;
-      if (!lh.load(a.draft_light, mi.hidden, C.pool.get(), a.draft_light_q8 != 0, e2)) return die("draft light", e2);
-      lh.thr = (float)a.draft_light_thr;
-      if (!a.draft_light_backoff) lh.backoff0 = lh.backoff_max = 0;  // run every step (acceptance measurements)
-      if (!a.draft_light_backoff) lh.gate = false;  // (and every draft: the acceptance per index)
-      lh.est = [&](int n) { return dr.est(n); };
-      lh.vocab_out = VO;
-      lh.hidden = [&]() { return M->final_hidden(light_li); };
-      lh.embed = [&](int32_t t, float* o) { return M->embed_row(t, o); };
-      lh.head = [&](const float* z, float* c) { return M->head_argmax(z, c); };
-      if (!a.draft_light_dump.empty()) lh.dump = fopen(a.draft_light_dump.c_str(), "wb");
-      dr.extra.push_back(&lh);
-    }
-    if (head_src) {
-      hs.M = M.get();
-      hs.cost_rule = draft_head_rule(a.model) == "cost" && !a.draft_fixed;  // (--draft-fixed: every draft, the rule off)
-      hs.thr = (float)(a.draft_thr >= 0 ? a.draft_thr : hs.cost_rule ? 0.0 : 0.9);
-      hs.backoff0 = a.backoff0;
-      hs.backoff_max = a.backoff_max;
-      if (hs.cost_rule) hs.est = [&dr](int n) { return dr.est_whole(n); };
-      dr.extra.push_back(&hs);
-    }
-    CompDraft comp;  // --draft comp: the lookup's drafts cut by the predicted expert misses of their positions
-    if (a.draft == "comp") {
-      if (C.ns.on) return die("draft", "--draft comp is lossless: --mode lossless");
-      comp.ram = a.comp_ram != 0;
-      comp.core = &C;
-      comp.log = &dr.pick_log;
-      comp.est = [&dr](int n) { return dr.est(n); };
-      C.pick_log = &dr.pick_log;  // every position's released picks, from the prompt on
-      dr.extra.push_back(&comp);
-    }
-    dr.o.copy_free = a.copy_free != 0;
-    dr.init(family, a.early > 0 ? &C : nullptr, draft_cost_prior(a.model));
-    dr.reads = &C;
-    if (!a.draft_cost.empty() && a.draft != "none") {  // a cost file: the prior an earlier run measured (absent: the family's)
-      struct stat sb;
-      std::string e2;
-      if (stat(a.draft_cost.c_str(), &sb) == 0 && !dr.load_cost(a.draft_cost, e2)) return die("draft cost", e2);
-    }
+    Drafter& dr = ds.dr;  // draft and verify: the shared drafter; with --early it keeps every position's released picks
     if (!a.skeleton.empty()) {
       std::vector<std::vector<int32_t>> fr;
       std::ifstream sf(a.skeleton);
@@ -1391,15 +1339,7 @@ int main(int argc, char** argv) {
         record();
       }
     }
-    if (!df_file.empty()) {
-      const int npf = M->dflash_prefill_count();
-      if (npf > 0) {
-        for (int i = 0; i < npf; i++)
-          if (const float* hf = M->dflash_prefill_tap(i); hf) df.push_ctx(hf);
-      } else if (const float* hf = M->dflash_tap(-1); hf) {
-        df.push_ctx(hf);
-      }
-    }
+    DraftSession::seed_prefill(*M, ds.dflash());
     const double prefill_s = ms_since(tp) / 1000;
     if (!a.dump_logits.empty()) {  // --dump-logits F (generation): the logits after the prompt, float32 (the first token's)
       if (FILE* f = fopen(a.dump_logits.c_str(), "wb")) {
@@ -1460,8 +1400,8 @@ int main(int argc, char** argv) {
           for (int i = 0; i < a2; i++) dfp->push_ctx(M.dflash_tap(i));
       }
     } tgt(*M, *S, want);
-    tgt.li = &light_li;
-    if (!df_file.empty()) tgt.dfp = &df;
+    tgt.li = &ds.light_li;
+    tgt.dfp = ds.dflash();
     std::string vcheck_json;
     if (a.verify_check > 0) {
       std::string dummy_err;
@@ -1693,14 +1633,14 @@ int main(int argc, char** argv) {
     js << ",\"hold_releases\":" << C.n_hold_release << ",\"union_batches\":" << C.n_union_batches;  // phone sizes: pins released, unions in batches
     if (drafting) {
       std::string dj = dr.stats_json();
-      if (head_src) {
-        std::string hj = hs.stats_json();
-        hj.insert(hj.size() - 1, ",\"load_s\":" + std::to_string(head_load_s));
+      if (ds.has_head()) {
+        std::string hj = ds.hs.stats_json();
+        hj.insert(hj.size() - 1, ",\"load_s\":" + std::to_string(ds.head_load_s));
         dj.insert(dj.size() - 1, ",\"head\":" + hj);
       }
-      if (!a.draft_light.empty()) dj.insert(dj.size() - 1, ",\"light\":" + lh.stats_json());
-      if (a.draft == "comp") dj.insert(dj.size() - 1, ",\"comp\":" + comp.stats_json());
-      if (lh.dump) fclose(lh.dump), lh.dump = nullptr;
+      if (!a.draft_light.empty()) dj.insert(dj.size() - 1, ",\"light\":" + ds.lh.stats_json());
+      if (a.draft == "comp") dj.insert(dj.size() - 1, ",\"comp\":" + ds.comp.stats_json());
+      if (ds.lh.dump) fclose(ds.lh.dump), ds.lh.dump = nullptr;
       js << ",\"draft\":" << dj;
     }
     js << vcheck_json << vbench_json;

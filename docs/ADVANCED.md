@@ -74,9 +74,10 @@ resolved setting, one set of counters.
   reply so far and the session's earlier replies, plus given fragments (a request's tool-call format, a file being
   rewritten). `head`: the model's own draft head (`mtp.safetensors`). `dflash`: a 5-tap parallel block-diffusion drafter
   (`--dflash FILE.dmdf1.bin`, `DMDF1` format) with `t=0` union expert prefetch; runs on Metal by default
-  (`DMENG_DFLASH_CPU=1` forces CPU). `comp`: RAM-only `CompDraft` self-speculation that cuts each lookup draft chain
+  (`DMENG_DFLASH_CPU=1` forces CPU). An explicit `--dflash` turns drafting on; `DMENG_DFLASH_PATH` names the file for a
+  run that already drafts (the C API's way to give one) and is ignored with drafting off. `comp`: RAM-only `CompDraft` self-speculation that cuts each lookup draft chain
   at the first predicted miss (`--comp-ram 1`) or eviction-utility threshold. `both`: combines the active drafter
-  (`head` or `--dflash`) with `lookup`. `fixed` runs the whole lookup draft every step (a test of the verify pass, not a
+  (`head`, or DFlash in its place when a file is given) with `lookup`. `fixed` runs the whole lookup draft every step (a test of the verify pass, not a
   policy).
 - **Resolved once** for dmeng, dmserve and the C API: an explicit value (`--draft MODE`, `--drafts 0|1`; the C API's
   model options `run:draft=MODE`, `run:drafts=0|1`) > the profile's declared `drafts` {`lookup`, `head`} > off. The pass

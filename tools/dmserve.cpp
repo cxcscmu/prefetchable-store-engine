@@ -51,8 +51,7 @@
 
 #include "dmeng/workcount.h"
 #include "dmeng/address.h"
-#include "dmeng/dflash.h"
-#include "dmeng/draft.h"
+#include "dmeng/draft_session.h"
 #include "dmeng/model_lm.h"
 #include "dmeng/prefill.h"
 #include "dmeng/presets.h"
@@ -193,7 +192,7 @@ prompt path
                          a prediction extending the live sequence by fewer than --ahead-min positions is left to the request)
   --hotset F|none        saved hot set (default DIR/.dmeng/hotset.bin)
 draft and verify (greedy and sampled requests; the ids are plain decoding's for the request's seed)
-  --draft none|lookup|fixed --draft-max N (7) --early N (0) --probe-every N (48) --verify-names 0|1 (default 1)
+  --draft none|lookup|fixed|head|both|dflash|comp --dflash F --draft-max N (7) --early N (0) --probe-every N (48) --verify-names 0|1 (default 1)
   --draft-cost F|none (default DIR/.dmeng/draft_cost.txt under a profile) --copy-free 0|1 (1)
   --draft-thr P --head-backoff B,M        the model's draft head (--draft head|both), as dmeng (0.9; 32,256)
 measurement
@@ -513,6 +512,10 @@ int main(int argc, char** argv) {
   a.run_ahead = ro.run_ahead, a.run_ahead_depth = ro.run_ahead_depth, a.ra_budget = ro.ra_budget, a.ra_max = ro.ra_max_tok, a.ra_sat = ro.ra_sat_skip;
   a.readers = ro.readers, a.draft = ro.draft, a.early = ro.early, a.chunk = ro.prefill_chunk;
   a.draft_max = ro.draft_max;  // (--draft-max is a run setting: explicit, else the profile's drafts.max, else 7)
+  if (!DraftSession::resolve(a.draft, a.dflash_path, err)) {
+    fprintf(stderr, "--draft: %s\n", err.c_str());
+    return 2;
+  }
   if (ro.bg_ranks > 0) {  // background reads are a dmeng option only: say so, never resolve to something not done
     fprintf(stderr, "dmserve: the profile's background reads (ranks %d) are not implemented in the server: off\n", ro.bg_ranks);
     ro.bg_ranks = 0;
@@ -676,88 +679,34 @@ int main(int argc, char** argv) {
     screened = lm.enable_screened_head(e);
     if (!screened && a.given.count("--fast-head")) fprintf(stderr, "dmserve: --fast-head: %s (full head)\n", e.c_str());
   }
-  // a model's own draft head (head: alone, both: beside the lookup drafts), as dmeng --draft head|both; a family without
-  // one refuses it (its set_option does not know draft_head)
-  HeadSource hs;
-  if (a.draft == "head" || a.draft == "both") {
-    std::string e;
-    if (!M->set_option("draft_ctx", std::to_string(a.ctx), e) || !M->set_option("draft_head", "1", e)) {
-      fprintf(stderr, "draft head: %s\n", e.c_str());
-      return 1;
-    }
-    lm.refresh_info();
-    hs.M = M.get();
-    hs.cost_rule = draft_head_rule(a.model) == "cost";
-    hs.thr = (float)(a.draft_thr >= 0 ? a.draft_thr : hs.cost_rule ? 0.0 : 0.9);
-    hs.backoff0 = a.head_backoff0;
-    hs.backoff_max = a.head_backoff_max;
-  }
-  DFlashSource df;
-  const char* df_env = getenv("DMENG_DFLASH_PATH");
-  const std::string df_file = !a.dflash_path.empty() ? a.dflash_path : (df_env && *df_env ? std::string(df_env) : "");
-  if (!df_file.empty()) {
-    std::string e2;
-    if (!df.load(df_file, M->info().hidden, C.pool.get(), e2)) {
-      fprintf(stderr, "dflash: %s\n", e2.c_str());
-      return 1;
-    }
-    M->set_dflash_taps(df.tap_ids);
-    df.hidden = [&]() { return M->dflash_tap(-1); };
-    df.embed = [&](int32_t t, float* o) { return M->embed_row(t, o); };
-    df.head = [&](const float* z, float* c) { return M->head_argmax(z, c); };
-    df.head_n = [&](const float* hns, int n, int32_t* oi, float* oc) { return M->head_argmax_n(hns, n, oi, oc); };
-    df.prefetch = [&](int l, const int32_t* pk, int k) { for (int i = 0; i < k; i++) C.cache.name(l, pk[i], false, C.ra_reserve); };
-    if (a.draft == "none") a.draft = "lookup";
-    if (a.draft_max < df.block_len - 1) a.draft_max = std::min(7, df.block_len - 1);
-  }
-  PrefixCache pc(lm, a.s);
-  // draft and verify (greedy requests): the shared drafter over the session (prompt + everything generated), plus the
-  // request's tool-call fragments; with --early it keeps every position's released picks for early names
-  if (a.draft != "none" && a.draft != "lookup" && a.draft != "fixed" && a.draft != "head" && a.draft != "both" && a.draft != "comp") {
-    fprintf(stderr, "--draft none|lookup|fixed|head|both|comp\n");
-    return 2;
-  }
-  Drafter dr;
-  dr.o.mode = a.draft == "head" || a.draft == "both" || a.draft == "comp" ? "lookup" : a.draft;
-  dr.o.lookup = a.draft != "head" && a.draft != "comp";
-  if (hs.M) dr.extra.push_back(&hs);
-  CompDraft comp;
-  if (a.draft == "comp") {
-    if (C.ns.on) {
-      fprintf(stderr, "--draft comp is lossless: --mode exact\n");
-      return 2;
-    }
-    comp.core = &C;
-    comp.log = &dr.pick_log;
-    comp.est = [&dr](int n) { return dr.est(n); };
-    C.pick_log = &dr.pick_log;
-    dr.extra.push_back(&comp);
-  }
-  if (df.n_layers > 0) {
-    df.est = [&](int n) { return dr.est_whole(n); };
-    dr.extra.push_back(&df);
-  }
-  dr.o.max = a.draft_max;
-  dr.o.early = a.early;
-  dr.o.probe_every = a.probe_every;
-    dr.o.gate = a.draft_gate != 0;
-    dr.o.margin = a.draft_margin;
-  dr.o.copy_free = a.copy_free != 0;
-  if (a.draft != "none" && !M->info().has_verify) {  // never silently plain decoding
-    fprintf(stderr, "draft: drafting is not supported for this family (%s): the model has no multi-position verify pass\n", M->info().family.c_str());
+  // draft and verify (greedy and sampled requests): the shared drafter over the session (prompt + everything generated),
+  // plus the request's tool-call fragments; with --early it keeps every position's released picks for early names
+  DraftSessionOpts dso;
+  dso.mode = a.draft;
+  dso.dflash_path = a.dflash_path;
+  dso.ctl.max = a.draft_max;
+  dso.ctl.early = a.early;
+  dso.ctl.probe_every = a.probe_every;
+  dso.ctl.gate = a.draft_gate != 0;
+  dso.ctl.margin = a.draft_margin;
+  dso.ctl.copy_free = a.copy_free != 0;
+  dso.cost_file = a.draft_cost;
+  dso.head_thr = a.draft_thr;
+  dso.head_backoff0 = a.head_backoff0;
+  dso.head_backoff_max = a.head_backoff_max;
+  DraftSession ds;
+  if (!ds.init(*M, C, a.model, a.ctx, dso, err)) {
+    fprintf(stderr, "draft: %s\n", err.c_str());
     return 1;
   }
-  dr.init(M->info().family, a.early > 0 && a.draft != "none" ? &C : nullptr, draft_cost_prior(a.model));
-  dr.reads = &C;
-  if (hs.cost_rule) hs.est = [&dr](int n) { return dr.est_whole(n); };
-  if (dr.on() && !a.draft_cost.empty()) {  // the pass costs an earlier session measured, in place of the family's prior
-    struct stat sb;
-    std::string e;
-    if (stat(a.draft_cost.c_str(), &sb) == 0 && !dr.load_cost(a.draft_cost, e)) fprintf(stderr, "dmserve: %s (the family's prior)\n", e.c_str());
-  }
+  if (!ds.cost_err.empty()) fprintf(stderr, "dmserve: %s (the family's prior)\n", ds.cost_err.c_str());
+  Drafter& dr = ds.dr;
+  lm.refresh_info();  // (the draft head's part of the state)
+  PrefixCache pc(lm, a.s);
   C.chunk_names = a.verify_names != 0;
   PrefixTarget tgt(pc, lm);
-  if (df.n_layers > 0) { tgt.dfp = &df; tgt.mp = M.get(); }
+  tgt.dfp = ds.dflash();
+  tgt.mp = M.get();
   AheadRunner ahead(lm, pc, a.ahead_span > 0 ? a.ahead_span : a.span, a.span, a.ahead_park, a.ahead_min);
   std::unique_ptr<HotSet> hot;
   if (!a.hotset.empty()) hot.reset(new HotSet(lm, a.hotset));
@@ -1008,16 +957,7 @@ int main(int argc, char** argv) {
         continue;
       }
       // decode step through the drafter: t fed, plus whatever drafts the controller runs; produces 1 + accepted tokens
-      if (df.n_layers > 0 && gen.size() == 1) {
-        df.reset_ctx();
-        const int npf = M->dflash_prefill_count();
-        if (npf > 0) {
-          for (int i = 0; i < npf; i++)
-            if (const float* hf = M->dflash_prefill_tap(i); hf) df.push_ctx(hf);
-        } else {
-          df.push_ctx(M->dflash_tap(-1));
-        }
-      }
+      if (gen.size() == 1) DraftSession::seed_prefill(*M, ds.dflash());
       hist.push_back(t);
       got.clear();
       gi = 0;
@@ -1043,7 +983,7 @@ int main(int argc, char** argv) {
       << ",\"decode\":" << lm.stats_json() << ",\"draft\":" << [&] {
            if (!drafting) return std::string("{}");
            std::string dj = dr.stats_json();
-           if (hs.M) dj.insert(dj.size() - 1, ",\"head\":" + hs.stats_json());  // the draft head's own counters (the session's)
+           if (ds.has_head()) dj.insert(dj.size() - 1, ",\"head\":" + ds.hs.stats_json());  // the draft head's own counters (the session's)
            return dj;
          }() << ",\"decode_first50\":" << first50 << ",\"mb_by_step\":[" << [&] {
            std::ostringstream q;

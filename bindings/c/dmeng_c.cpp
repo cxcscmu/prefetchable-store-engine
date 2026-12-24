@@ -33,8 +33,7 @@
 #include "files.h"
 #include "dmeng/address.h"
 #include "dmeng/core.h"
-#include "dmeng/dflash.h"
-#include "dmeng/draft.h"
+#include "dmeng/draft_session.h"
 #include "dmeng/model.h"
 #include "dmeng/model_lm.h"
 #include "dmeng/presets.h"
@@ -79,10 +78,7 @@ struct dm_engine {
   double ab_n[2] = {0, 0}, ab_ms[2] = {0, 0}, ab_wait[2] = {0, 0}, ab_mb[2] = {0, 0}, ab_urg[2] = {0, 0}, ab_named[2] = {0, 0};
   // drafting (dm_step_n): the controller dmeng and dmserve run (draft.h), over the prefix cache's live sequence as in
   // dmserve's worker; null when the resolved drafting is none (then nothing of it is allocated)
-  std::unique_ptr<Drafter> dr;
-  std::unique_ptr<HeadSource> hs;
-  std::unique_ptr<CompDraft> comp;
-  std::unique_ptr<DFlashSource> df;
+  std::unique_ptr<DraftSession> ds;
   std::unique_ptr<PrefixTarget> tgt;
   std::vector<int32_t> dhist;               // the drafter's sequence: the live one + the token fed
   std::vector<int> dgot, dstop;             // one call's produced tokens, its stop ids
@@ -198,10 +194,10 @@ struct QosScope {  // the caller's QoS for the duration of a call
 // archive (a later prompt may drop it), early names are released, the pass costs measured so far are written (the next
 // open's prior)
 static void draft_end(dm_engine* e) {
-  if (!e->dr || e->dgen.empty()) return;
-  e->dr->lookup.add_archive(e->dgen);
-  e->dr->end();
-  if (!e->draft_cost.empty()) e->dr->save_cost(e->draft_cost);
+  if (!e->ds || e->dgen.empty()) return;
+  e->ds->dr.lookup.add_archive(e->dgen);
+  e->ds->dr.end();
+  if (!e->draft_cost.empty()) e->ds->dr.save_cost(e->draft_cost);
   e->dgen.clear();
 }
 
@@ -340,8 +336,9 @@ dm_engine* dm_open(const char* model_dir, const dm_open_opts* opts) {
   if (profiled) e->preset_json = P.json();
   // drafting, resolved as in dmeng and dmserve (explicit run:draft=MODE / run:drafts=0|1 > the profile's drafts > off):
   // dm_step_n drafts with it; dm_step stays plain decoding
-  if (ro.draft != "none" && ro.draft != "lookup" && ro.draft != "fixed" && ro.draft != "head" && ro.draft != "both" && ro.draft != "comp") {
-    g_err = "draft: none|lookup|fixed|head|both|comp, got " + ro.draft;
+  std::string dflash_path;  // (DMENG_DFLASH_PATH, when drafting is on)
+  if (!DraftSession::resolve(ro.draft, dflash_path, err)) {
+    g_err = "draft: " + err;
     return nullptr;
   }
   if (ro.early < 0 || (ro.early > 0 && ro.draft == "none")) {
@@ -384,10 +381,6 @@ dm_engine* dm_open(const char* model_dir, const dm_open_opts* opts) {
     e->M = make_model(family, err);
   if (!e->M || !e->M->load(lo, err)) {
     g_err = "load: " + err;
-    return nullptr;
-  }
-  if (ro.draft != "none" && !e->M->info().has_verify) {  // never silently plain decoding (as dmeng and dmserve)
-    g_err = "draft: drafting is not supported for this family (" + e->M->info().family + "): the model has no multi-position verify pass";
     return nullptr;
   }
   e->prefill_json = prefill_json(lo.prefill);
@@ -445,14 +438,13 @@ dm_engine* dm_open(const char* model_dir, const dm_open_opts* opts) {
     int64_t slab = ro.slab.bytes(e->avail_open, res, rt);
     if (ro.draft != "none") {  // drafting's own memory comes out of the slab, so the footprint the rule aims at holds:
       // a verify pass's buffers (the two largest parts: a second copy of the fixed state, the 35B's and Flash-Next's
-      // rollback, and 8 positions' logits; Inkling keeps less) and the draft head's file (head, both)
+      // rollback, and 8 positions' logits; Inkling keeps less) and the drafter's file (the model's head or DFlash)
       std::string e2;
       auto tmp = e->M->new_state(ro.ctx, e2);
       double rv = (tmp ? (double)e->M->fixed_bytes(*tmp) : 0.0) + (double)DraftCtl::DMAX * e->M->info().vocab * 4.0;
-      if (ro.draft == "head" || ro.draft == "both") {
-        struct stat hs;
-        if (stat((std::string(model_dir) + "/mtp.safetensors").c_str(), &hs) == 0) rv += (double)hs.st_size;
-      }
+      const std::string head_file = !dflash_path.empty() ? dflash_path : ro.draft == "head" || ro.draft == "both" ? std::string(model_dir) + "/mtp.safetensors" : "";
+      struct stat hs;
+      if (!head_file.empty() && stat(head_file.c_str(), &hs) == 0) rv += (double)hs.st_size;
       const int64_t floor = (int64_t)(ro.slab.min_gb * 1e9);
       const int64_t cut = std::max<int64_t>(floor, slab - (int64_t)rv);
       e->draft_reserve = (double)std::max<int64_t>(0, slab - cut);
@@ -667,78 +659,31 @@ dm_engine* dm_open(const char* model_dir, const dm_open_opts* opts) {
   so.refresh_pinned = so.preload_experts;  // the preload of a new chat brings the last turn's experts
   if (o.ckpt_gb > 0) so.ckpt_gb = o.ckpt_gb;
   if (o.park_gb > 0) so.park_gb = o.park_gb;
-  e->pc = std::make_unique<PrefixCache>(*e->lm, so);
-  if (ro.draft != "none") {  // the shared drafter, set up as dmserve's worker sets it up (the same defaults)
-    if (ro.draft == "head" || ro.draft == "both") {  // the model's own draft head (Inkling's MTP); a family or folder without one refuses
-      std::string he;
-      if (!e->M->set_option("draft_ctx", std::to_string(ctx), he) || !e->M->set_option("draft_head", "1", he)) {
-        g_err = "draft head: " + he;
-        return nullptr;
-      }
-      e->hs = std::make_unique<HeadSource>();
-      e->hs->M = e->M.get();
-      e->hs->cost_rule = draft_head_rule(model_dir) == "cost";  // (its threshold: 0, the rule ends each chain)
-      if (e->hs->cost_rule) e->hs->thr = 0.f;
-      e->head_gb = e->M->draft_head_bytes() / 1e9;
-    }
-    e->dr = std::make_unique<Drafter>();
-    Drafter& dr = *e->dr;
-    dr.o.mode = ro.draft == "head" || ro.draft == "both" || ro.draft == "comp" ? "lookup" : ro.draft;
-    dr.o.lookup = ro.draft != "head" && ro.draft != "comp";
-    if (e->hs) dr.extra.push_back(e->hs.get());
-    if (ro.draft == "comp") {
-      if (e->C->ns.on) {
-        g_err = "run:draft=comp is lossless: exact mode only";
-        return nullptr;
-      }
-      e->comp = std::make_unique<CompDraft>();
-      e->comp->core = e->C.get();
-      e->comp->log = &dr.pick_log;
-      Drafter* dp = &dr;
-      e->comp->est = [dp](int n) { return dp->est(n); };
-      e->C->pick_log = &dr.pick_log;
-      dr.extra.push_back(e->comp.get());
-    }
-    dr.o.max = ro.draft_max;
-    dr.o.early = ro.early;
-    dr.init(e->M->info().family, ro.early > 0 ? e->C.get() : nullptr, draft_cost_prior(model_dir));
-    dr.reads = e->C.get();
-    if (const char* df_env = getenv("DMENG_DFLASH_PATH"); df_env && *df_env) {
-      e->df = std::make_unique<DFlashSource>();
-      std::string dfe;
-      if (!e->df->load(df_env, e->M->info().hidden, e->C->pool.get(), dfe)) {
-        g_err = "dflash: " + dfe;
-        return nullptr;
-      }
-      dm_engine* ep = e.get();
-      ep->M->set_dflash_taps(ep->df->tap_ids);
-      e->df->hidden = [ep]() { return ep->M->dflash_tap(-1); };
-      e->df->embed = [ep](int32_t t, float* o) { return ep->M->embed_row(t, o); };
-      e->df->head = [ep](const float* z, float* c) { return ep->M->head_argmax(z, c); };
-      e->df->head_n = [ep](const float* hns, int n, int32_t* oi, float* oc) { return ep->M->head_argmax_n(hns, n, oi, oc); };
-      e->df->prefetch = [ep](int l, const int32_t* pk, int k) { for (int i = 0; i < k; i++) ep->C->cache.name(l, pk[i], false, ep->C->ra_reserve); };
-      dr.extra.push_back(e->df.get());
-      if (dr.o.max < e->df->block_len - 1) dr.o.max = std::min(7, e->df->block_len - 1);
-    }
-    if (e->hs && e->hs->cost_rule) {
-      Drafter* dp = &dr;
-      e->hs->est = [dp](int n) { return dp->est_whole(n); };
-    }
-    if (e->df) {
-      Drafter* dp = &dr;
-      e->df->est = [dp](int n) { return dp->est_whole(n); };
-    }
+  if (ro.draft != "none") {  // the shared drafter, before the prefix cache (the draft head's part of the state changes its size)
     e->draft_cost = draft_cost != "\x01" ? draft_cost : profiled ? P.cache_dir + "/draft_cost.txt" : "";
     if (e->draft_cost == "none") e->draft_cost.clear();
-    if (!e->draft_cost.empty()) {  // the pass costs an earlier session measured, in place of the family's prior
-      struct stat sb;
-      std::string ce;
-      if (stat(e->draft_cost.c_str(), &sb) == 0 && !dr.load_cost(e->draft_cost, ce)) fprintf(stderr, "dmeng: %s (the family's prior)\n", ce.c_str());
+    DraftSessionOpts dso;
+    dso.mode = ro.draft;
+    dso.dflash_path = dflash_path;
+    dso.ctl.max = ro.draft_max;
+    dso.ctl.early = ro.early;
+    dso.cost_file = e->draft_cost;
+    e->ds = std::make_unique<DraftSession>();
+    if (!e->ds->init(*e->M, *e->C, model_dir, ctx, dso, err)) {
+      g_err = "draft: " + err;
+      return nullptr;
     }
-    e->tgt = std::make_unique<PrefixTarget>(*e->pc, *e->lm);
-    if (e->df) { e->tgt->dfp = e->df.get(); e->tgt->mp = e->M.get(); }
+    if (!e->ds->cost_err.empty()) fprintf(stderr, "dmeng: %s (the family's prior)\n", e->ds->cost_err.c_str());
+    if (e->ds->has_head()) e->head_gb = e->M->draft_head_bytes() / 1e9;
+    e->lm->refresh_info();
   } else if (draft_cost != "\x01" && !draft_cost.empty() && draft_cost != "none") {
     fprintf(stderr, "dmeng: run:draft-cost without drafting: ignored\n");
+  }
+  e->pc = std::make_unique<PrefixCache>(*e->lm, so);
+  if (e->ds) {
+    e->tgt = std::make_unique<PrefixTarget>(*e->pc, *e->lm);
+    e->tgt->dfp = e->ds->dflash();
+    e->tgt->mp = e->M.get();
   }
   ro.routers = e->R || e->PL ? e->routers_path : "";
   e->res = ro.resolved(co.cache_gb);
@@ -753,7 +698,7 @@ void dm_close(dm_engine* e) {
   {
     std::lock_guard<std::mutex> lk(e->busy);  // a call in flight finishes (within one layer) first
     draft_end(e);
-    if (e->dr && e->dr->core) e->C->pick_log = nullptr;  // (the drafter's log goes before the core)
+    if (e->ds) e->C->pick_log = nullptr;  // (the drafter's log goes before the core)
   }
   delete e;
 }
@@ -810,9 +755,9 @@ int dm_sync(dm_engine* e, const int32_t* ids, int n, const int32_t* marks, int n
   if (e->prefill_pool) std::swap(e->C->pool, e->prefill_pool);
   e->lm->on_progress = nullptr;
   if (r.cancelled) e->cancel_req.store(false);
-  if (e->dr && e->dr->core && r.source != "live" && r.source != "checkpoint") {  // picks of restored positions never ran here (dmserve)
-    const size_t row = (size_t)e->C->steps * e->C->K, nr = std::min(e->dr->pick_log.size(), (size_t)r.reused * row);
-    std::fill(e->dr->pick_log.begin(), e->dr->pick_log.begin() + nr, (int16_t)-1);
+  if (e->ds && e->ds->dr.core && r.source != "live" && r.source != "checkpoint") {  // picks of restored positions never ran here (dmserve)
+    const size_t row = (size_t)e->C->steps * e->C->K, nr = std::min(e->ds->dr.pick_log.size(), (size_t)r.reused * row);
+    std::fill(e->ds->dr.pick_log.begin(), e->ds->dr.pick_log.begin() + nr, (int16_t)-1);
   }
   {
     std::ostringstream lp;
@@ -876,7 +821,7 @@ int dm_step_n(dm_engine* e, int32_t id, const dm_sampler* s, const int32_t* hist
   // the head: the rows the sampler can draw from (head_k_for), for the step and every verify pass alike (as dmserve sets
   // it per request); the tokens are those of the full head, bit for bit
   set_head(e, head_k_for(s, logits != nullptr), true);
-  if (!e->dr) {  // no drafting: dm_step, then dm_sample over the caller's history (the app's loop, in one call)
+  if (!e->ds) {  // no drafting: dm_step, then dm_sample over the caller's history (the app's loop, in one call)
     float* lg = logits;
     if (!lg) {
       e->dlg.resize((size_t)V);
@@ -889,7 +834,7 @@ int dm_step_n(dm_engine* e, int32_t id, const dm_sampler* s, const int32_t* hist
     e->step_ns += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
     return DM_OK;
   }
-  Drafter& dr = *e->dr;
+  Drafter& dr = e->ds->dr;
   // the sampler's history for the token drawn at index i of this call: the caller's history, then this call's tokens before it
   e->shist.assign(history, history + n_history);
   e->dgot.clear();
@@ -903,16 +848,7 @@ int dm_step_n(dm_engine* e, int32_t id, const dm_sampler* s, const int32_t* hist
   dr.skeleton.set(e->dfrag);
   if (e->dgen.empty()) {
     e->dgen.push_back(id);
-    if (e->df) {
-      e->df->reset_ctx();
-      const int npf = e->M->dflash_prefill_count();
-      if (npf > 0) {
-        for (int i = 0; i < npf; i++)
-          if (const float* hf = e->M->dflash_prefill_tap(i); hf) e->df->push_ctx(hf);
-      } else {
-        e->df->push_ctx(e->M->dflash_tap(-1));
-      }
-    }
+    DraftSession::seed_prefill(*e->M, e->ds->dflash());
   }
   const int room = e->lm->info().max_ctx - (int)e->pc->live().size() - 2;
   const long v0 = dr.verifies;
@@ -1153,7 +1089,7 @@ const char* dm_stats_json(dm_engine* e) {
     << ",\"threads\":" << e->C->o.threads << ",\"readers\":" << e->C->o.readers << ",\"reader_io_low\":" << e->C->o.reader_io_low << ",\"res_memory_mode\":" << e->o.res_memory_mode
     << ",\"screened_head\":" << (e->screened ? "true" : "false") << ",\"screened_head_why\":\"" << e->screened_why << "\",\"head_calls\":{\"full\":" << e->head_steps[0]
     << ",\"screened\":" << e->head_steps[1] << ",\"k_last\":" << e->head_k_last << "},\"priority_rule\":\"" << (e->prio_presets ? "presets" : "capi") << "\"";
-  if (e->dr) s << ",\"draft\":\"" << e->res.draft << "\",\"draft_max\":" << e->dr->o.max << ",\"draft_early\":" << e->dr->o.early;  // (with drafting only)
+  if (e->ds) s << ",\"draft\":\"" << e->res.draft << "\",\"draft_max\":" << e->ds->dr.o.max << ",\"draft_early\":" << e->ds->dr.o.early;  // (with drafting only)
   s << "}";
   {  // the reads since the last stats call (urgent = read when needed, named = issued ahead by the router;
      // named unused = named records evicted before any use; the cache counters are reset by every stats call, the
@@ -1226,9 +1162,9 @@ const char* dm_stats_json(dm_engine* e) {
     s << "}";
   }
   if (e->C->hook) s << ",\"hook\":" << e->C->hook->stats_json(*e->C, (int)std::max<int64_t>(1, e->steps));
-  if (e->dr) {  // drafting since the last stats call (the counters dmeng and dmserve report), dm_step_n's calls, its memory
-    std::string dj = e->dr->stats_json();
-    if (e->hs) dj.insert(dj.size() - 1, ",\"head\":" + e->hs->stats_json());  // (the head's own counters: since open)
+  if (e->ds) {  // drafting since the last stats call (the counters dmeng and dmserve report), dm_step_n's calls, its memory
+    std::string dj = e->ds->dr.stats_json();
+    if (e->ds->has_head()) dj.insert(dj.size() - 1, ",\"head\":" + e->ds->hs.stats_json());  // (the head's own counters: since open)
     std::ostringstream m;
     m.setf(std::ios::fixed);
     m.precision(4);
@@ -1237,7 +1173,7 @@ const char* dm_stats_json(dm_engine* e) {
       << "},\"cost_file\":\"" << e->draft_cost << "\"";
     dj.insert(dj.size() - 1, m.str());
     s << ",\"draft\":" << dj;
-    e->dr->reset_stats();
+    e->ds->dr.reset_stats();
     e->dcalls = e->dtoks = 0;
   }
   s << ",\"cache_auto\":" << e->cache_why << ",\"resolved\":" << e->res.json() << ",\"capabilities\":" << e->M->info().caps_json() << "}";

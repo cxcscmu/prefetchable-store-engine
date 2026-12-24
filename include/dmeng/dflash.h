@@ -2,6 +2,7 @@
 // Shares the target model's embed_row() and head_argmax() (zero duplicate vocab weights).
 #pragma once
 #include <cstdint>
+#include <cstdlib>
 #include <functional>
 #include <memory>
 #include <string>
@@ -28,6 +29,8 @@ class DFlashSource : public DraftSource {
   std::function<double(int)> est;                  // Drafter::est(n)
   std::function<void(int, const int32_t*, int)> prefetch;  // t=0 Draft-as-Address union prefetch(step, picks, k)
   int union_k = 8;
+  bool cpu_only = std::getenv("DMENG_DFLASH_CPU") != nullptr;  // run() on the CPU kernels, not Metal
+  bool on_gpu = false;                                         // the last run() was computed by Metal
 
   // Optional 5-layer tapped hidden states [n_tap * H] appended per committed token.
   void push_ctx(const float* tapped_hs);

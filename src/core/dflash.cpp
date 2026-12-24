@@ -227,6 +227,7 @@ bool DFlashSource::ask(const std::vector<int32_t>&, double best_gain) {
 
 int DFlashSource::run(int32_t anchor_tok, int block_w, int32_t* out, float* conf) {
   if (!pool_ || !embed || !head || block_w < 2) return 0;
+  on_gpu = false;
   const int W = std::min(block_len, block_w);
   const int S = std::min(ctx_pos_, MAX_CTX);
   const int KV = S + W;
@@ -261,8 +262,7 @@ int DFlashSource::run(int32_t anchor_tok, int block_w, int32_t* out, float* conf
   };
 
 #if defined(DM_METAL)
-  static const bool df_cpu = std::getenv("DMENG_DFLASH_CPU") != nullptr;
-  if (gpu_ && !df_cpu) {
+  if (gpu_ && !cpu_only) {
     std::vector<GpuHalf::DFlashLayerW> gl(n_layers);
     std::vector<const float*> ckp(n_layers), cvp(n_layers);
     for (int l = 0; l < n_layers; l++) {
@@ -276,6 +276,7 @@ int DFlashSource::run(int32_t anchor_tok, int block_w, int32_t* out, float* conf
     if (gpu_->dflash_forward(n_layers, W, S, H, NH, inter, x, gl.data(), ckp.data(), cvp.data(),
                              ctx_pos_, MAX_CTX, norm_.data(), want_u ? &union_proj_.w : nullptr, U,
                              nx, want_u ? ulog_.data() : nullptr)) {
+      on_gpu = true;
       if (head_n) {
         const int got = head_n(nx, W - 1, out, conf);
         if (got < W - 1) return got;
@@ -401,18 +402,17 @@ int DFlashSource::run(int32_t anchor_tok, int block_w, int32_t* out, float* conf
     for (size_t i = 0; i < (size_t)W * H; i++) x[i] += d[i];
   }
 
+  for (int w = 0; w < W; w++) rmsnorm(x + (size_t)w * H, norm_.data(), H, 1e-6f, nx + (size_t)w * H);
   if (head_n) {
     const int got = head_n(nx, W - 1, out, conf);
     if (got < W - 1) return got;
   } else {
     for (int w = 0; w < W - 1; w++) {
-      rmsnorm(x + (size_t)w * H, norm_.data(), H, 1e-6f, nx + (size_t)w * H);
       out[w] = head(nx + (size_t)w * H, conf ? &conf[w] : nullptr);
       if (out[w] < 0) return w;
     }
   }
   if ((flags & 1u) && n_moe > 0 && n_exp > 0 && prefetch && union_proj_.bytes() > 0) {
-    rmsnorm(x + (size_t)(W - 1) * H, norm_.data(), H, 1e-6f, nx + (size_t)(W - 1) * H);
     prep_w(nx, H);
     const int U = n_moe * n_exp;
     float* ulog = ulog_.data();

@@ -107,8 +107,8 @@ people. `fast` mode has one leave-out method: `approx:drop:w=W`, a missing pick 
 (no substitute; the kept picks keep their released weights), a heavier one is read and waited for, and a pick whose
 read is in flight is waited for; `w` defaults to 0.1. Built-in: `exact` = `lossless`, `fast` = `approx:drop`. The 35B
 and Inkling 2 Mini declare `approx:drop:w=0.15` (measured on the iPhone: `modes.fast.calibration`), and the 35B's
-`phone-small` profile declares `approx:drop:w=0.10` for its small cache (`profiles.phone-small.modes.fast`). Qwen3.8-Flash-Next
-alone declares a capped form, `approx:drop:w=0.13:mass=0.13:late=-1` (its calibration: `modes.fast.calibration`): the
+`phone-small` profile declares `approx:drop:w=0.10:beta=0.15:depth=1:unbiasw=1:dynk=0.80` for its small cache
+(`profiles.phone-small.modes.fast`). Qwen3.8-Flash-Next alone declares a capped form, `approx:drop:w=0.13:mass=0.13:late=-1` (its calibration: `modes.fast.calibration`): the
 heaviest missing picks are read until those left out weigh at most `mass`, and a light pick in flight is left out
 (`late=-1`; the default waits for it).
 An experimental second rule, `approx:mix[:w=W][:w8=X][:k8=K][:k8n=N][:share=F]`, needs light copies of the experts

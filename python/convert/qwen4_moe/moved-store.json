@@ -2319,8 +2319,8 @@
       },
       "modes": {
         "fast": {
-          "definition": "the model-level fast mode with this profile's leave-out threshold: a picked expert that is not in memory is read and waited for if its routing weight is over 0.10, and waited for if its read is already in flight; otherwise it is left out",
-          "engine": "approx:drop:w=0.10"
+          "definition": "the model-level fast mode with this profile's leave-out threshold: sticky, depth-weighted selection that favors experts already in memory (beta 0.15; the routing weights stay unbiased), a dynamic expert count by cumulative routing weight (dynk 0.80), and a picked expert that is not in memory is read and waited for if its routing weight is over 0.10, and waited for if its read is already in flight; otherwise it is left out. Not lossless",
+          "engine": "approx:drop:w=0.10:beta=0.15:depth=1:unbiasw=1:dynk=0.80"
         }
       },
       "cache": "slab",

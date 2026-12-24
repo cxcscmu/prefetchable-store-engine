@@ -822,7 +822,7 @@ int Flash::head_argmax_n(const float* hns, int n, int32_t* out_ids, float* out_c
     static thread_local std::vector<XBuf> xbs;
     static thread_local std::vector<float> lg_buf;
     if ((int)xbs.size() < n) xbs.resize(n);
-    lg_buf.resize((size_t)n * c.V);
+    lg_buf.assign((size_t)n * c.V, -1e30f);  // no row of an earlier call can reach the confidence below
     std::vector<const XQ*> xq(n);
     std::vector<float*> lo(n);
     for (int i = 0; i < n; i++) {
@@ -1138,6 +1138,9 @@ bool Flash::gpu_pass(const int32_t* ids, int n, Want want, Ver* ver) {
         GH->dec_barrier();
         GH->dec_hc_add(n, HC, H, hyp_f, blk_f, H, inj_f, has_bias ? bias_f : ~(size_t)0);
         GH->dec_barrier();
+        for (size_t ti = 0; ti < df_taps.size(); ti++)  // the aborted pass's tap of this layer predates its experts
+          if (df_taps[ti] == miss_L && miss_L < NL - 1)
+            GH->dec_copy_tap(n, H, N, (int)df_taps.size(), (int)ti, hyp_f, df_taps_f);
         resume_L = miss_L;
       }
     }
