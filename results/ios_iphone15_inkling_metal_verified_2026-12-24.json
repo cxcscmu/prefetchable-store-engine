@@ -1,0 +1,4723 @@
+{
+  "date": "2026-12-24",
+  "commit": "e5b883c",
+  "device": "iPhone 15 Plus (iPhone15,5, 6 GB)",
+  "model": "Inkling 2 Mini (phone-small, resident_q4)",
+  "parity": {
+    "exact_cpu_vs_metal_match": "64/64",
+    "exact_cpu1_vs_cpu2_match": "64/64",
+    "fast_cpu_vs_metal_match": "6/160",
+    "fast_cpu1_vs_cpu2_match": "14/160"
+  },
+  "fast": {
+    "arms": {
+      "default": {
+        "engine": "ready",
+        "load_s": 2.490407943725586,
+        "mem": {
+          "available_gb": 1.37831624,
+          "peak_gb": 2.945454128,
+          "phys_footprint_gb": 2.916651056,
+          "thermal": "nominal"
+        },
+        "pitt": {
+          "decode_s": 26.15093195438385,
+          "ids": [
+            149876,
+            220,
+            52578,
+            157923,
+            13,
+            149917,
+            158897,
+            149933,
+            149876,
+            150135,
+            149882,
+            149895,
+            179221,
+            149910,
+            149876,
+            157728,
+            149881,
+            220,
+            73500,
+            16,
+            11,
+            149880,
+            149876,
+            150135,
+            149882,
+            149895,
+            188465,
+            149910,
+            149876,
+            152692,
+            149881,
+            220,
+            74656,
+            22,
+            13,
+            149917,
+            158897,
+            149933,
+            149876,
+            150135,
+            149882,
+            149895,
+            163696,
+            54734,
+            149910,
+            149876,
+            157728,
+            149881,
+            220,
+            73500,
+            16,
+            11,
+            149880,
+            149876,
+            150135,
+            149882,
+            149895,
+            188465,
+            149910,
+            149876,
+            152692,
+            149881,
+            220,
+            74656,
+            22,
+            13,
+            149917,
+            158897,
+            149933,
+            149876,
+            150135,
+            149882,
+            149895,
+            163696,
+            54734,
+            149910,
+            149876,
+            157728,
+            149881,
+            220,
+            73500,
+            16,
+            11,
+            149880,
+            149876,
+            150135,
+            149882,
+            149895,
+            188465,
+            149910,
+            149876,
+            152692,
+            149881,
+            220,
+            74656,
+            22,
+            13,
+            68014,
+            371,
+            151698,
+            149879,
+            149876,
+            152652,
+            149879,
+            220,
+            136558,
+            165300,
+            149899,
+            149876,
+            220,
+            52578,
+            157923,
+            13,
+            149917,
+            158897,
+            149933,
+            149876,
+            150135,
+            149882,
+            149895,
+            179221,
+            149910,
+            149876,
+            157728,
+            149881,
+            220,
+            73500,
+            16,
+            11,
+            149880,
+            149876,
+            150135,
+            149882,
+            149895,
+            188465,
+            149910,
+            149876,
+            152692,
+            149881,
+            220,
+            74656,
+            22,
+            13,
+            149917,
+            158897,
+            149933,
+            149876,
+            150135,
+            149882,
+            149895,
+            163696,
+            54734,
+            149910,
+            149876,
+            157728,
+            149881,
+            220,
+            73500,
+            16,
+            11
+          ],
+          "stats": {
+            "approx": {
+              "bdrop": 0,
+              "beta": 0.05,
+              "depth": 1,
+              "dynk": 0.8,
+              "gate_thr": 0,
+              "i8_experts": 33411,
+              "k1": 0,
+              "late_dropped": 0,
+              "late_ms": 1000,
+              "late_waited": 189,
+              "layer_steps": 7632,
+              "max_replaced_weight": 0.339,
+              "nvi8": 1,
+              "on": 1,
+              "picks_left_out_per_token": 173.868,
+              "picks_read_and_waited_per_token": 17.786,
+              "prog_fine": 0,
+              "read_now": 2639,
+              "read_w": 0.15,
+              "replaced": 27645,
+              "steps_with_a_drop_share": 0.986,
+              "steps_with_a_replacement": 7525,
+              "tokens": 159,
+              "unbiasw": 1,
+              "weight_left_out_per_token_mean": 15.524,
+              "weight_left_out_per_token_p90": 16.788,
+              "weight_read_now_sum": 556.959,
+              "weight_replaced_per_step": 0.323,
+              "weight_replaced_sum": 2468.331
+            },
+            "background_reads": {
+              "caps_active": 1,
+              "issued_per_token": 0,
+              "mb_per_token": 0,
+              "refused_per_token": 0,
+              "used_per_token": 0
+            },
+            "cache_auto": null,
+            "cache_lock": {
+              "budget_gb": 1.6969,
+              "locked": 1,
+              "locked_gb": 1.6969,
+              "refused": 0
+            },
+            "capabilities": {
+              "ref_path": 1,
+              "verify": 1
+            },
+            "hook": {
+              "inner": {
+                "active": 1,
+                "all": {
+                  "steps": 7632,
+                  "top_k_in_named8": 0.748166,
+                  "top_k_in_named12": 0.868547,
+                  "top_k_in_named16": 0.92271,
+                  "weight_in_named8": 0.830284,
+                  "weight_in_named12": 0.916137,
+                  "weight_in_named16": 0.952549
+                },
+                "bits": 8,
+                "ecache": 0,
+                "ecache_hit_rate": 0,
+                "first": {
+                  "steps": 318,
+                  "top_k_in_named8": 0.754717,
+                  "top_k_in_named12": 0.854167,
+                  "top_k_in_named16": 0.907233,
+                  "weight_in_named8": 0.877182,
+                  "weight_in_named12": 0.932842,
+                  "weight_in_named16": 0.957782
+                },
+                "lag": 2,
+                "lagged": {
+                  "steps": 7314,
+                  "top_k_in_named8": 0.747881,
+                  "top_k_in_named12": 0.869172,
+                  "top_k_in_named16": 0.923383,
+                  "weight_in_named8": 0.828245,
+                  "weight_in_named12": 0.915411,
+                  "weight_in_named16": 0.952321
+                },
+                "lead": {
+                  "one_position_lead_ms": 5.91009,
+                  "one_position_names": 17451,
+                  "verify_lead_ms": 0,
+                  "verify_names": 0
+                },
+                "m": 3,
+                "router_ms_per_token": 0.990943,
+                "router_weight_mb_per_token": 44.4948,
+                "split": 0,
+                "tau": -1,
+                "verify_steps_by_position": [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "verify_top_k_in_named8_by_position": [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "verify_top_k_in_named16_by_position": [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ]
+              },
+              "ms_per_token": 0.541142,
+              "named_per_token": 32.2013,
+              "source_step": 47,
+              "targets": 6,
+              "tau": 0.5,
+              "top_k_in_named8": 0.701872,
+              "top_k_in_named16": 0.861155
+            },
+            "loop": {
+              "hit_rate_looped": 0.789,
+              "hit_rate_other": 0.685,
+              "looped_picks_per_token": 173.063,
+              "picks_used_by_an_earlier_pass_per_token": 0,
+              "reread_mb_per_token_approx": 0,
+              "reread_within_token_per_token": 0
+            },
+            "memory": {
+              "footprint_gb": 2.917,
+              "footprint_peak_gb": 2.945,
+              "held_gb": 1.697,
+              "mode": 1,
+              "model": {
+                "kv_reserved_gb": 0.134,
+                "prefill_scratch_gb": 0.002,
+                "prefill_xqb_gb": 0,
+                "recurrent_gb": 0.173,
+                "resident_gb": 0.712
+              },
+              "reader_gb_read": 16.341
+            },
+            "model": {
+              "hit": 0.71,
+              "late": 0,
+              "mb_read_per_step": 92.24,
+              "model": {
+                "gpu_decode": {
+                  "cbs": 0,
+                  "decline_reason": "gpu_decode=0",
+                  "fallbacks": 0,
+                  "passes": 0
+                }
+              },
+              "ms_per_step": {
+                "attn_core": 1.6947,
+                "attn_out": 5.4802,
+                "attn_proj": 16.5571,
+                "cache_mgmt": 0.1676,
+                "depth_attn": 0.6087,
+                "embed": 0.0854,
+                "experts": 27.0914,
+                "head": 6.4153,
+                "message_gates_norms": 4.5079,
+                "moe_router": 1.7139,
+                "post_mlp": 0.4306,
+                "prefetch_hooks": 1.6053,
+                "run_ahead": 0,
+                "wait": 98.0254
+              },
+              "pf_issued_per_step": 3.96,
+              "pf_unused_evicted_per_step": 1.06,
+              "routers": 1,
+              "steps": 159,
+              "urgent_mb_per_step": 74.51
+            },
+            "policy": {
+              "available_at_open_gb": 4.127,
+              "caps_active": 1,
+              "caps_auto": 1,
+              "evict": "auto",
+              "hazard": 1,
+              "head_calls": {
+                "full": 159,
+                "k_last": 0,
+                "screened": 0
+              },
+              "layer_caps_opt": "auto",
+              "mode": "approx",
+              "plan": 0,
+              "prefill_declared": {
+                "apart": "1",
+                "chunk": "256",
+                "dn_rows": "64",
+                "drop_upto": "64",
+                "fast": "1",
+                "gpu_min": "64",
+                "gpu_min_wave": "128",
+                "join": "0.25",
+                "lend": "1",
+                "pack_min": "1",
+                "scratch_mb": "768",
+                "short_names": "router",
+                "span": "8192",
+                "waves": "1",
+                "whole_from": "0"
+              },
+              "prefill_threads": 4,
+              "preset": {
+                "cache": "slab",
+                "cache_start": "headroom:3",
+                "cross_token": "xtok_s47_h512",
+                "cross_token_file": "/var/mobile/Containers/Data/Application/AEC3C07C-1ADF-459F-8748-CFBB0EE55A75/Library/Application Support/com.jalenli.movedstore/manifest-line/inkling/derived/router.xtok_s47_h512.q8.dmr1.1e0e7f1cfc2e.bin",
+                "ctx": 4096,
+                "drafts": {
+                  "head": 0,
+                  "lookup": 0
+                },
+                "engine_mode": "approx:drop:w=0.15:beta=0.05:depth=1:unbiasw=1:dynk=0.80:nvi8=1",
+                "engine_mode_from": "modes.fast",
+                "eviction": "auto",
+                "layer_caps": "",
+                "mode": "fast",
+                "names": {
+                  "m": 3,
+                  "rule": "top"
+                },
+                "notes": [],
+                "prefill_gpu": {
+                  "experts": 0,
+                  "projections": 0
+                },
+                "priority_reads": 1,
+                "profile": "phone-small",
+                "profile_why": "chosen (--profile)",
+                "readers": 8,
+                "resident": "resident_q4",
+                "routers": "linear_k2",
+                "routers_file": "/var/mobile/Containers/Data/Application/AEC3C07C-1ADF-459F-8748-CFBB0EE55A75/Library/Application Support/com.jalenli.movedstore/manifest-line/inkling/derived/router.linear_k2.q8.dmr1.1e7849984cbb.bin",
+                "run_ahead": {
+                  "budget": 0.2,
+                  "depth": 1,
+                  "max_tok": 0,
+                  "picks": 0,
+                  "sat_skip": 1
+                },
+                "slab": {
+                  "max_gb": 8,
+                  "min_gb": 0.6,
+                  "non_cache_gb": 1.26,
+                  "rule": "footprint_target",
+                  "target_gb": 2.96
+                }
+              },
+              "priority_rule": "capi",
+              "reader_io_low": 1,
+              "readers": 8,
+              "res_memory_mode": 1,
+              "resident": "resident_q4",
+              "resident_bits": 4,
+              "router_m": 3,
+              "router_tau": -1,
+              "routers": "/var/mobile/Containers/Data/Application/AEC3C07C-1ADF-459F-8748-CFBB0EE55A75/Library/Application Support/com.jalenli.movedstore/manifest-line/inkling/derived/router.linear_k2.q8.dmr1.1e7849984cbb.bin",
+              "screened_head": 0,
+              "screened_head_why": "screened head: needs an 8-bit head with whole 64-groups (at most 4096 inputs)",
+              "slab_auto_gb": 1.7,
+              "slab_rule": {
+                "gb": 1.7,
+                "max_gb": 8,
+                "min_gb": 0.6,
+                "non_cache_gb": 1.26,
+                "rule": "footprint_target",
+                "target_gb": 2.96
+              },
+              "slots": 378,
+              "split": 1,
+              "threads": 4,
+              "xtok": 1
+            },
+            "prefix_cache": {
+              "ahead": {
+                "hits": 0,
+                "parks": 0,
+                "pending_len": 0,
+                "positions": 0,
+                "runs": 0
+              },
+              "checkpoint_budget_mb": 345.506,
+              "checkpoint_mb": 172.753,
+              "checkpoints": [
+                10
+              ],
+              "computed_positions": 10,
+              "disk_loads": 0,
+              "disk_writes": 0,
+              "live": 169,
+              "parked": 0,
+              "parked_mb": 0,
+              "parks": 0,
+              "pinned_checkpoints": 0,
+              "pinned_mb": 0,
+              "pins_over_budget": 0,
+              "pins_released": 0,
+              "requests": 2,
+              "reused_positions": 10,
+              "unparks": 0
+            },
+            "read_queue": {
+              "in_flight_1_2_3_4plus_ms_per_token": [
+                64.351,
+                34.813,
+                8.407,
+                2.31
+              ],
+              "read_bursts_per_token": 13.899,
+              "reader_idle_ms_per_token": 53.192,
+              "reader_idle_queued_ms_per_token": 1.412,
+              "tokens": 159
+            },
+            "reads": {
+              "busy_pct": 66.803,
+              "busy_s": 17.471,
+              "gb_per_s_busy": 0.839,
+              "gb_per_s_wall": 0.561,
+              "gb_read_by_pool_total": [
+                16.341,
+                0,
+                0,
+                0
+              ],
+              "mb_named_per_token": 17.731,
+              "mb_named_unused_per_token": 4.743,
+              "mb_urgent_per_token": 74.51,
+              "named_records_per_token": 3.956,
+              "pool_record_mb": [
+                4.489,
+                8.225
+              ],
+              "tokens": 159,
+              "wall_s": 26.153
+            },
+            "resolved": {
+              "background": {
+                "gate": 0,
+                "ranks": 0
+              },
+              "cache_auto": 1,
+              "cache_gb": 1.7,
+              "cache_start": "slab:footprint_target",
+              "cross_token": "/var/mobile/Containers/Data/Application/AEC3C07C-1ADF-459F-8748-CFBB0EE55A75/Library/Application Support/com.jalenli.movedstore/manifest-line/inkling/derived/router.xtok_s47_h512.q8.dmr1.1e0e7f1cfc2e.bin",
+              "cross_token_tau": 0.5,
+              "ctx": 4096,
+              "draft": "none",
+              "drafts": {
+                "head": 0,
+                "lookup": 0
+              },
+              "eviction": "auto",
+              "layer_caps": "",
+              "mode": "approx:drop:w=0.15:beta=0.05:depth=1:unbiasw=1:dynk=0.80:nvi8=1",
+              "names": {
+                "m": 3,
+                "rule": "top"
+              },
+              "prefill_chunk": 0,
+              "prefill_gpu": {
+                "experts": 0,
+                "projections": 0
+              },
+              "priority_reads": 1,
+              "profile": "phone-small",
+              "readers": 8,
+              "resident": "resident_q4",
+              "resident_bits": 4,
+              "routers": "/var/mobile/Containers/Data/Application/AEC3C07C-1ADF-459F-8748-CFBB0EE55A75/Library/Application Support/com.jalenli.movedstore/manifest-line/inkling/derived/router.linear_k2.q8.dmr1.1e7849984cbb.bin",
+              "run_ahead": {
+                "budget": 0.2,
+                "depth": 1,
+                "max_tok": 0,
+                "picks": 0,
+                "sat_skip": 1
+              },
+              "screened_head": 0,
+              "slab": {
+                "max_gb": 8,
+                "min_gb": 0.6,
+                "non_cache_gb": 1.26,
+                "rule": "footprint_target",
+                "target_gb": 2.96
+              }
+            }
+          },
+          "tok_per_s": 6.118328795283266,
+          "tokens": 160
+        },
+        "resolved": {
+          "background": {
+            "gate": 0,
+            "ranks": 0
+          },
+          "cache_auto": 1,
+          "cache_gb": 1.7,
+          "cache_start": "slab:footprint_target",
+          "cross_token": "/var/mobile/Containers/Data/Application/AEC3C07C-1ADF-459F-8748-CFBB0EE55A75/Library/Application Support/com.jalenli.movedstore/manifest-line/inkling/derived/router.xtok_s47_h512.q8.dmr1.1e0e7f1cfc2e.bin",
+          "cross_token_tau": 0.5,
+          "ctx": 4096,
+          "draft": "none",
+          "drafts": {
+            "head": 0,
+            "lookup": 0
+          },
+          "eviction": "auto",
+          "layer_caps": "",
+          "mode": "approx:drop:w=0.15:beta=0.05:depth=1:unbiasw=1:dynk=0.80:nvi8=1",
+          "names": {
+            "m": 3,
+            "rule": "top"
+          },
+          "prefill_chunk": 0,
+          "prefill_gpu": {
+            "experts": 0,
+            "projections": 0
+          },
+          "priority_reads": 1,
+          "profile": "phone-small",
+          "readers": 8,
+          "resident": "resident_q4",
+          "resident_bits": 4,
+          "routers": "/var/mobile/Containers/Data/Application/AEC3C07C-1ADF-459F-8748-CFBB0EE55A75/Library/Application Support/com.jalenli.movedstore/manifest-line/inkling/derived/router.linear_k2.q8.dmr1.1e7849984cbb.bin",
+          "run_ahead": {
+            "budget": 0.2,
+            "depth": 1,
+            "max_tok": 0,
+            "picks": 0,
+            "sat_skip": 1
+          },
+          "screened_head": 0,
+          "slab": {
+            "max_gb": 8,
+            "min_gb": 0.6,
+            "non_cache_gb": 1.26,
+            "rule": "footprint_target",
+            "target_gb": 2.96
+          }
+        },
+        "short_prefill": {
+          "chunks": 1,
+          "computed": 10,
+          "detail": {
+            "chunk": 256,
+            "chunk_asked": 256,
+            "expert_mb_mxfp8": 0,
+            "expert_mb_nvfp4": 2584.37,
+            "expert_mb_touched": 2584.37,
+            "expert_touched_mb_per_pos": 258.437,
+            "hold_releases": 0,
+            "layers": [
+              [
+                13,
+                13
+              ],
+              [
+                18,
+                18
+              ],
+              [
+                14,
+                14
+              ],
+              [
+                17,
+                17
+              ],
+              [
+                17,
+                17
+              ],
+              [
+                19,
+                19
+              ],
+              [
+                19,
+                19
+              ],
+              [
+                14,
+                14
+              ],
+              [
+                12,
+                12
+              ],
+              [
+                14,
+                14
+              ],
+              [
+                18,
+                18
+              ],
+              [
+                19,
+                19
+              ],
+              [
+                10,
+                10
+              ],
+              [
+                12,
+                12
+              ],
+              [
+                19,
+                19
+              ],
+              [
+                17,
+                17
+              ],
+              [
+                27,
+                27
+              ],
+              [
+                17,
+                17
+              ],
+              [
+                17,
+                17
+              ],
+              [
+                15,
+                15
+              ],
+              [
+                9,
+                9
+              ],
+              [
+                12,
+                12
+              ],
+              [
+                14,
+                14
+              ],
+              [
+                10,
+                10
+              ]
+            ],
+            "lent_mb": 6.13376,
+            "mb_read": 1674.48,
+            "ms_by_stage": {
+              "attn_core": 8.92142,
+              "attn_out": 83.6045,
+              "attn_proj": 182.112,
+              "cache": 1.81925,
+              "depth_attn": 3.84808,
+              "embed": 2.37042,
+              "experts": 562.728,
+              "experts_mxfp8": 0,
+              "experts_nvfp4": 562.728,
+              "gates_norms_quant": 34.0722,
+              "head": 8.2485,
+              "moe_mxfp8": 0,
+              "moe_nvfp4": 2058.47,
+              "moe_router": 0.41617,
+              "names": 6.80159,
+              "of_core_global": 1.09946,
+              "of_core_sliding": 7.82196,
+              "of_out_proj": 77.9803,
+              "of_which_gates": 19.1709,
+              "post_mlp": 2.70804,
+              "proj_in": 182.112,
+              "wait": 1478.59
+            },
+            "read_hist": [
+              2699,
+              373,
+              0,
+              0,
+              0
+            ],
+            "read_mb_per_pos": 167.448,
+            "reads_mb": 1674.48,
+            "records_once_mb": 1674.48,
+            "resident_mb_touched": 1142.02,
+            "resident_touched_mb_per_pos": 114.202,
+            "span": 8192,
+            "span_asked": 8192,
+            "spans": 1,
+            "union_batches": 0,
+            "wait_ms": 1478.59
+          },
+          "mb_read": 1674.48,
+          "ms": 2385.5,
+          "ms_prefill": 7137.56,
+          "ms_preload": 0,
+          "ms_restore": 0.174667,
+          "ms_wait": 1478.59,
+          "positions": 10,
+          "preloaded": 0,
+          "reused": 0,
+          "source": "cold"
+        },
+        "short_prefill_s": 7.236993074417114,
+        "thermal": "nominal -> nominal"
+      },
+      "default2": {
+        "engine": "ready",
+        "load_s": 1.2845629453659058,
+        "mem": {
+          "available_gb": 1.366814576,
+          "peak_gb": 3.025703032,
+          "phys_footprint_gb": 2.92815272,
+          "thermal": "nominal"
+        },
+        "pitt": {
+          "decode_s": 27.802817940711975,
+          "ids": [
+            149876,
+            220,
+            52578,
+            157923,
+            11,
+            149984,
+            165483,
+            150225,
+            149876,
+            152652,
+            13,
+            149917,
+            158897,
+            149884,
+            149878,
+            151516,
+            150382,
+            1075,
+            149881,
+            149876,
+            150942,
+            149880,
+            150008,
+            160278,
+            149878,
+            151153,
+            151172,
+            149881,
+            149876,
+            150667,
+            149879,
+            220,
+            136558,
+            13,
+            68014,
+            371,
+            150135,
+            153324,
+            172427,
+            98648,
+            149881,
+            149876,
+            150637,
+            150030,
+            157728,
+            153864,
+            43538,
+            150180,
+            167617,
+            149881,
+            149876,
+            220,
+            68073,
+            258,
+            156963,
+            13,
+            150860,
+            157071,
+            149876,
+            150637,
+            150060,
+            136558,
+            23068,
+            150273,
+            149876,
+            152652,
+            149879,
+            220,
+            136558,
+            11,
+            151194,
+            11,
+            149984,
+            149933,
+            154706,
+            149894,
+            149876,
+            220,
+            52578,
+            157923,
+            13,
+            149917,
+            157728,
+            172427,
+            98648,
+            154630,
+            149878,
+            169358,
+            150284,
+            149881,
+            149876,
+            150637,
+            11,
+            149984,
+            155014,
+            149876,
+            150135,
+            157105,
+            180265,
+            149881,
+            149876,
+            150942,
+            13,
+            68014,
+            368,
+            149876,
+            220,
+            68073,
+            258,
+            156963,
+            11,
+            149876,
+            156370,
+            149880,
+            157728,
+            220,
+            35045,
+            150053,
+            149876,
+            150942,
+            11,
+            149880,
+            149876,
+            157728,
+            150030,
+            164551,
+            178382,
+            302,
+            13,
+            149917,
+            156370,
+            152930,
+            150389,
+            149879,
+            149876,
+            150942,
+            149880,
+            154630,
+            149878,
+            152639,
+            149881,
+            149876,
+            150637,
+            11,
+            149984,
+            155014,
+            149876,
+            150135,
+            157105,
+            180265,
+            149881,
+            149876,
+            150942,
+            13,
+            68014,
+            368,
+            149876,
+            220,
+            68028,
+            258
+          ],
+          "stats": {
+            "approx": {
+              "bdrop": 0,
+              "beta": 0.05,
+              "depth": 1,
+              "dynk": 0.8,
+              "gate_thr": 0,
+              "i8_experts": 33455,
+              "k1": 0,
+              "late_dropped": 0,
+              "late_ms": 1000,
+              "late_waited": 99,
+              "layer_steps": 7632,
+              "max_replaced_weight": 0.304,
+              "nvi8": 1,
+              "on": 1,
+              "picks_left_out_per_token": 173.591,
+              "picks_read_and_waited_per_token": 18.616,
+              "prog_fine": 0,
+              "read_now": 2861,
+              "read_w": 0.15,
+              "replaced": 27601,
+              "steps_with_a_drop_share": 0.986,
+              "steps_with_a_replacement": 7527,
+              "tokens": 159,
+              "unbiasw": 1,
+              "weight_left_out_per_token_mean": 14.953,
+              "weight_left_out_per_token_p90": 16.483,
+              "weight_read_now_sum": 627.667,
+              "weight_replaced_per_step": 0.312,
+              "weight_replaced_sum": 2377.524
+            },
+            "background_reads": {
+              "caps_active": 1,
+              "issued_per_token": 0,
+              "mb_per_token": 0,
+              "refused_per_token": 0,
+              "used_per_token": 0
+            },
+            "cache_auto": null,
+            "cache_lock": {
+              "budget_gb": 1.6969,
+              "locked": 1,
+              "locked_gb": 1.6969,
+              "refused": 0
+            },
+            "capabilities": {
+              "ref_path": 1,
+              "verify": 1
+            },
+            "hook": {
+              "inner": {
+                "active": 1,
+                "all": {
+                  "steps": 7632,
+                  "top_k_in_named8": 0.795434,
+                  "top_k_in_named12": 0.910345,
+                  "top_k_in_named16": 0.954927,
+                  "weight_in_named8": 0.879852,
+                  "weight_in_named12": 0.952693,
+                  "weight_in_named16": 0.978539
+                },
+                "bits": 8,
+                "ecache": 0,
+                "ecache_hit_rate": 0,
+                "first": {
+                  "steps": 318,
+                  "top_k_in_named8": 0.749607,
+                  "top_k_in_named12": 0.85456,
+                  "top_k_in_named16": 0.911164,
+                  "weight_in_named8": 0.878045,
+                  "weight_in_named12": 0.935951,
+                  "weight_in_named16": 0.96294
+                },
+                "lag": 2,
+                "lagged": {
+                  "steps": 7314,
+                  "top_k_in_named8": 0.797426,
+                  "top_k_in_named12": 0.91277,
+                  "top_k_in_named16": 0.956829,
+                  "weight_in_named8": 0.879931,
+                  "weight_in_named12": 0.953421,
+                  "weight_in_named16": 0.979217
+                },
+                "lead": {
+                  "one_position_lead_ms": 6.19863,
+                  "one_position_names": 17374,
+                  "verify_lead_ms": 0,
+                  "verify_names": 0
+                },
+                "m": 3,
+                "router_ms_per_token": 0.970844,
+                "router_weight_mb_per_token": 44.4948,
+                "split": 0,
+                "tau": -1,
+                "verify_steps_by_position": [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "verify_top_k_in_named8_by_position": [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "verify_top_k_in_named16_by_position": [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ]
+              },
+              "ms_per_token": 0.539116,
+              "named_per_token": 30.1069,
+              "source_step": 47,
+              "targets": 6,
+              "tau": 0.5,
+              "top_k_in_named8": 0.664953,
+              "top_k_in_named16": 0.833201
+            },
+            "loop": {
+              "hit_rate_looped": 0.806,
+              "hit_rate_other": 0.691,
+              "looped_picks_per_token": 169.075,
+              "picks_used_by_an_earlier_pass_per_token": 0,
+              "reread_mb_per_token_approx": 0,
+              "reread_within_token_per_token": 0
+            },
+            "memory": {
+              "footprint_gb": 2.928,
+              "footprint_peak_gb": 3.026,
+              "held_gb": 1.697,
+              "mode": 1,
+              "model": {
+                "kv_reserved_gb": 0.134,
+                "prefill_scratch_gb": 0.002,
+                "prefill_xqb_gb": 0,
+                "recurrent_gb": 0.173,
+                "resident_gb": 0.712
+              },
+              "reader_gb_read": 16.354
+            },
+            "model": {
+              "hit": 0.72,
+              "late": 0,
+              "mb_read_per_step": 92.44,
+              "model": {
+                "gpu_decode": {
+                  "cbs": 0,
+                  "decline_reason": "gpu_decode=0",
+                  "fallbacks": 0,
+                  "passes": 0
+                }
+              },
+              "ms_per_step": {
+                "attn_core": 1.6292,
+                "attn_out": 5.4202,
+                "attn_proj": 17.5743,
+                "cache_mgmt": 0.1664,
+                "depth_attn": 0.6256,
+                "embed": 0.2136,
+                "experts": 27.8309,
+                "head": 6.3021,
+                "message_gates_norms": 4.5219,
+                "moe_router": 1.7062,
+                "post_mlp": 0.4412,
+                "prefetch_hooks": 1.5822,
+                "run_ahead": 0,
+                "wait": 106.7756
+              },
+              "pf_issued_per_step": 2.6,
+              "pf_unused_evicted_per_step": 0.4,
+              "routers": 1,
+              "steps": 159,
+              "urgent_mb_per_step": 80.78
+            },
+            "policy": {
+              "available_at_open_gb": 3.989,
+              "caps_active": 1,
+              "caps_auto": 1,
+              "evict": "auto",
+              "hazard": 1,
+              "head_calls": {
+                "full": 159,
+                "k_last": 0,
+                "screened": 0
+              },
+              "layer_caps_opt": "auto",
+              "mode": "approx",
+              "plan": 0,
+              "prefill_declared": {
+                "apart": "1",
+                "chunk": "256",
+                "dn_rows": "64",
+                "drop_upto": "64",
+                "fast": "1",
+                "gpu_min": "64",
+                "gpu_min_wave": "128",
+                "join": "0.25",
+                "lend": "1",
+                "pack_min": "1",
+                "scratch_mb": "768",
+                "short_names": "router",
+                "span": "8192",
+                "waves": "1",
+                "whole_from": "0"
+              },
+              "prefill_threads": 4,
+              "preset": {
+                "cache": "slab",
+                "cache_start": "headroom:3",
+                "cross_token": "xtok_s47_h512",
+                "cross_token_file": "/var/mobile/Containers/Data/Application/AEC3C07C-1ADF-459F-8748-CFBB0EE55A75/Library/Application Support/com.jalenli.movedstore/manifest-line/inkling/derived/router.xtok_s47_h512.q8.dmr1.1e0e7f1cfc2e.bin",
+                "ctx": 4096,
+                "drafts": {
+                  "head": 0,
+                  "lookup": 0
+                },
+                "engine_mode": "approx:drop:w=0.15:beta=0.05:depth=1:unbiasw=1:dynk=0.80:nvi8=1",
+                "engine_mode_from": "modes.fast",
+                "eviction": "auto",
+                "layer_caps": "",
+                "mode": "fast",
+                "names": {
+                  "m": 3,
+                  "rule": "top"
+                },
+                "notes": [],
+                "prefill_gpu": {
+                  "experts": 0,
+                  "projections": 0
+                },
+                "priority_reads": 1,
+                "profile": "phone-small",
+                "profile_why": "chosen (--profile)",
+                "readers": 8,
+                "resident": "resident_q4",
+                "routers": "linear_k2",
+                "routers_file": "/var/mobile/Containers/Data/Application/AEC3C07C-1ADF-459F-8748-CFBB0EE55A75/Library/Application Support/com.jalenli.movedstore/manifest-line/inkling/derived/router.linear_k2.q8.dmr1.1e7849984cbb.bin",
+                "run_ahead": {
+                  "budget": 0.2,
+                  "depth": 1,
+                  "max_tok": 0,
+                  "picks": 0,
+                  "sat_skip": 1
+                },
+                "slab": {
+                  "max_gb": 8,
+                  "min_gb": 0.6,
+                  "non_cache_gb": 1.26,
+                  "rule": "footprint_target",
+                  "target_gb": 2.96
+                }
+              },
+              "priority_rule": "capi",
+              "reader_io_low": 1,
+              "readers": 8,
+              "res_memory_mode": 1,
+              "resident": "resident_q4",
+              "resident_bits": 4,
+              "router_m": 3,
+              "router_tau": -1,
+              "routers": "/var/mobile/Containers/Data/Application/AEC3C07C-1ADF-459F-8748-CFBB0EE55A75/Library/Application Support/com.jalenli.movedstore/manifest-line/inkling/derived/router.linear_k2.q8.dmr1.1e7849984cbb.bin",
+              "screened_head": 0,
+              "screened_head_why": "screened head: needs an 8-bit head with whole 64-groups (at most 4096 inputs)",
+              "slab_auto_gb": 1.7,
+              "slab_rule": {
+                "gb": 1.7,
+                "max_gb": 8,
+                "min_gb": 0.6,
+                "non_cache_gb": 1.26,
+                "rule": "footprint_target",
+                "target_gb": 2.96
+              },
+              "slots": 378,
+              "split": 1,
+              "threads": 4,
+              "xtok": 1
+            },
+            "prefix_cache": {
+              "ahead": {
+                "hits": 0,
+                "parks": 0,
+                "pending_len": 0,
+                "positions": 0,
+                "runs": 0
+              },
+              "checkpoint_budget_mb": 345.506,
+              "checkpoint_mb": 172.753,
+              "checkpoints": [
+                10
+              ],
+              "computed_positions": 10,
+              "disk_loads": 0,
+              "disk_writes": 0,
+              "live": 169,
+              "parked": 0,
+              "parked_mb": 0,
+              "parks": 0,
+              "pinned_checkpoints": 0,
+              "pinned_mb": 0,
+              "pins_over_budget": 0,
+              "pins_released": 0,
+              "requests": 2,
+              "reused_positions": 10,
+              "unparks": 0
+            },
+            "read_queue": {
+              "in_flight_1_2_3_4plus_ms_per_token": [
+                72.541,
+                33.912,
+                8.139,
+                2.358
+              ],
+              "read_bursts_per_token": 14.566,
+              "reader_idle_ms_per_token": 56.89,
+              "reader_idle_queued_ms_per_token": 1.026,
+              "tokens": 159
+            },
+            "reads": {
+              "busy_pct": 66.88,
+              "busy_s": 18.595,
+              "gb_per_s_busy": 0.79,
+              "gb_per_s_wall": 0.529,
+              "gb_read_by_pool_total": [
+                16.354,
+                0,
+                0,
+                0
+              ],
+              "mb_named_per_token": 11.661,
+              "mb_named_unused_per_token": 1.807,
+              "mb_urgent_per_token": 80.778,
+              "named_records_per_token": 2.597,
+              "pool_record_mb": [
+                4.489,
+                8.225
+              ],
+              "tokens": 159,
+              "wall_s": 27.804
+            },
+            "resolved": {
+              "background": {
+                "gate": 0,
+                "ranks": 0
+              },
+              "cache_auto": 1,
+              "cache_gb": 1.7,
+              "cache_start": "slab:footprint_target",
+              "cross_token": "/var/mobile/Containers/Data/Application/AEC3C07C-1ADF-459F-8748-CFBB0EE55A75/Library/Application Support/com.jalenli.movedstore/manifest-line/inkling/derived/router.xtok_s47_h512.q8.dmr1.1e0e7f1cfc2e.bin",
+              "cross_token_tau": 0.5,
+              "ctx": 4096,
+              "draft": "none",
+              "drafts": {
+                "head": 0,
+                "lookup": 0
+              },
+              "eviction": "auto",
+              "layer_caps": "",
+              "mode": "approx:drop:w=0.15:beta=0.05:depth=1:unbiasw=1:dynk=0.80:nvi8=1",
+              "names": {
+                "m": 3,
+                "rule": "top"
+              },
+              "prefill_chunk": 0,
+              "prefill_gpu": {
+                "experts": 0,
+                "projections": 0
+              },
+              "priority_reads": 1,
+              "profile": "phone-small",
+              "readers": 8,
+              "resident": "resident_q4",
+              "resident_bits": 4,
+              "routers": "/var/mobile/Containers/Data/Application/AEC3C07C-1ADF-459F-8748-CFBB0EE55A75/Library/Application Support/com.jalenli.movedstore/manifest-line/inkling/derived/router.linear_k2.q8.dmr1.1e7849984cbb.bin",
+              "run_ahead": {
+                "budget": 0.2,
+                "depth": 1,
+                "max_tok": 0,
+                "picks": 0,
+                "sat_skip": 1
+              },
+              "screened_head": 0,
+              "slab": {
+                "max_gb": 8,
+                "min_gb": 0.6,
+                "non_cache_gb": 1.26,
+                "rule": "footprint_target",
+                "target_gb": 2.96
+              }
+            }
+          },
+          "tok_per_s": 5.754812348201231,
+          "tokens": 160
+        },
+        "resolved": {
+          "background": {
+            "gate": 0,
+            "ranks": 0
+          },
+          "cache_auto": 1,
+          "cache_gb": 1.7,
+          "cache_start": "slab:footprint_target",
+          "cross_token": "/var/mobile/Containers/Data/Application/AEC3C07C-1ADF-459F-8748-CFBB0EE55A75/Library/Application Support/com.jalenli.movedstore/manifest-line/inkling/derived/router.xtok_s47_h512.q8.dmr1.1e0e7f1cfc2e.bin",
+          "cross_token_tau": 0.5,
+          "ctx": 4096,
+          "draft": "none",
+          "drafts": {
+            "head": 0,
+            "lookup": 0
+          },
+          "eviction": "auto",
+          "layer_caps": "",
+          "mode": "approx:drop:w=0.15:beta=0.05:depth=1:unbiasw=1:dynk=0.80:nvi8=1",
+          "names": {
+            "m": 3,
+            "rule": "top"
+          },
+          "prefill_chunk": 0,
+          "prefill_gpu": {
+            "experts": 0,
+            "projections": 0
+          },
+          "priority_reads": 1,
+          "profile": "phone-small",
+          "readers": 8,
+          "resident": "resident_q4",
+          "resident_bits": 4,
+          "routers": "/var/mobile/Containers/Data/Application/AEC3C07C-1ADF-459F-8748-CFBB0EE55A75/Library/Application Support/com.jalenli.movedstore/manifest-line/inkling/derived/router.linear_k2.q8.dmr1.1e7849984cbb.bin",
+          "run_ahead": {
+            "budget": 0.2,
+            "depth": 1,
+            "max_tok": 0,
+            "picks": 0,
+            "sat_skip": 1
+          },
+          "screened_head": 0,
+          "slab": {
+            "max_gb": 8,
+            "min_gb": 0.6,
+            "non_cache_gb": 1.26,
+            "rule": "footprint_target",
+            "target_gb": 2.96
+          }
+        },
+        "short_prefill": {
+          "chunks": 1,
+          "computed": 10,
+          "detail": {
+            "chunk": 256,
+            "chunk_asked": 256,
+            "expert_mb_mxfp8": 0,
+            "expert_mb_nvfp4": 2561.97,
+            "expert_mb_touched": 2561.97,
+            "expert_touched_mb_per_pos": 256.197,
+            "hold_releases": 0,
+            "layers": [
+              [
+                13,
+                13
+              ],
+              [
+                18,
+                18
+              ],
+              [
+                14,
+                14
+              ],
+              [
+                17,
+                17
+              ],
+              [
+                17,
+                17
+              ],
+              [
+                19,
+                19
+              ],
+              [
+                20,
+                20
+              ],
+              [
+                15,
+                15
+              ],
+              [
+                11,
+                11
+              ],
+              [
+                14,
+                14
+              ],
+              [
+                16,
+                16
+              ],
+              [
+                19,
+                19
+              ],
+              [
+                11,
+                11
+              ],
+              [
+                11,
+                11
+              ],
+              [
+                19,
+                19
+              ],
+              [
+                17,
+                17
+              ],
+              [
+                26,
+                26
+              ],
+              [
+                17,
+                17
+              ],
+              [
+                16,
+                16
+              ],
+              [
+                15,
+                15
+              ],
+              [
+                9,
+                9
+              ],
+              [
+                12,
+                12
+              ],
+              [
+                13,
+                13
+              ],
+              [
+                10,
+                10
+              ]
+            ],
+            "lent_mb": 6.13376,
+            "mb_read": 1656.52,
+            "ms_by_stage": {
+              "attn_core": 6.21904,
+              "attn_out": 83.2643,
+              "attn_proj": 178.146,
+              "cache": 0.50571,
+              "depth_attn": 3.04592,
+              "embed": 1.328,
+              "experts": 362.023,
+              "experts_mxfp8": 0,
+              "experts_nvfp4": 362.023,
+              "gates_norms_quant": 32.9055,
+              "head": 6.66179,
+              "moe_mxfp8": 0,
+              "moe_nvfp4": 1801.5,
+              "moe_router": 0.405626,
+              "names": 5.54229,
+              "of_core_global": 1.46988,
+              "of_core_sliding": 4.74916,
+              "of_out_proj": 79.0208,
+              "of_which_gates": 18.7015,
+              "post_mlp": 2.49608,
+              "proj_in": 178.146,
+              "wait": 1428.15
+            },
+            "read_hist": [
+              2703,
+              369,
+              0,
+              0,
+              0
+            ],
+            "read_mb_per_pos": 165.652,
+            "reads_mb": 1656.52,
+            "records_once_mb": 1656.52,
+            "resident_mb_touched": 1142.02,
+            "resident_touched_mb_per_pos": 114.202,
+            "span": 8192,
+            "span_asked": 8192,
+            "spans": 1,
+            "union_batches": 0,
+            "wait_ms": 1428.15
+          },
+          "mb_read": 1656.52,
+          "ms": 2115.97,
+          "ms_prefill": 2147.97,
+          "ms_preload": 0,
+          "ms_restore": 0.046458,
+          "ms_wait": 1428.15,
+          "positions": 10,
+          "preloaded": 0,
+          "reused": 0,
+          "source": "cold"
+        },
+        "short_prefill_s": 2.21395206451416,
+        "thermal": "nominal -> nominal"
+      },
+      "lever": {
+        "engine": "ready",
+        "load_s": 1.3817039728164673,
+        "mem": {
+          "available_gb": 1.310846856,
+          "peak_gb": 3.025703032,
+          "phys_footprint_gb": 2.98412044,
+          "thermal": "nominal"
+        },
+        "pitt": {
+          "decode_s": 51.790732979774475,
+          "ids": [
+            149876,
+            220,
+            52578,
+            157923,
+            11,
+            149984,
+            165483,
+            150225,
+            149876,
+            152652,
+            13,
+            149917,
+            158897,
+            149884,
+            149878,
+            151516,
+            150382,
+            1075,
+            149890,
+            150008,
+            150116,
+            150145,
+            149887,
+            154449,
+            149880,
+            167743,
+            150883,
+            149876,
+            220,
+            68073,
+            258,
+            156963,
+            13,
+            149917,
+            152652,
+            149933,
+            185187,
+            149881,
+            220,
+            74125,
+            23,
+            149910,
+            149876,
+            157728,
+            11,
+            150180,
+            150030,
+            152961,
+            149887,
+            149878,
+            150562,
+            149882,
+            151133,
+            149878,
+            152639,
+            13,
+            149917,
+            152639,
+            149933,
+            154627,
+            149894,
+            149876,
+            150954,
+            149879,
+            149876,
+            150374,
+            12,
+            1217,
+            152652,
+            11,
+            149880,
+            149921,
+            149933,
+            157071,
+            155629,
+            220,
+            36975,
+            13,
+            68014,
+            371,
+            152652,
+            149879,
+            220,
+            136558,
+            150008,
+            149878,
+            150317,
+            149880,
+            153211,
+            30778,
+            151698,
+            13,
+            150129,
+            149933,
+            185187,
+            149881,
+            220,
+            74125,
+            23,
+            149910,
+            149876,
+            157728,
+            11,
+            150180,
+            150030,
+            152961,
+            149887,
+            149878,
+            150562,
+            149882,
+            151133,
+            149878,
+            152639,
+            13,
+            149917,
+            152639,
+            149933,
+            154627,
+            149894,
+            149876,
+            150954,
+            149879,
+            149876,
+            150374,
+            12,
+            1217,
+            152652,
+            11,
+            149880,
+            149921,
+            149933,
+            157071,
+            155629,
+            220,
+            36975,
+            13,
+            149917,
+            152652,
+            149933,
+            151534,
+            151916,
+            150053,
+            149910,
+            149876,
+            156370,
+            11,
+            150180,
+            149919,
+            74282,
+            149921,
+            220,
+            136558,
+            13,
+            68014,
+            371,
+            152652,
+            149879,
+            220,
+            136558,
+            150008
+          ],
+          "stats": {
+            "approx": {
+              "bdrop": 0,
+              "beta": 0.05,
+              "depth": 1,
+              "dynk": 0.8,
+              "gate_thr": 0,
+              "i8_experts": 0,
+              "k1": 0,
+              "late_dropped": 0,
+              "late_ms": 1000,
+              "late_waited": 0,
+              "layer_steps": 7632,
+              "max_replaced_weight": 0.363,
+              "nvi8": 1,
+              "on": 1,
+              "picks_left_out_per_token": 176.761,
+              "picks_read_and_waited_per_token": 0,
+              "prog_fine": 0,
+              "read_now": 0,
+              "read_w": 0.15,
+              "replaced": 28105,
+              "steps_with_a_drop_share": 0.989,
+              "steps_with_a_replacement": 7551,
+              "tokens": 159,
+              "unbiasw": 1,
+              "weight_left_out_per_token_mean": 15.386,
+              "weight_left_out_per_token_p90": 16.582,
+              "weight_read_now_sum": 0,
+              "weight_replaced_per_step": 0.321,
+              "weight_replaced_sum": 2446.408
+            },
+            "background_reads": {
+              "caps_active": 1,
+              "issued_per_token": 0,
+              "mb_per_token": 0,
+              "refused_per_token": 0,
+              "used_per_token": 0
+            },
+            "cache_auto": null,
+            "cache_lock": {
+              "budget_gb": 1.6969,
+              "locked": 1,
+              "locked_gb": 1.6969,
+              "refused": 0
+            },
+            "capabilities": {
+              "ref_path": 1,
+              "verify": 1
+            },
+            "hook": {
+              "inner": {
+                "active": 1,
+                "all": {
+                  "steps": 7632,
+                  "top_k_in_named8": 0.783559,
+                  "top_k_in_named12": 0.900485,
+                  "top_k_in_named16": 0.946213,
+                  "weight_in_named8": 0.868413,
+                  "weight_in_named12": 0.945267,
+                  "weight_in_named16": 0.97293
+                },
+                "bits": 8,
+                "ecache": 0,
+                "ecache_hit_rate": 0,
+                "first": {
+                  "steps": 318,
+                  "top_k_in_named8": 0.75511,
+                  "top_k_in_named12": 0.867531,
+                  "top_k_in_named16": 0.914701,
+                  "weight_in_named8": 0.883035,
+                  "weight_in_named12": 0.943885,
+                  "weight_in_named16": 0.965689
+                },
+                "lag": 2,
+                "lagged": {
+                  "steps": 7314,
+                  "top_k_in_named8": 0.784796,
+                  "top_k_in_named12": 0.901918,
+                  "top_k_in_named16": 0.947583,
+                  "weight_in_named8": 0.867777,
+                  "weight_in_named12": 0.945327,
+                  "weight_in_named16": 0.973245
+                },
+                "lead": {
+                  "one_position_lead_ms": 8.22674,
+                  "one_position_names": 7412,
+                  "verify_lead_ms": 0,
+                  "verify_names": 0
+                },
+                "m": 3,
+                "router_ms_per_token": 1.48813,
+                "router_weight_mb_per_token": 44.4948,
+                "split": 0,
+                "tau": -1,
+                "verify_steps_by_position": [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "verify_top_k_in_named8_by_position": [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "verify_top_k_in_named16_by_position": [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ]
+              },
+              "ms_per_token": 0.894593,
+              "named_per_token": 31.3899,
+              "source_step": 47,
+              "targets": 6,
+              "tau": 0.5,
+              "top_k_in_named8": 0.677083,
+              "top_k_in_named16": 0.846255
+            },
+            "loop": {
+              "hit_rate_looped": 0.465,
+              "hit_rate_other": 0.551,
+              "looped_picks_per_token": 288,
+              "picks_used_by_an_earlier_pass_per_token": 78.176,
+              "reread_mb_per_token_approx": 0,
+              "reread_within_token_per_token": 0
+            },
+            "memory": {
+              "footprint_gb": 2.998,
+              "footprint_peak_gb": 3.026,
+              "held_gb": 1.697,
+              "mode": 1,
+              "model": {
+                "kv_reserved_gb": 0.134,
+                "prefill_scratch_gb": 0.002,
+                "prefill_xqb_gb": 0,
+                "recurrent_gb": 0.173,
+                "resident_gb": 0.712
+              },
+              "reader_gb_read": 18.208
+            },
+            "model": {
+              "hit": 0.49,
+              "late": 0,
+              "mb_read_per_step": 104.04,
+              "model": {
+                "gpu_decode": {
+                  "cbs": 3127,
+                  "decline_reason": "",
+                  "fallbacks": 0,
+                  "passes": 159
+                }
+              },
+              "ms_per_step": {
+                "attn_core": 0,
+                "attn_out": 0,
+                "attn_proj": 0,
+                "cache_mgmt": 0.1064,
+                "depth_attn": 0,
+                "embed": 0.2645,
+                "experts": 0.0024,
+                "head": 0.4318,
+                "message_gates_norms": 0,
+                "moe_router": 0.0338,
+                "post_mlp": 184.9971,
+                "prefetch_hooks": 3.5305,
+                "run_ahead": 0,
+                "wait": 0
+              },
+              "pf_issued_per_step": 3.47,
+              "pf_unused_evicted_per_step": 1.01,
+              "routers": 1,
+              "steps": 159,
+              "urgent_mb_per_step": 89.08
+            },
+            "policy": {
+              "available_at_open_gb": 4.154,
+              "caps_active": 1,
+              "caps_auto": 1,
+              "evict": "auto",
+              "hazard": 1,
+              "head_calls": {
+                "full": 159,
+                "k_last": 0,
+                "screened": 0
+              },
+              "layer_caps_opt": "auto",
+              "mode": "approx",
+              "plan": 0,
+              "prefill_declared": {
+                "apart": "1",
+                "chunk": "256",
+                "dn_rows": "64",
+                "drop_upto": "64",
+                "fast": "1",
+                "gpu_min": "64",
+                "gpu_min_wave": "128",
+                "join": "0.25",
+                "lend": "1",
+                "pack_min": "1",
+                "scratch_mb": "768",
+                "short_names": "router",
+                "span": "8192",
+                "waves": "1",
+                "whole_from": "0"
+              },
+              "prefill_threads": 4,
+              "preset": {
+                "cache": "slab",
+                "cache_start": "headroom:3",
+                "cross_token": "xtok_s47_h512",
+                "cross_token_file": "/var/mobile/Containers/Data/Application/AEC3C07C-1ADF-459F-8748-CFBB0EE55A75/Library/Application Support/com.jalenli.movedstore/manifest-line/inkling/derived/router.xtok_s47_h512.q8.dmr1.1e0e7f1cfc2e.bin",
+                "ctx": 4096,
+                "drafts": {
+                  "head": 0,
+                  "lookup": 0
+                },
+                "engine_mode": "approx:drop:w=0.15:beta=0.05:depth=1:unbiasw=1:dynk=0.80:nvi8=1",
+                "engine_mode_from": "modes.fast",
+                "eviction": "auto",
+                "layer_caps": "",
+                "mode": "fast",
+                "names": {
+                  "m": 3,
+                  "rule": "top"
+                },
+                "notes": [],
+                "prefill_gpu": {
+                  "experts": 0,
+                  "projections": 0
+                },
+                "priority_reads": 1,
+                "profile": "phone-small",
+                "profile_why": "chosen (--profile)",
+                "readers": 8,
+                "resident": "resident_q4",
+                "routers": "linear_k2",
+                "routers_file": "/var/mobile/Containers/Data/Application/AEC3C07C-1ADF-459F-8748-CFBB0EE55A75/Library/Application Support/com.jalenli.movedstore/manifest-line/inkling/derived/router.linear_k2.q8.dmr1.1e7849984cbb.bin",
+                "run_ahead": {
+                  "budget": 0.2,
+                  "depth": 1,
+                  "max_tok": 0,
+                  "picks": 0,
+                  "sat_skip": 1
+                },
+                "slab": {
+                  "max_gb": 8,
+                  "min_gb": 0.6,
+                  "non_cache_gb": 1.26,
+                  "rule": "footprint_target",
+                  "target_gb": 2.96
+                }
+              },
+              "priority_rule": "capi",
+              "reader_io_low": 1,
+              "readers": 8,
+              "res_memory_mode": 1,
+              "resident": "resident_q4",
+              "resident_bits": 4,
+              "router_m": 3,
+              "router_tau": -1,
+              "routers": "/var/mobile/Containers/Data/Application/AEC3C07C-1ADF-459F-8748-CFBB0EE55A75/Library/Application Support/com.jalenli.movedstore/manifest-line/inkling/derived/router.linear_k2.q8.dmr1.1e7849984cbb.bin",
+              "screened_head": 0,
+              "screened_head_why": "screened head: needs an 8-bit head with whole 64-groups (at most 4096 inputs)",
+              "slab_auto_gb": 1.7,
+              "slab_rule": {
+                "gb": 1.7,
+                "max_gb": 8,
+                "min_gb": 0.6,
+                "non_cache_gb": 1.26,
+                "rule": "footprint_target",
+                "target_gb": 2.96
+              },
+              "slots": 378,
+              "split": 1,
+              "threads": 4,
+              "xtok": 1
+            },
+            "prefix_cache": {
+              "ahead": {
+                "hits": 0,
+                "parks": 0,
+                "pending_len": 0,
+                "positions": 0,
+                "runs": 0
+              },
+              "checkpoint_budget_mb": 345.506,
+              "checkpoint_mb": 172.753,
+              "checkpoints": [
+                10
+              ],
+              "computed_positions": 10,
+              "disk_loads": 0,
+              "disk_writes": 0,
+              "live": 169,
+              "parked": 0,
+              "parked_mb": 0,
+              "parks": 0,
+              "pinned_checkpoints": 0,
+              "pinned_mb": 0,
+              "pins_over_budget": 0,
+              "pins_released": 0,
+              "requests": 2,
+              "reused_positions": 10,
+              "unparks": 0
+            },
+            "read_queue": {
+              "in_flight_1_2_3_4plus_ms_per_token": [
+                79.082,
+                43.647,
+                11.653,
+                4.364
+              ],
+              "read_bursts_per_token": 15.572,
+              "reader_idle_ms_per_token": 184.077,
+              "reader_idle_queued_ms_per_token": 2.925,
+              "tokens": 159
+            },
+            "reads": {
+              "busy_pct": 42.593,
+              "busy_s": 22.061,
+              "gb_per_s_busy": 0.75,
+              "gb_per_s_wall": 0.319,
+              "gb_read_by_pool_total": [
+                18.208,
+                0,
+                0,
+                0
+              ],
+              "mb_named_per_token": 14.964,
+              "mb_named_unused_per_token": 4.546,
+              "mb_urgent_per_token": 89.078,
+              "named_records_per_token": 3.472,
+              "pool_record_mb": [
+                4.489,
+                8.225
+              ],
+              "tokens": 159,
+              "wall_s": 51.794
+            },
+            "resolved": {
+              "background": {
+                "gate": 0,
+                "ranks": 0
+              },
+              "cache_auto": 1,
+              "cache_gb": 1.7,
+              "cache_start": "slab:footprint_target",
+              "cross_token": "/var/mobile/Containers/Data/Application/AEC3C07C-1ADF-459F-8748-CFBB0EE55A75/Library/Application Support/com.jalenli.movedstore/manifest-line/inkling/derived/router.xtok_s47_h512.q8.dmr1.1e0e7f1cfc2e.bin",
+              "cross_token_tau": 0.5,
+              "ctx": 4096,
+              "draft": "none",
+              "drafts": {
+                "head": 0,
+                "lookup": 0
+              },
+              "eviction": "auto",
+              "layer_caps": "",
+              "mode": "approx:drop:w=0.15:beta=0.05:depth=1:unbiasw=1:dynk=0.80:nvi8=1",
+              "names": {
+                "m": 3,
+                "rule": "top"
+              },
+              "prefill_chunk": 0,
+              "prefill_gpu": {
+                "experts": 0,
+                "projections": 0
+              },
+              "priority_reads": 1,
+              "profile": "phone-small",
+              "readers": 8,
+              "resident": "resident_q4",
+              "resident_bits": 4,
+              "routers": "/var/mobile/Containers/Data/Application/AEC3C07C-1ADF-459F-8748-CFBB0EE55A75/Library/Application Support/com.jalenli.movedstore/manifest-line/inkling/derived/router.linear_k2.q8.dmr1.1e7849984cbb.bin",
+              "run_ahead": {
+                "budget": 0.2,
+                "depth": 1,
+                "max_tok": 0,
+                "picks": 0,
+                "sat_skip": 1
+              },
+              "screened_head": 0,
+              "slab": {
+                "max_gb": 8,
+                "min_gb": 0.6,
+                "non_cache_gb": 1.26,
+                "rule": "footprint_target",
+                "target_gb": 2.96
+              }
+            }
+          },
+          "tok_per_s": 3.0893557745646087,
+          "tokens": 160
+        },
+        "resolved": {
+          "background": {
+            "gate": 0,
+            "ranks": 0
+          },
+          "cache_auto": 1,
+          "cache_gb": 1.7,
+          "cache_start": "slab:footprint_target",
+          "cross_token": "/var/mobile/Containers/Data/Application/AEC3C07C-1ADF-459F-8748-CFBB0EE55A75/Library/Application Support/com.jalenli.movedstore/manifest-line/inkling/derived/router.xtok_s47_h512.q8.dmr1.1e0e7f1cfc2e.bin",
+          "cross_token_tau": 0.5,
+          "ctx": 4096,
+          "draft": "none",
+          "drafts": {
+            "head": 0,
+            "lookup": 0
+          },
+          "eviction": "auto",
+          "layer_caps": "",
+          "mode": "approx:drop:w=0.15:beta=0.05:depth=1:unbiasw=1:dynk=0.80:nvi8=1",
+          "names": {
+            "m": 3,
+            "rule": "top"
+          },
+          "prefill_chunk": 0,
+          "prefill_gpu": {
+            "experts": 0,
+            "projections": 0
+          },
+          "priority_reads": 1,
+          "profile": "phone-small",
+          "readers": 8,
+          "resident": "resident_q4",
+          "resident_bits": 4,
+          "routers": "/var/mobile/Containers/Data/Application/AEC3C07C-1ADF-459F-8748-CFBB0EE55A75/Library/Application Support/com.jalenli.movedstore/manifest-line/inkling/derived/router.linear_k2.q8.dmr1.1e7849984cbb.bin",
+          "run_ahead": {
+            "budget": 0.2,
+            "depth": 1,
+            "max_tok": 0,
+            "picks": 0,
+            "sat_skip": 1
+          },
+          "screened_head": 0,
+          "slab": {
+            "max_gb": 8,
+            "min_gb": 0.6,
+            "non_cache_gb": 1.26,
+            "rule": "footprint_target",
+            "target_gb": 2.96
+          }
+        },
+        "short_prefill": {
+          "chunks": 1,
+          "computed": 10,
+          "detail": {
+            "chunk": 256,
+            "chunk_asked": 256,
+            "expert_mb_mxfp8": 0,
+            "expert_mb_nvfp4": 2584.37,
+            "expert_mb_touched": 2584.37,
+            "expert_touched_mb_per_pos": 258.437,
+            "hold_releases": 0,
+            "layers": [
+              [
+                13,
+                13
+              ],
+              [
+                18,
+                18
+              ],
+              [
+                14,
+                14
+              ],
+              [
+                17,
+                17
+              ],
+              [
+                17,
+                17
+              ],
+              [
+                19,
+                19
+              ],
+              [
+                20,
+                20
+              ],
+              [
+                14,
+                14
+              ],
+              [
+                11,
+                11
+              ],
+              [
+                14,
+                14
+              ],
+              [
+                16,
+                16
+              ],
+              [
+                19,
+                19
+              ],
+              [
+                11,
+                11
+              ],
+              [
+                12,
+                12
+              ],
+              [
+                18,
+                18
+              ],
+              [
+                17,
+                17
+              ],
+              [
+                28,
+                28
+              ],
+              [
+                17,
+                17
+              ],
+              [
+                16,
+                16
+              ],
+              [
+                15,
+                15
+              ],
+              [
+                9,
+                9
+              ],
+              [
+                12,
+                12
+              ],
+              [
+                14,
+                14
+              ],
+              [
+                10,
+                10
+              ]
+            ],
+            "lent_mb": 6.13376,
+            "mb_read": 1665.5,
+            "ms_by_stage": {
+              "attn_core": 6.28058,
+              "attn_out": 85.0919,
+              "attn_proj": 185.084,
+              "cache": 0.603173,
+              "depth_attn": 3.19529,
+              "embed": 1.37267,
+              "experts": 383.779,
+              "experts_mxfp8": 0,
+              "experts_nvfp4": 383.779,
+              "gates_norms_quant": 30.7557,
+              "head": 6.34479,
+              "moe_mxfp8": 0,
+              "moe_nvfp4": 1865.45,
+              "moe_router": 0.476584,
+              "names": 5.94254,
+              "of_core_global": 1.02729,
+              "of_core_sliding": 5.25329,
+              "of_out_proj": 80.6883,
+              "of_which_gates": 17.5921,
+              "post_mlp": 2.61967,
+              "proj_in": 185.084,
+              "wait": 1469.31
+            },
+            "read_hist": [
+              2701,
+              371,
+              0,
+              0,
+              0
+            ],
+            "read_mb_per_pos": 166.55,
+            "reads_mb": 1665.5,
+            "records_once_mb": 1665.5,
+            "resident_mb_touched": 1142.02,
+            "resident_touched_mb_per_pos": 114.202,
+            "span": 8192,
+            "span_asked": 8192,
+            "spans": 1,
+            "union_batches": 0,
+            "wait_ms": 1469.31
+          },
+          "mb_read": 1665.5,
+          "ms": 2186.75,
+          "ms_prefill": 2226.1,
+          "ms_preload": 0,
+          "ms_restore": 0.043375,
+          "ms_wait": 1469.31,
+          "positions": 10,
+          "preloaded": 0,
+          "reused": 0,
+          "source": "cold"
+        },
+        "short_prefill_s": 2.285642981529236,
+        "thermal": "nominal -> nominal"
+      }
+    },
+    "available_at_open_gb": 4.2881826,
+    "conversations_before": 0,
+    "files_before": {
+      "inkling/.download/manifest.json": "71993|1797243478",
+      "inkling/chat_template.jinja": "6868|1797243554",
+      "inkling/config.json": "2722|1797243550",
+      "inkling/derived/resident_q4.dmres1.15a39fa8aa48.bin": "712900608|1797243618",
+      "inkling/derived/router.linear_k2.q8.dmr1.1e7849984cbb.bin": "49152000|1797244363",
+      "inkling/derived/router.xtok_s47_h512.q8.dmr1.1e0e7f1cfc2e.bin": "20709376|1797243640",
+      "inkling/embeddings.safetensors": "926319056|1797243575",
+      "inkling/generation_config.json": "98|1797243551",
+      "inkling/LICENSE": "11343|1797243554",
+      "inkling/moved-store.json": "71993|1797243549",
+      "inkling/mtp.safetensors": "635801416|1797768255",
+      "inkling/NOTICE.md": "2101|1797243554",
+      "inkling/store_nv4/layer_20.bin": "574619648|1797244261",
+      "inkling/store_nv4/layer_21.bin": "574619648|1797244290",
+      "inkling/store_nv4/layer_22.bin": "574619648|1797244318",
+      "inkling/store_nv4/layer_23.bin": "574619648|1797244345",
+      "inkling/store/layer_00.bin": "574619648|1797243656",
+      "inkling/store/layer_01.bin": "574619648|1797243688",
+      "inkling/store/layer_02.bin": "574619648|1797243722",
+      "inkling/store/layer_03.bin": "574619648|1797243754",
+      "inkling/store/layer_04.bin": "574619648|1797243784",
+      "inkling/store/layer_05.bin": "574619648|1797243814",
+      "inkling/store/layer_06.bin": "574619648|1797243846",
+      "inkling/store/layer_07.bin": "574619648|1797243874",
+      "inkling/store/layer_08.bin": "574619648|1797243903",
+      "inkling/store/layer_09.bin": "574619648|1797243934",
+      "inkling/store/layer_10.bin": "574619648|1797243962",
+      "inkling/store/layer_11.bin": "574619648|1797243992",
+      "inkling/store/layer_12.bin": "574619648|1797244022",
+      "inkling/store/layer_13.bin": "574619648|1797244052",
+      "inkling/store/layer_14.bin": "574619648|1797244082",
+      "inkling/store/layer_15.bin": "574619648|1797244112",
+      "inkling/store/layer_16.bin": "574619648|1797244142",
+      "inkling/store/layer_17.bin": "574619648|1797244172",
+      "inkling/store/layer_18.bin": "574619648|1797244201",
+      "inkling/store/layer_19.bin": "574619648|1797244232",
+      "inkling/tokenizer_config.json": "13235|1797243553",
+      "inkling/tokenizer.json": "26178678|1797243552"
+    },
+    "first_screen": "chat",
+    "free_start": {
+      "free_gb": 1.130496,
+      "free_important_gb": 1.130512384
+    },
+    "lever": "gpu_decode",
+    "lever_mode": "fast",
+    "lever_opts": "gpu_decode=1",
+    "mode_default": "fast",
+    "mode_saved": null,
+    "model": "inkling",
+    "opts": "gpu_decode=0",
+    "profile": "phone-small",
+    "thermal_start": "nominal",
+    "volume_free_gb": 1.368064,
+    "volume_free_important_gb": 1.382605036
+  },
+  "exact": {
+    "arms": {
+      "default": {
+        "engine": "ready",
+        "load_s": 1.3997989892959595,
+        "mem": {
+          "available_gb": 1.328623592,
+          "peak_gb": 2.966360088,
+          "phys_footprint_gb": 2.966343704,
+          "thermal": "nominal"
+        },
+        "pitt": {
+          "decode_s": 44.0070219039917,
+          "ids": [
+            149876,
+            157728,
+            11,
+            150180,
+            154627,
+            149878,
+            152639,
+            149881,
+            220,
+            73305,
+            19,
+            13,
+            149917,
+            152639,
+            149933,
+            157071,
+            155629,
+            151349,
+            32445,
+            326,
+            11,
+            150273,
+            149876,
+            190883,
+            149879,
+            220,
+            63021,
+            11,
+            149880,
+            149933,
+            154706,
+            149894,
+            149876,
+            150954,
+            149879,
+            149876,
+            150374,
+            12,
+            1217,
+            220,
+            52578,
+            155136,
+            163658,
+            133997,
+            13,
+            149917,
+            152639,
+            149933,
+            154627,
+            149882,
+            154476,
+            149876,
+            157728,
+            149920,
+            149876,
+            156370,
+            11,
+            150180,
+            150030,
+            150056,
+            157109,
+            149881,
+            149876,
+            150942
+          ],
+          "stats": {
+            "approx": {
+              "bdrop": 0,
+              "beta": 0,
+              "depth": 0,
+              "dynk": 0,
+              "gate_thr": 0,
+              "i8_experts": 0,
+              "k1": 0,
+              "late_dropped": 0,
+              "late_ms": 1000,
+              "late_waited": 0,
+              "layer_steps": 0,
+              "max_replaced_weight": 0,
+              "nvi8": 0,
+              "on": 0,
+              "picks_left_out_per_token": 0,
+              "picks_read_and_waited_per_token": 0,
+              "prog_fine": 0,
+              "read_now": 0,
+              "read_w": 2,
+              "replaced": 0,
+              "steps_with_a_drop_share": 0,
+              "steps_with_a_replacement": 0,
+              "tokens": 0,
+              "unbiasw": 1,
+              "weight_left_out_per_token_mean": 0,
+              "weight_left_out_per_token_p90": 0,
+              "weight_read_now_sum": 0,
+              "weight_replaced_per_step": 0,
+              "weight_replaced_sum": 0
+            },
+            "background_reads": {
+              "caps_active": 1,
+              "issued_per_token": 0,
+              "mb_per_token": 0,
+              "refused_per_token": 0,
+              "used_per_token": 0
+            },
+            "cache_auto": null,
+            "cache_lock": {
+              "budget_gb": 1.6969,
+              "locked": 1,
+              "locked_gb": 1.6969,
+              "refused": 0
+            },
+            "capabilities": {
+              "ref_path": 1,
+              "verify": 1
+            },
+            "hook": {
+              "inner": {
+                "active": 1,
+                "all": {
+                  "steps": 3024,
+                  "top_k_in_named8": 0.801091,
+                  "top_k_in_named12": 0.918651,
+                  "top_k_in_named16": 0.959821,
+                  "weight_in_named8": 0.878665,
+                  "weight_in_named12": 0.953952,
+                  "weight_in_named16": 0.978613
+                },
+                "bits": 8,
+                "ecache": 0,
+                "ecache_hit_rate": 0,
+                "first": {
+                  "steps": 126,
+                  "top_k_in_named8": 0.761905,
+                  "top_k_in_named12": 0.881944,
+                  "top_k_in_named16": 0.93254,
+                  "weight_in_named8": 0.87211,
+                  "weight_in_named12": 0.937742,
+                  "weight_in_named16": 0.964062
+                },
+                "lag": 2,
+                "lagged": {
+                  "steps": 2898,
+                  "top_k_in_named8": 0.802795,
+                  "top_k_in_named12": 0.920247,
+                  "top_k_in_named16": 0.961008,
+                  "weight_in_named8": 0.87895,
+                  "weight_in_named12": 0.954657,
+                  "weight_in_named16": 0.979246
+                },
+                "lead": {
+                  "one_position_lead_ms": 26.5909,
+                  "one_position_names": 17120,
+                  "verify_lead_ms": 0,
+                  "verify_names": 0
+                },
+                "m": 8,
+                "router_ms_per_token": 1.07304,
+                "router_weight_mb_per_token": 44.4948,
+                "split": 0,
+                "tau": 0.5,
+                "verify_steps_by_position": [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "verify_top_k_in_named8_by_position": [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "verify_top_k_in_named16_by_position": [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ]
+              },
+              "ms_per_token": 0.543433,
+              "named_per_token": 31.1429,
+              "source_step": 47,
+              "targets": 6,
+              "tau": 0.5,
+              "top_k_in_named8": 0.633401,
+              "top_k_in_named16": 0.816196
+            },
+            "loop": {
+              "hit_rate_looped": 0.773,
+              "hit_rate_other": 0.703,
+              "looped_picks_per_token": 288,
+              "picks_used_by_an_earlier_pass_per_token": 123.683,
+              "reread_mb_per_token_approx": 0,
+              "reread_within_token_per_token": 0
+            },
+            "memory": {
+              "footprint_gb": 2.966,
+              "footprint_peak_gb": 2.966,
+              "held_gb": 1.697,
+              "mode": 1,
+              "model": {
+                "kv_reserved_gb": 0.134,
+                "prefill_scratch_gb": 0.002,
+                "prefill_xqb_gb": 0,
+                "recurrent_gb": 0.173,
+                "resident_gb": 0.712
+              },
+              "reader_gb_read": 41.4
+            },
+            "model": {
+              "hit": 0.76,
+              "late": 0.16,
+              "mb_read_per_step": 568.35,
+              "model": {
+                "gpu_decode": {
+                  "cbs": 0,
+                  "decline_reason": "gpu_decode=0",
+                  "fallbacks": 0,
+                  "passes": 0
+                }
+              },
+              "ms_per_step": {
+                "attn_core": 1.0726,
+                "attn_out": 4.4102,
+                "attn_proj": 13.8244,
+                "cache_mgmt": 0.1809,
+                "depth_attn": 0.5481,
+                "embed": 0.721,
+                "experts": 54.4319,
+                "head": 6.2693,
+                "message_gates_norms": 3.8177,
+                "moe_router": 1.2621,
+                "post_mlp": 0.3755,
+                "prefetch_hooks": 1.6874,
+                "run_ahead": 19.3381,
+                "wait": 590.5506
+              },
+              "pf_issued_per_step": 92.65,
+              "pf_unused_evicted_per_step": 9.56,
+              "routers": 1,
+              "steps": 63,
+              "urgent_mb_per_step": 152.42
+            },
+            "policy": {
+              "available_at_open_gb": 4.144,
+              "caps_active": 1,
+              "caps_auto": 1,
+              "evict": "auto",
+              "hazard": 1,
+              "head_calls": {
+                "full": 63,
+                "k_last": 0,
+                "screened": 0
+              },
+              "layer_caps_opt": "auto",
+              "mode": "lossless",
+              "plan": 0,
+              "prefill_declared": {
+                "apart": "1",
+                "chunk": "256",
+                "dn_rows": "64",
+                "drop_upto": "64",
+                "fast": "1",
+                "gpu_min": "64",
+                "gpu_min_wave": "128",
+                "join": "0.25",
+                "lend": "1",
+                "pack_min": "1",
+                "scratch_mb": "768",
+                "short_names": "router",
+                "span": "8192",
+                "waves": "1",
+                "whole_from": "0"
+              },
+              "prefill_threads": 4,
+              "preset": {
+                "cache": "slab",
+                "cache_start": "headroom:3",
+                "cross_token": "xtok_s47_h512",
+                "cross_token_file": "/var/mobile/Containers/Data/Application/AEC3C07C-1ADF-459F-8748-CFBB0EE55A75/Library/Application Support/com.jalenli.movedstore/manifest-line/inkling/derived/router.xtok_s47_h512.q8.dmr1.1e0e7f1cfc2e.bin",
+                "ctx": 4096,
+                "drafts": {
+                  "head": 0,
+                  "lookup": 0
+                },
+                "engine_mode": "lossless",
+                "engine_mode_from": "modes.exact",
+                "eviction": "auto",
+                "layer_caps": "",
+                "mode": "exact",
+                "names": {
+                  "candidates": 16,
+                  "rule": "confidence",
+                  "tau": 0.5
+                },
+                "notes": [],
+                "prefill_gpu": {
+                  "experts": 0,
+                  "projections": 0
+                },
+                "priority_reads": 1,
+                "profile": "phone-small",
+                "profile_why": "chosen (--profile)",
+                "readers": 8,
+                "resident": "resident_q4",
+                "routers": "linear_k2",
+                "routers_file": "/var/mobile/Containers/Data/Application/AEC3C07C-1ADF-459F-8748-CFBB0EE55A75/Library/Application Support/com.jalenli.movedstore/manifest-line/inkling/derived/router.linear_k2.q8.dmr1.1e7849984cbb.bin",
+                "run_ahead": {
+                  "budget": 0.2,
+                  "depth": 1,
+                  "max_tok": 0,
+                  "picks": 8,
+                  "sat_skip": 1
+                },
+                "slab": {
+                  "max_gb": 8,
+                  "min_gb": 0.6,
+                  "non_cache_gb": 1.26,
+                  "rule": "footprint_target",
+                  "target_gb": 2.96
+                }
+              },
+              "priority_rule": "capi",
+              "reader_io_low": 1,
+              "readers": 8,
+              "res_memory_mode": 1,
+              "resident": "resident_q4",
+              "resident_bits": 4,
+              "router_m": 8,
+              "router_tau": 0.5,
+              "routers": "/var/mobile/Containers/Data/Application/AEC3C07C-1ADF-459F-8748-CFBB0EE55A75/Library/Application Support/com.jalenli.movedstore/manifest-line/inkling/derived/router.linear_k2.q8.dmr1.1e7849984cbb.bin",
+              "screened_head": 0,
+              "screened_head_why": "screened head: needs an 8-bit head with whole 64-groups (at most 4096 inputs)",
+              "slab_auto_gb": 1.7,
+              "slab_rule": {
+                "gb": 1.7,
+                "max_gb": 8,
+                "min_gb": 0.6,
+                "non_cache_gb": 1.26,
+                "rule": "footprint_target",
+                "target_gb": 2.96
+              },
+              "slots": 378,
+              "split": 1,
+              "threads": 4,
+              "xtok": 1
+            },
+            "prefix_cache": {
+              "ahead": {
+                "hits": 0,
+                "parks": 0,
+                "pending_len": 0,
+                "positions": 0,
+                "runs": 0
+              },
+              "checkpoint_budget_mb": 345.506,
+              "checkpoint_mb": 172.753,
+              "checkpoints": [
+                10
+              ],
+              "computed_positions": 10,
+              "disk_loads": 0,
+              "disk_writes": 0,
+              "live": 73,
+              "parked": 0,
+              "parked_mb": 0,
+              "parks": 0,
+              "pinned_checkpoints": 0,
+              "pinned_mb": 0,
+              "pins_over_budget": 0,
+              "pins_released": 0,
+              "requests": 2,
+              "reused_positions": 10,
+              "unparks": 0
+            },
+            "read_queue": {
+              "in_flight_1_2_3_4plus_ms_per_token": [
+                40.338,
+                64.978,
+                80.565,
+                494.586
+              ],
+              "read_bursts_per_token": 8.381,
+              "reader_idle_ms_per_token": 17.741,
+              "reader_idle_queued_ms_per_token": 0.337,
+              "tokens": 63
+            },
+            "reads": {
+              "busy_pct": 97.395,
+              "busy_s": 42.862,
+              "gb_per_s_busy": 0.835,
+              "gb_per_s_wall": 0.813,
+              "gb_read_by_pool_total": [
+                41.4,
+                0,
+                0,
+                0
+              ],
+              "mb_named_per_token": 415.929,
+              "mb_named_unused_per_token": 42.897,
+              "mb_urgent_per_token": 152.42,
+              "named_records_per_token": 92.651,
+              "pool_record_mb": [
+                4.489,
+                8.225
+              ],
+              "tokens": 63,
+              "wall_s": 44.008
+            },
+            "resolved": {
+              "background": {
+                "gate": 0,
+                "ranks": 0
+              },
+              "cache_auto": 1,
+              "cache_gb": 1.7,
+              "cache_start": "slab:footprint_target",
+              "cross_token": "/var/mobile/Containers/Data/Application/AEC3C07C-1ADF-459F-8748-CFBB0EE55A75/Library/Application Support/com.jalenli.movedstore/manifest-line/inkling/derived/router.xtok_s47_h512.q8.dmr1.1e0e7f1cfc2e.bin",
+              "cross_token_tau": 0.5,
+              "ctx": 4096,
+              "draft": "none",
+              "drafts": {
+                "head": 0,
+                "lookup": 0
+              },
+              "eviction": "auto",
+              "layer_caps": "",
+              "mode": "lossless",
+              "names": {
+                "candidates": 16,
+                "rule": "confidence",
+                "tau": 0.5
+              },
+              "prefill_chunk": 0,
+              "prefill_gpu": {
+                "experts": 0,
+                "projections": 0
+              },
+              "priority_reads": 1,
+              "profile": "phone-small",
+              "readers": 8,
+              "resident": "resident_q4",
+              "resident_bits": 4,
+              "routers": "/var/mobile/Containers/Data/Application/AEC3C07C-1ADF-459F-8748-CFBB0EE55A75/Library/Application Support/com.jalenli.movedstore/manifest-line/inkling/derived/router.linear_k2.q8.dmr1.1e7849984cbb.bin",
+              "run_ahead": {
+                "budget": 0.2,
+                "depth": 1,
+                "max_tok": 0,
+                "picks": 8,
+                "sat_skip": 1
+              },
+              "screened_head": 0,
+              "slab": {
+                "max_gb": 8,
+                "min_gb": 0.6,
+                "non_cache_gb": 1.26,
+                "rule": "footprint_target",
+                "target_gb": 2.96
+              }
+            },
+            "run_ahead": {
+              "aborted": 24,
+              "events": 2200,
+              "found": 3673,
+              "found_share": 0.9196,
+              "issued": 3925,
+              "lead_ms": 16.21,
+              "ms_per_event": 0.554,
+              "ms_total": 1218.3,
+              "overrun_ms_total": 0.02,
+              "refused": 0,
+              "skip_budget": 40,
+              "skip_saturated": 153,
+              "steps": 3024,
+              "steps_no_wait": 597,
+              "steps_wait_named": 1680,
+              "steps_wait_not_named": 747,
+              "top8_overlap": 0.9626,
+              "wait_named_ms": 21933.7,
+              "wait_not_named_ms": 15271,
+              "wasted": 252,
+              "withheld": 0,
+              "would_read": 3994
+            }
+          },
+          "tok_per_s": 1.4543133625271474,
+          "tokens": 64
+        },
+        "resolved": {
+          "background": {
+            "gate": 0,
+            "ranks": 0
+          },
+          "cache_auto": 1,
+          "cache_gb": 1.7,
+          "cache_start": "slab:footprint_target",
+          "cross_token": "/var/mobile/Containers/Data/Application/AEC3C07C-1ADF-459F-8748-CFBB0EE55A75/Library/Application Support/com.jalenli.movedstore/manifest-line/inkling/derived/router.xtok_s47_h512.q8.dmr1.1e0e7f1cfc2e.bin",
+          "cross_token_tau": 0.5,
+          "ctx": 4096,
+          "draft": "none",
+          "drafts": {
+            "head": 0,
+            "lookup": 0
+          },
+          "eviction": "auto",
+          "layer_caps": "",
+          "mode": "lossless",
+          "names": {
+            "candidates": 16,
+            "rule": "confidence",
+            "tau": 0.5
+          },
+          "prefill_chunk": 0,
+          "prefill_gpu": {
+            "experts": 0,
+            "projections": 0
+          },
+          "priority_reads": 1,
+          "profile": "phone-small",
+          "readers": 8,
+          "resident": "resident_q4",
+          "resident_bits": 4,
+          "routers": "/var/mobile/Containers/Data/Application/AEC3C07C-1ADF-459F-8748-CFBB0EE55A75/Library/Application Support/com.jalenli.movedstore/manifest-line/inkling/derived/router.linear_k2.q8.dmr1.1e7849984cbb.bin",
+          "run_ahead": {
+            "budget": 0.2,
+            "depth": 1,
+            "max_tok": 0,
+            "picks": 8,
+            "sat_skip": 1
+          },
+          "screened_head": 0,
+          "slab": {
+            "max_gb": 8,
+            "min_gb": 0.6,
+            "non_cache_gb": 1.26,
+            "rule": "footprint_target",
+            "target_gb": 2.96
+          }
+        },
+        "short_prefill": {
+          "chunks": 1,
+          "computed": 10,
+          "detail": {
+            "chunk": 256,
+            "chunk_asked": 256,
+            "expert_mb_mxfp8": 0,
+            "expert_mb_nvfp4": 6955.85,
+            "expert_mb_touched": 6955.85,
+            "expert_touched_mb_per_pos": 695.585,
+            "hold_releases": 1,
+            "layers": [
+              [
+                46,
+                46
+              ],
+              [
+                55,
+                55
+              ],
+              [
+                49,
+                49
+              ],
+              [
+                54,
+                54
+              ],
+              [
+                52,
+                52
+              ],
+              [
+                53,
+                53
+              ],
+              [
+                55,
+                83
+              ],
+              [
+                45,
+                71
+              ],
+              [
+                41,
+                66
+              ],
+              [
+                38,
+                61
+              ],
+              [
+                43,
+                71
+              ],
+              [
+                47,
+                74
+              ],
+              [
+                35,
+                36
+              ],
+              [
+                45,
+                48
+              ],
+              [
+                49,
+                50
+              ],
+              [
+                43,
+                43
+              ],
+              [
+                49,
+                51
+              ],
+              [
+                46,
+                51
+              ],
+              [
+                40,
+                40
+              ],
+              [
+                41,
+                41
+              ],
+              [
+                42,
+                42
+              ],
+              [
+                36,
+                36
+              ],
+              [
+                38,
+                38
+              ],
+              [
+                40,
+                40
+              ]
+            ],
+            "lent_mb": 6.13376,
+            "mb_read": 5616.01,
+            "ms_by_stage": {
+              "attn_core": 6.10571,
+              "attn_out": 41.2113,
+              "attn_proj": 100.2,
+              "cache": 4.18308,
+              "depth_attn": 3.18892,
+              "embed": 1.30717,
+              "experts": 400.35,
+              "experts_mxfp8": 0,
+              "experts_nvfp4": 400.35,
+              "gates_norms_quant": 32.0284,
+              "head": 7.69558,
+              "moe_mxfp8": 0,
+              "moe_nvfp4": 8338.12,
+              "moe_router": 0.470124,
+              "names": 6.04737,
+              "of_core_global": 1.07329,
+              "of_core_sliding": 5.03242,
+              "of_out_proj": 37.0019,
+              "of_which_gates": 19.082,
+              "post_mlp": 2.00371,
+              "proj_in": 100.2,
+              "wait": 7921.32
+            },
+            "read_hist": [
+              1990,
+              913,
+              169,
+              0,
+              0
+            ],
+            "read_mb_per_pos": 561.601,
+            "reads_mb": 5616.01,
+            "records_once_mb": 4857.33,
+            "resident_mb_touched": 1142.02,
+            "resident_touched_mb_per_pos": 114.202,
+            "span": 8192,
+            "span_asked": 8192,
+            "spans": 1,
+            "union_batches": 0,
+            "wait_ms": 7921.32
+          },
+          "mb_read": 5616.01,
+          "ms": 8532.45,
+          "ms_prefill": 8533.86,
+          "ms_preload": 0,
+          "ms_restore": 0.046458,
+          "ms_wait": 7921.32,
+          "positions": 10,
+          "preloaded": 0,
+          "reused": 0,
+          "source": "cold"
+        },
+        "short_prefill_s": 8.58906900882721,
+        "thermal": "nominal -> nominal"
+      },
+      "default2": {
+        "engine": "ready",
+        "load_s": 1.3325740098953247,
+        "mem": {
+          "available_gb": 1.333817104,
+          "peak_gb": 3.029635216,
+          "phys_footprint_gb": 2.961150192,
+          "thermal": "nominal"
+        },
+        "pitt": {
+          "decode_s": 46.00997602939606,
+          "ids": [
+            149876,
+            157728,
+            11,
+            150180,
+            154627,
+            149878,
+            152639,
+            149881,
+            220,
+            73305,
+            19,
+            13,
+            149917,
+            152639,
+            149933,
+            157071,
+            155629,
+            151349,
+            32445,
+            326,
+            11,
+            150273,
+            149876,
+            190883,
+            149879,
+            220,
+            63021,
+            11,
+            149880,
+            149933,
+            154706,
+            149894,
+            149876,
+            150954,
+            149879,
+            149876,
+            150374,
+            12,
+            1217,
+            220,
+            52578,
+            155136,
+            163658,
+            133997,
+            13,
+            149917,
+            152639,
+            149933,
+            154627,
+            149882,
+            154476,
+            149876,
+            157728,
+            149920,
+            149876,
+            156370,
+            11,
+            150180,
+            150030,
+            150056,
+            157109,
+            149881,
+            149876,
+            150942
+          ],
+          "stats": {
+            "approx": {
+              "bdrop": 0,
+              "beta": 0,
+              "depth": 0,
+              "dynk": 0,
+              "gate_thr": 0,
+              "i8_experts": 0,
+              "k1": 0,
+              "late_dropped": 0,
+              "late_ms": 1000,
+              "late_waited": 0,
+              "layer_steps": 0,
+              "max_replaced_weight": 0,
+              "nvi8": 0,
+              "on": 0,
+              "picks_left_out_per_token": 0,
+              "picks_read_and_waited_per_token": 0,
+              "prog_fine": 0,
+              "read_now": 0,
+              "read_w": 2,
+              "replaced": 0,
+              "steps_with_a_drop_share": 0,
+              "steps_with_a_replacement": 0,
+              "tokens": 0,
+              "unbiasw": 1,
+              "weight_left_out_per_token_mean": 0,
+              "weight_left_out_per_token_p90": 0,
+              "weight_read_now_sum": 0,
+              "weight_replaced_per_step": 0,
+              "weight_replaced_sum": 0
+            },
+            "background_reads": {
+              "caps_active": 1,
+              "issued_per_token": 0,
+              "mb_per_token": 0,
+              "refused_per_token": 0,
+              "used_per_token": 0
+            },
+            "cache_auto": null,
+            "cache_lock": {
+              "budget_gb": 1.6969,
+              "locked": 1,
+              "locked_gb": 1.6969,
+              "refused": 0
+            },
+            "capabilities": {
+              "ref_path": 1,
+              "verify": 1
+            },
+            "hook": {
+              "inner": {
+                "active": 1,
+                "all": {
+                  "steps": 3024,
+                  "top_k_in_named8": 0.801091,
+                  "top_k_in_named12": 0.918651,
+                  "top_k_in_named16": 0.959821,
+                  "weight_in_named8": 0.878665,
+                  "weight_in_named12": 0.953952,
+                  "weight_in_named16": 0.978613
+                },
+                "bits": 8,
+                "ecache": 0,
+                "ecache_hit_rate": 0,
+                "first": {
+                  "steps": 126,
+                  "top_k_in_named8": 0.761905,
+                  "top_k_in_named12": 0.881944,
+                  "top_k_in_named16": 0.93254,
+                  "weight_in_named8": 0.87211,
+                  "weight_in_named12": 0.937742,
+                  "weight_in_named16": 0.964062
+                },
+                "lag": 2,
+                "lagged": {
+                  "steps": 2898,
+                  "top_k_in_named8": 0.802795,
+                  "top_k_in_named12": 0.920247,
+                  "top_k_in_named16": 0.961008,
+                  "weight_in_named8": 0.87895,
+                  "weight_in_named12": 0.954657,
+                  "weight_in_named16": 0.979246
+                },
+                "lead": {
+                  "one_position_lead_ms": 27.6908,
+                  "one_position_names": 17093,
+                  "verify_lead_ms": 0,
+                  "verify_names": 0
+                },
+                "m": 8,
+                "router_ms_per_token": 1.29546,
+                "router_weight_mb_per_token": 44.4948,
+                "split": 0,
+                "tau": 0.5,
+                "verify_steps_by_position": [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "verify_top_k_in_named8_by_position": [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "verify_top_k_in_named16_by_position": [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ]
+              },
+              "ms_per_token": 0.64229,
+              "named_per_token": 31.1429,
+              "source_step": 47,
+              "targets": 6,
+              "tau": 0.5,
+              "top_k_in_named8": 0.633401,
+              "top_k_in_named16": 0.816196
+            },
+            "loop": {
+              "hit_rate_looped": 0.773,
+              "hit_rate_other": 0.698,
+              "looped_picks_per_token": 288,
+              "picks_used_by_an_earlier_pass_per_token": 123.683,
+              "reread_mb_per_token_approx": 0,
+              "reread_within_token_per_token": 0
+            },
+            "memory": {
+              "footprint_gb": 2.961,
+              "footprint_peak_gb": 3.03,
+              "held_gb": 1.697,
+              "mode": 1,
+              "model": {
+                "kv_reserved_gb": 0.134,
+                "prefill_scratch_gb": 0.002,
+                "prefill_xqb_gb": 0,
+                "recurrent_gb": 0.173,
+                "resident_gb": 0.712
+              },
+              "reader_gb_read": 41.44
+            },
+            "model": {
+              "hit": 0.75,
+              "late": 0.16,
+              "mb_read_per_step": 568.99,
+              "model": {
+                "gpu_decode": {
+                  "cbs": 0,
+                  "decline_reason": "gpu_decode=0",
+                  "fallbacks": 0,
+                  "passes": 0
+                }
+              },
+              "ms_per_step": {
+                "attn_core": 1.1668,
+                "attn_out": 5.1558,
+                "attn_proj": 16.6162,
+                "cache_mgmt": 0.2231,
+                "depth_attn": 0.6673,
+                "embed": 0.6726,
+                "experts": 67.0037,
+                "head": 6.694,
+                "message_gates_norms": 4.7035,
+                "moe_router": 1.4914,
+                "post_mlp": 0.4473,
+                "prefetch_hooks": 2.0268,
+                "run_ahead": 20.6051,
+                "wait": 602.8067
+              },
+              "pf_issued_per_step": 94,
+              "pf_unused_evicted_per_step": 9.51,
+              "routers": 1,
+              "steps": 63,
+              "urgent_mb_per_step": 147
+            },
+            "policy": {
+              "available_at_open_gb": 4.004,
+              "caps_active": 1,
+              "caps_auto": 1,
+              "evict": "auto",
+              "hazard": 1,
+              "head_calls": {
+                "full": 63,
+                "k_last": 0,
+                "screened": 0
+              },
+              "layer_caps_opt": "auto",
+              "mode": "lossless",
+              "plan": 0,
+              "prefill_declared": {
+                "apart": "1",
+                "chunk": "256",
+                "dn_rows": "64",
+                "drop_upto": "64",
+                "fast": "1",
+                "gpu_min": "64",
+                "gpu_min_wave": "128",
+                "join": "0.25",
+                "lend": "1",
+                "pack_min": "1",
+                "scratch_mb": "768",
+                "short_names": "router",
+                "span": "8192",
+                "waves": "1",
+                "whole_from": "0"
+              },
+              "prefill_threads": 4,
+              "preset": {
+                "cache": "slab",
+                "cache_start": "headroom:3",
+                "cross_token": "xtok_s47_h512",
+                "cross_token_file": "/var/mobile/Containers/Data/Application/AEC3C07C-1ADF-459F-8748-CFBB0EE55A75/Library/Application Support/com.jalenli.movedstore/manifest-line/inkling/derived/router.xtok_s47_h512.q8.dmr1.1e0e7f1cfc2e.bin",
+                "ctx": 4096,
+                "drafts": {
+                  "head": 0,
+                  "lookup": 0
+                },
+                "engine_mode": "lossless",
+                "engine_mode_from": "modes.exact",
+                "eviction": "auto",
+                "layer_caps": "",
+                "mode": "exact",
+                "names": {
+                  "candidates": 16,
+                  "rule": "confidence",
+                  "tau": 0.5
+                },
+                "notes": [],
+                "prefill_gpu": {
+                  "experts": 0,
+                  "projections": 0
+                },
+                "priority_reads": 1,
+                "profile": "phone-small",
+                "profile_why": "chosen (--profile)",
+                "readers": 8,
+                "resident": "resident_q4",
+                "routers": "linear_k2",
+                "routers_file": "/var/mobile/Containers/Data/Application/AEC3C07C-1ADF-459F-8748-CFBB0EE55A75/Library/Application Support/com.jalenli.movedstore/manifest-line/inkling/derived/router.linear_k2.q8.dmr1.1e7849984cbb.bin",
+                "run_ahead": {
+                  "budget": 0.2,
+                  "depth": 1,
+                  "max_tok": 0,
+                  "picks": 8,
+                  "sat_skip": 1
+                },
+                "slab": {
+                  "max_gb": 8,
+                  "min_gb": 0.6,
+                  "non_cache_gb": 1.26,
+                  "rule": "footprint_target",
+                  "target_gb": 2.96
+                }
+              },
+              "priority_rule": "capi",
+              "reader_io_low": 1,
+              "readers": 8,
+              "res_memory_mode": 1,
+              "resident": "resident_q4",
+              "resident_bits": 4,
+              "router_m": 8,
+              "router_tau": 0.5,
+              "routers": "/var/mobile/Containers/Data/Application/AEC3C07C-1ADF-459F-8748-CFBB0EE55A75/Library/Application Support/com.jalenli.movedstore/manifest-line/inkling/derived/router.linear_k2.q8.dmr1.1e7849984cbb.bin",
+              "screened_head": 0,
+              "screened_head_why": "screened head: needs an 8-bit head with whole 64-groups (at most 4096 inputs)",
+              "slab_auto_gb": 1.7,
+              "slab_rule": {
+                "gb": 1.7,
+                "max_gb": 8,
+                "min_gb": 0.6,
+                "non_cache_gb": 1.26,
+                "rule": "footprint_target",
+                "target_gb": 2.96
+              },
+              "slots": 378,
+              "split": 1,
+              "threads": 4,
+              "xtok": 1
+            },
+            "prefix_cache": {
+              "ahead": {
+                "hits": 0,
+                "parks": 0,
+                "pending_len": 0,
+                "positions": 0,
+                "runs": 0
+              },
+              "checkpoint_budget_mb": 345.506,
+              "checkpoint_mb": 172.753,
+              "checkpoints": [
+                10
+              ],
+              "computed_positions": 10,
+              "disk_loads": 0,
+              "disk_writes": 0,
+              "live": 73,
+              "parked": 0,
+              "parked_mb": 0,
+              "parks": 0,
+              "pinned_checkpoints": 0,
+              "pinned_mb": 0,
+              "pins_over_budget": 0,
+              "pins_released": 0,
+              "requests": 2,
+              "reused_positions": 10,
+              "unparks": 0
+            },
+            "read_queue": {
+              "in_flight_1_2_3_4plus_ms_per_token": [
+                46.097,
+                71.951,
+                86.879,
+                504.866
+              ],
+              "read_bursts_per_token": 8.111,
+              "reader_idle_ms_per_token": 20.065,
+              "reader_idle_queued_ms_per_token": 0.481,
+              "tokens": 63
+            },
+            "reads": {
+              "busy_pct": 97.17,
+              "busy_s": 44.709,
+              "gb_per_s_busy": 0.801,
+              "gb_per_s_wall": 0.779,
+              "gb_read_by_pool_total": [
+                41.44,
+                0,
+                0,
+                0
+              ],
+              "mb_named_per_token": 421.986,
+              "mb_named_unused_per_token": 42.683,
+              "mb_urgent_per_token": 147.004,
+              "named_records_per_token": 94,
+              "pool_record_mb": [
+                4.489,
+                8.225
+              ],
+              "tokens": 63,
+              "wall_s": 46.011
+            },
+            "resolved": {
+              "background": {
+                "gate": 0,
+                "ranks": 0
+              },
+              "cache_auto": 1,
+              "cache_gb": 1.7,
+              "cache_start": "slab:footprint_target",
+              "cross_token": "/var/mobile/Containers/Data/Application/AEC3C07C-1ADF-459F-8748-CFBB0EE55A75/Library/Application Support/com.jalenli.movedstore/manifest-line/inkling/derived/router.xtok_s47_h512.q8.dmr1.1e0e7f1cfc2e.bin",
+              "cross_token_tau": 0.5,
+              "ctx": 4096,
+              "draft": "none",
+              "drafts": {
+                "head": 0,
+                "lookup": 0
+              },
+              "eviction": "auto",
+              "layer_caps": "",
+              "mode": "lossless",
+              "names": {
+                "candidates": 16,
+                "rule": "confidence",
+                "tau": 0.5
+              },
+              "prefill_chunk": 0,
+              "prefill_gpu": {
+                "experts": 0,
+                "projections": 0
+              },
+              "priority_reads": 1,
+              "profile": "phone-small",
+              "readers": 8,
+              "resident": "resident_q4",
+              "resident_bits": 4,
+              "routers": "/var/mobile/Containers/Data/Application/AEC3C07C-1ADF-459F-8748-CFBB0EE55A75/Library/Application Support/com.jalenli.movedstore/manifest-line/inkling/derived/router.linear_k2.q8.dmr1.1e7849984cbb.bin",
+              "run_ahead": {
+                "budget": 0.2,
+                "depth": 1,
+                "max_tok": 0,
+                "picks": 8,
+                "sat_skip": 1
+              },
+              "screened_head": 0,
+              "slab": {
+                "max_gb": 8,
+                "min_gb": 0.6,
+                "non_cache_gb": 1.26,
+                "rule": "footprint_target",
+                "target_gb": 2.96
+              }
+            },
+            "run_ahead": {
+              "aborted": 22,
+              "events": 2237,
+              "found": 3780,
+              "found_share": 0.9202,
+              "issued": 4043,
+              "lead_ms": 17.071,
+              "ms_per_event": 0.58,
+              "ms_total": 1298.1,
+              "overrun_ms_total": 0.02,
+              "refused": 0,
+              "skip_budget": 0,
+              "skip_saturated": 154,
+              "steps": 3024,
+              "steps_no_wait": 605,
+              "steps_wait_named": 1707,
+              "steps_wait_not_named": 712,
+              "top8_overlap": 0.9625,
+              "wait_named_ms": 23056.2,
+              "wait_not_named_ms": 14920.7,
+              "wasted": 263,
+              "withheld": 0,
+              "would_read": 4108
+            }
+          },
+          "tok_per_s": 1.3910026807905747,
+          "tokens": 64
+        },
+        "resolved": {
+          "background": {
+            "gate": 0,
+            "ranks": 0
+          },
+          "cache_auto": 1,
+          "cache_gb": 1.7,
+          "cache_start": "slab:footprint_target",
+          "cross_token": "/var/mobile/Containers/Data/Application/AEC3C07C-1ADF-459F-8748-CFBB0EE55A75/Library/Application Support/com.jalenli.movedstore/manifest-line/inkling/derived/router.xtok_s47_h512.q8.dmr1.1e0e7f1cfc2e.bin",
+          "cross_token_tau": 0.5,
+          "ctx": 4096,
+          "draft": "none",
+          "drafts": {
+            "head": 0,
+            "lookup": 0
+          },
+          "eviction": "auto",
+          "layer_caps": "",
+          "mode": "lossless",
+          "names": {
+            "candidates": 16,
+            "rule": "confidence",
+            "tau": 0.5
+          },
+          "prefill_chunk": 0,
+          "prefill_gpu": {
+            "experts": 0,
+            "projections": 0
+          },
+          "priority_reads": 1,
+          "profile": "phone-small",
+          "readers": 8,
+          "resident": "resident_q4",
+          "resident_bits": 4,
+          "routers": "/var/mobile/Containers/Data/Application/AEC3C07C-1ADF-459F-8748-CFBB0EE55A75/Library/Application Support/com.jalenli.movedstore/manifest-line/inkling/derived/router.linear_k2.q8.dmr1.1e7849984cbb.bin",
+          "run_ahead": {
+            "budget": 0.2,
+            "depth": 1,
+            "max_tok": 0,
+            "picks": 8,
+            "sat_skip": 1
+          },
+          "screened_head": 0,
+          "slab": {
+            "max_gb": 8,
+            "min_gb": 0.6,
+            "non_cache_gb": 1.26,
+            "rule": "footprint_target",
+            "target_gb": 2.96
+          }
+        },
+        "short_prefill": {
+          "chunks": 1,
+          "computed": 10,
+          "detail": {
+            "chunk": 256,
+            "chunk_asked": 256,
+            "expert_mb_mxfp8": 0,
+            "expert_mb_nvfp4": 6955.85,
+            "expert_mb_touched": 6955.85,
+            "expert_touched_mb_per_pos": 695.585,
+            "hold_releases": 1,
+            "layers": [
+              [
+                46,
+                46
+              ],
+              [
+                55,
+                55
+              ],
+              [
+                49,
+                49
+              ],
+              [
+                54,
+                54
+              ],
+              [
+                52,
+                52
+              ],
+              [
+                53,
+                53
+              ],
+              [
+                55,
+                83
+              ],
+              [
+                45,
+                71
+              ],
+              [
+                41,
+                66
+              ],
+              [
+                38,
+                61
+              ],
+              [
+                43,
+                71
+              ],
+              [
+                47,
+                74
+              ],
+              [
+                35,
+                36
+              ],
+              [
+                45,
+                48
+              ],
+              [
+                49,
+                50
+              ],
+              [
+                43,
+                43
+              ],
+              [
+                49,
+                51
+              ],
+              [
+                46,
+                51
+              ],
+              [
+                40,
+                40
+              ],
+              [
+                41,
+                41
+              ],
+              [
+                42,
+                42
+              ],
+              [
+                36,
+                36
+              ],
+              [
+                38,
+                38
+              ],
+              [
+                40,
+                40
+              ]
+            ],
+            "lent_mb": 6.13376,
+            "mb_read": 5616.01,
+            "ms_by_stage": {
+              "attn_core": 7.13829,
+              "attn_out": 48.6588,
+              "attn_proj": 119.855,
+              "cache": 0.948797,
+              "depth_attn": 3.06708,
+              "embed": 1.98192,
+              "experts": 474.492,
+              "experts_mxfp8": 0,
+              "experts_nvfp4": 474.492,
+              "gates_norms_quant": 37.0715,
+              "head": 7.64579,
+              "moe_mxfp8": 0,
+              "moe_nvfp4": 6416.42,
+              "moe_router": 0.41921,
+              "names": 6.38537,
+              "of_core_global": 1.289,
+              "of_core_sliding": 5.84929,
+              "of_out_proj": 43.8125,
+              "of_which_gates": 22.311,
+              "post_mlp": 2.14508,
+              "proj_in": 119.855,
+              "wait": 5928.2
+            },
+            "read_hist": [
+              1990,
+              913,
+              169,
+              0,
+              0
+            ],
+            "read_mb_per_pos": 561.601,
+            "reads_mb": 5616.01,
+            "records_once_mb": 4857.33,
+            "resident_mb_touched": 1142.02,
+            "resident_touched_mb_per_pos": 114.202,
+            "span": 8192,
+            "span_asked": 8192,
+            "spans": 1,
+            "union_batches": 0,
+            "wait_ms": 5928.2
+          },
+          "mb_read": 5616.01,
+          "ms": 6644.29,
+          "ms_prefill": 6645.34,
+          "ms_preload": 0,
+          "ms_restore": 0.04675,
+          "ms_wait": 5928.2,
+          "positions": 10,
+          "preloaded": 0,
+          "reused": 0,
+          "source": "cold"
+        },
+        "short_prefill_s": 6.70058000087738,
+        "thermal": "nominal -> nominal"
+      },
+      "lever": {
+        "engine": "ready",
+        "load_s": 1.4194810390472412,
+        "mem": {
+          "available_gb": 1.30793048,
+          "peak_gb": 3.029635216,
+          "phys_footprint_gb": 2.987036816,
+          "thermal": "nominal"
+        },
+        "pitt": {
+          "decode_s": 62.28705298900604,
+          "ids": [
+            149876,
+            157728,
+            11,
+            150180,
+            154627,
+            149878,
+            152639,
+            149881,
+            220,
+            73305,
+            19,
+            13,
+            149917,
+            152639,
+            149933,
+            157071,
+            155629,
+            151349,
+            32445,
+            326,
+            11,
+            150273,
+            149876,
+            190883,
+            149879,
+            220,
+            63021,
+            11,
+            149880,
+            149933,
+            154706,
+            149894,
+            149876,
+            150954,
+            149879,
+            149876,
+            150374,
+            12,
+            1217,
+            220,
+            52578,
+            155136,
+            163658,
+            133997,
+            13,
+            149917,
+            152639,
+            149933,
+            154627,
+            149882,
+            154476,
+            149876,
+            157728,
+            149920,
+            149876,
+            156370,
+            11,
+            150180,
+            150030,
+            150056,
+            157109,
+            149881,
+            149876,
+            150942
+          ],
+          "stats": {
+            "approx": {
+              "bdrop": 0,
+              "beta": 0,
+              "depth": 0,
+              "dynk": 0,
+              "gate_thr": 0,
+              "i8_experts": 0,
+              "k1": 0,
+              "late_dropped": 0,
+              "late_ms": 1000,
+              "late_waited": 0,
+              "layer_steps": 0,
+              "max_replaced_weight": 0,
+              "nvi8": 0,
+              "on": 0,
+              "picks_left_out_per_token": 0,
+              "picks_read_and_waited_per_token": 0,
+              "prog_fine": 0,
+              "read_now": 0,
+              "read_w": 2,
+              "replaced": 0,
+              "steps_with_a_drop_share": 0,
+              "steps_with_a_replacement": 0,
+              "tokens": 0,
+              "unbiasw": 1,
+              "weight_left_out_per_token_mean": 0,
+              "weight_left_out_per_token_p90": 0,
+              "weight_read_now_sum": 0,
+              "weight_replaced_per_step": 0,
+              "weight_replaced_sum": 0
+            },
+            "background_reads": {
+              "caps_active": 1,
+              "issued_per_token": 0,
+              "mb_per_token": 0,
+              "refused_per_token": 0,
+              "used_per_token": 0
+            },
+            "cache_auto": null,
+            "cache_lock": {
+              "budget_gb": 1.6969,
+              "locked": 1,
+              "locked_gb": 1.6969,
+              "refused": 0
+            },
+            "capabilities": {
+              "ref_path": 1,
+              "verify": 1
+            },
+            "hook": {
+              "inner": {
+                "active": 1,
+                "all": {
+                  "steps": 3024,
+                  "top_k_in_named8": 0.800843,
+                  "top_k_in_named12": 0.918485,
+                  "top_k_in_named16": 0.959656,
+                  "weight_in_named8": 0.87871,
+                  "weight_in_named12": 0.953847,
+                  "weight_in_named16": 0.97848
+                },
+                "bits": 8,
+                "ecache": 0,
+                "ecache_hit_rate": 0,
+                "first": {
+                  "steps": 126,
+                  "top_k_in_named8": 0.761905,
+                  "top_k_in_named12": 0.87996,
+                  "top_k_in_named16": 0.93254,
+                  "weight_in_named8": 0.871989,
+                  "weight_in_named12": 0.936631,
+                  "weight_in_named16": 0.964023
+                },
+                "lag": 2,
+                "lagged": {
+                  "steps": 2898,
+                  "top_k_in_named8": 0.802536,
+                  "top_k_in_named12": 0.92016,
+                  "top_k_in_named16": 0.960835,
+                  "weight_in_named8": 0.879003,
+                  "weight_in_named12": 0.954596,
+                  "weight_in_named16": 0.979108
+                },
+                "lead": {
+                  "one_position_lead_ms": 35.2823,
+                  "one_position_names": 16342,
+                  "verify_lead_ms": 0,
+                  "verify_names": 0
+                },
+                "m": 8,
+                "router_ms_per_token": 1.28178,
+                "router_weight_mb_per_token": 44.4948,
+                "split": 0,
+                "tau": 0.5,
+                "verify_steps_by_position": [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "verify_top_k_in_named8_by_position": [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "verify_top_k_in_named16_by_position": [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ]
+              },
+              "ms_per_token": 0.850784,
+              "named_per_token": 30.5556,
+              "source_step": 47,
+              "targets": 6,
+              "tau": 0.5,
+              "top_k_in_named8": 0.632728,
+              "top_k_in_named16": 0.814852
+            },
+            "loop": {
+              "hit_rate_looped": 0.768,
+              "hit_rate_other": 0.706,
+              "looped_picks_per_token": 288,
+              "picks_used_by_an_earlier_pass_per_token": 123.825,
+              "reread_mb_per_token_approx": 0,
+              "reread_within_token_per_token": 0
+            },
+            "memory": {
+              "footprint_gb": 3.001,
+              "footprint_peak_gb": 3.03,
+              "held_gb": 1.697,
+              "mode": 1,
+              "model": {
+                "kv_reserved_gb": 0.134,
+                "prefill_scratch_gb": 0.002,
+                "prefill_xqb_gb": 0,
+                "recurrent_gb": 0.173,
+                "resident_gb": 0.712
+              },
+              "reader_gb_read": 40.385
+            },
+            "model": {
+              "hit": 0.75,
+              "late": 0.01,
+              "mb_read_per_step": 551.89,
+              "model": {
+                "gpu_decode": {
+                  "cbs": 2576,
+                  "decline_reason": "",
+                  "fallbacks": 0,
+                  "passes": 63
+                }
+              },
+              "ms_per_step": {
+                "attn_core": 0,
+                "attn_out": 0,
+                "attn_proj": 0,
+                "cache_mgmt": 0.3038,
+                "depth_attn": 0,
+                "embed": 0.8965,
+                "experts": 0.0073,
+                "head": 0.4461,
+                "message_gates_norms": 0,
+                "moe_router": 0.0642,
+                "post_mlp": 287.3835,
+                "prefetch_hooks": 3.9652,
+                "run_ahead": 0,
+                "wait": 0
+              },
+              "pf_issued_per_step": 30.29,
+              "pf_unused_evicted_per_step": 6.46,
+              "routers": 1,
+              "steps": 63,
+              "urgent_mb_per_step": 415.93
+            },
+            "policy": {
+              "available_at_open_gb": 4.156,
+              "caps_active": 1,
+              "caps_auto": 1,
+              "evict": "auto",
+              "hazard": 1,
+              "head_calls": {
+                "full": 63,
+                "k_last": 0,
+                "screened": 0
+              },
+              "layer_caps_opt": "auto",
+              "mode": "lossless",
+              "plan": 0,
+              "prefill_declared": {
+                "apart": "1",
+                "chunk": "256",
+                "dn_rows": "64",
+                "drop_upto": "64",
+                "fast": "1",
+                "gpu_min": "64",
+                "gpu_min_wave": "128",
+                "join": "0.25",
+                "lend": "1",
+                "pack_min": "1",
+                "scratch_mb": "768",
+                "short_names": "router",
+                "span": "8192",
+                "waves": "1",
+                "whole_from": "0"
+              },
+              "prefill_threads": 4,
+              "preset": {
+                "cache": "slab",
+                "cache_start": "headroom:3",
+                "cross_token": "xtok_s47_h512",
+                "cross_token_file": "/var/mobile/Containers/Data/Application/AEC3C07C-1ADF-459F-8748-CFBB0EE55A75/Library/Application Support/com.jalenli.movedstore/manifest-line/inkling/derived/router.xtok_s47_h512.q8.dmr1.1e0e7f1cfc2e.bin",
+                "ctx": 4096,
+                "drafts": {
+                  "head": 0,
+                  "lookup": 0
+                },
+                "engine_mode": "lossless",
+                "engine_mode_from": "modes.exact",
+                "eviction": "auto",
+                "layer_caps": "",
+                "mode": "exact",
+                "names": {
+                  "candidates": 16,
+                  "rule": "confidence",
+                  "tau": 0.5
+                },
+                "notes": [],
+                "prefill_gpu": {
+                  "experts": 0,
+                  "projections": 0
+                },
+                "priority_reads": 1,
+                "profile": "phone-small",
+                "profile_why": "chosen (--profile)",
+                "readers": 8,
+                "resident": "resident_q4",
+                "routers": "linear_k2",
+                "routers_file": "/var/mobile/Containers/Data/Application/AEC3C07C-1ADF-459F-8748-CFBB0EE55A75/Library/Application Support/com.jalenli.movedstore/manifest-line/inkling/derived/router.linear_k2.q8.dmr1.1e7849984cbb.bin",
+                "run_ahead": {
+                  "budget": 0.2,
+                  "depth": 1,
+                  "max_tok": 0,
+                  "picks": 8,
+                  "sat_skip": 1
+                },
+                "slab": {
+                  "max_gb": 8,
+                  "min_gb": 0.6,
+                  "non_cache_gb": 1.26,
+                  "rule": "footprint_target",
+                  "target_gb": 2.96
+                }
+              },
+              "priority_rule": "capi",
+              "reader_io_low": 1,
+              "readers": 8,
+              "res_memory_mode": 1,
+              "resident": "resident_q4",
+              "resident_bits": 4,
+              "router_m": 8,
+              "router_tau": 0.5,
+              "routers": "/var/mobile/Containers/Data/Application/AEC3C07C-1ADF-459F-8748-CFBB0EE55A75/Library/Application Support/com.jalenli.movedstore/manifest-line/inkling/derived/router.linear_k2.q8.dmr1.1e7849984cbb.bin",
+              "screened_head": 0,
+              "screened_head_why": "screened head: needs an 8-bit head with whole 64-groups (at most 4096 inputs)",
+              "slab_auto_gb": 1.7,
+              "slab_rule": {
+                "gb": 1.7,
+                "max_gb": 8,
+                "min_gb": 0.6,
+                "non_cache_gb": 1.26,
+                "rule": "footprint_target",
+                "target_gb": 2.96
+              },
+              "slots": 378,
+              "split": 1,
+              "threads": 4,
+              "xtok": 1
+            },
+            "prefix_cache": {
+              "ahead": {
+                "hits": 0,
+                "parks": 0,
+                "pending_len": 0,
+                "positions": 0,
+                "runs": 0
+              },
+              "checkpoint_budget_mb": 345.506,
+              "checkpoint_mb": 172.753,
+              "checkpoints": [
+                10
+              ],
+              "computed_positions": 10,
+              "disk_loads": 0,
+              "disk_writes": 0,
+              "live": 73,
+              "parked": 0,
+              "parked_mb": 0,
+              "parks": 0,
+              "pinned_checkpoints": 0,
+              "pinned_mb": 0,
+              "pins_over_budget": 0,
+              "pins_released": 0,
+              "requests": 2,
+              "reused_positions": 10,
+              "unparks": 0
+            },
+            "read_queue": {
+              "in_flight_1_2_3_4plus_ms_per_token": [
+                130.033,
+                179.952,
+                131.952,
+                297.112
+              ],
+              "read_bursts_per_token": 35.127,
+              "reader_idle_ms_per_token": 246.78,
+              "reader_idle_queued_ms_per_token": 2.882,
+              "tokens": 63
+            },
+            "reads": {
+              "busy_pct": 74.749,
+              "busy_s": 46.56,
+              "gb_per_s_busy": 0.747,
+              "gb_per_s_wall": 0.558,
+              "gb_read_by_pool_total": [
+                40.385,
+                0,
+                0,
+                0
+              ],
+              "mb_named_per_token": 135.959,
+              "mb_named_unused_per_token": 29.002,
+              "mb_urgent_per_token": 415.929,
+              "named_records_per_token": 30.286,
+              "pool_record_mb": [
+                4.489,
+                8.225
+              ],
+              "tokens": 63,
+              "wall_s": 62.289
+            },
+            "resolved": {
+              "background": {
+                "gate": 0,
+                "ranks": 0
+              },
+              "cache_auto": 1,
+              "cache_gb": 1.7,
+              "cache_start": "slab:footprint_target",
+              "cross_token": "/var/mobile/Containers/Data/Application/AEC3C07C-1ADF-459F-8748-CFBB0EE55A75/Library/Application Support/com.jalenli.movedstore/manifest-line/inkling/derived/router.xtok_s47_h512.q8.dmr1.1e0e7f1cfc2e.bin",
+              "cross_token_tau": 0.5,
+              "ctx": 4096,
+              "draft": "none",
+              "drafts": {
+                "head": 0,
+                "lookup": 0
+              },
+              "eviction": "auto",
+              "layer_caps": "",
+              "mode": "lossless",
+              "names": {
+                "candidates": 16,
+                "rule": "confidence",
+                "tau": 0.5
+              },
+              "prefill_chunk": 0,
+              "prefill_gpu": {
+                "experts": 0,
+                "projections": 0
+              },
+              "priority_reads": 1,
+              "profile": "phone-small",
+              "readers": 8,
+              "resident": "resident_q4",
+              "resident_bits": 4,
+              "routers": "/var/mobile/Containers/Data/Application/AEC3C07C-1ADF-459F-8748-CFBB0EE55A75/Library/Application Support/com.jalenli.movedstore/manifest-line/inkling/derived/router.linear_k2.q8.dmr1.1e7849984cbb.bin",
+              "run_ahead": {
+                "budget": 0.2,
+                "depth": 1,
+                "max_tok": 0,
+                "picks": 8,
+                "sat_skip": 1
+              },
+              "screened_head": 0,
+              "slab": {
+                "max_gb": 8,
+                "min_gb": 0.6,
+                "non_cache_gb": 1.26,
+                "rule": "footprint_target",
+                "target_gb": 2.96
+              }
+            },
+            "run_ahead": {
+              "aborted": 0,
+              "events": 0,
+              "found": 0,
+              "found_share": 0,
+              "issued": 0,
+              "lead_ms": 0,
+              "ms_per_event": 0,
+              "ms_total": 0,
+              "overrun_ms_total": 0,
+              "refused": 0,
+              "skip_budget": 0,
+              "skip_saturated": 0,
+              "steps": 0,
+              "steps_no_wait": 0,
+              "steps_wait_named": 0,
+              "steps_wait_not_named": 0,
+              "top8_overlap": 0,
+              "wait_named_ms": 0,
+              "wait_not_named_ms": 0,
+              "wasted": 0,
+              "withheld": 0,
+              "would_read": 0
+            }
+          },
+          "tok_per_s": 1.0275008517628261,
+          "tokens": 64
+        },
+        "resolved": {
+          "background": {
+            "gate": 0,
+            "ranks": 0
+          },
+          "cache_auto": 1,
+          "cache_gb": 1.7,
+          "cache_start": "slab:footprint_target",
+          "cross_token": "/var/mobile/Containers/Data/Application/AEC3C07C-1ADF-459F-8748-CFBB0EE55A75/Library/Application Support/com.jalenli.movedstore/manifest-line/inkling/derived/router.xtok_s47_h512.q8.dmr1.1e0e7f1cfc2e.bin",
+          "cross_token_tau": 0.5,
+          "ctx": 4096,
+          "draft": "none",
+          "drafts": {
+            "head": 0,
+            "lookup": 0
+          },
+          "eviction": "auto",
+          "layer_caps": "",
+          "mode": "lossless",
+          "names": {
+            "candidates": 16,
+            "rule": "confidence",
+            "tau": 0.5
+          },
+          "prefill_chunk": 0,
+          "prefill_gpu": {
+            "experts": 0,
+            "projections": 0
+          },
+          "priority_reads": 1,
+          "profile": "phone-small",
+          "readers": 8,
+          "resident": "resident_q4",
+          "resident_bits": 4,
+          "routers": "/var/mobile/Containers/Data/Application/AEC3C07C-1ADF-459F-8748-CFBB0EE55A75/Library/Application Support/com.jalenli.movedstore/manifest-line/inkling/derived/router.linear_k2.q8.dmr1.1e7849984cbb.bin",
+          "run_ahead": {
+            "budget": 0.2,
+            "depth": 1,
+            "max_tok": 0,
+            "picks": 8,
+            "sat_skip": 1
+          },
+          "screened_head": 0,
+          "slab": {
+            "max_gb": 8,
+            "min_gb": 0.6,
+            "non_cache_gb": 1.26,
+            "rule": "footprint_target",
+            "target_gb": 2.96
+          }
+        },
+        "short_prefill": {
+          "chunks": 1,
+          "computed": 10,
+          "detail": {
+            "chunk": 256,
+            "chunk_asked": 256,
+            "expert_mb_mxfp8": 0,
+            "expert_mb_nvfp4": 6955.85,
+            "expert_mb_touched": 6955.85,
+            "expert_touched_mb_per_pos": 695.585,
+            "hold_releases": 1,
+            "layers": [
+              [
+                46,
+                46
+              ],
+              [
+                55,
+                55
+              ],
+              [
+                49,
+                49
+              ],
+              [
+                54,
+                54
+              ],
+              [
+                52,
+                52
+              ],
+              [
+                53,
+                53
+              ],
+              [
+                55,
+                83
+              ],
+              [
+                45,
+                71
+              ],
+              [
+                41,
+                66
+              ],
+              [
+                38,
+                61
+              ],
+              [
+                43,
+                71
+              ],
+              [
+                47,
+                74
+              ],
+              [
+                35,
+                36
+              ],
+              [
+                45,
+                48
+              ],
+              [
+                49,
+                50
+              ],
+              [
+                43,
+                43
+              ],
+              [
+                49,
+                51
+              ],
+              [
+                46,
+                51
+              ],
+              [
+                40,
+                40
+              ],
+              [
+                41,
+                41
+              ],
+              [
+                42,
+                42
+              ],
+              [
+                36,
+                36
+              ],
+              [
+                38,
+                38
+              ],
+              [
+                40,
+                40
+              ]
+            ],
+            "lent_mb": 6.13376,
+            "mb_read": 5616.01,
+            "ms_by_stage": {
+              "attn_core": 6.831,
+              "attn_out": 46.7161,
+              "attn_proj": 114.945,
+              "cache": 0.936962,
+              "depth_attn": 3.10801,
+              "embed": 1.34067,
+              "experts": 453.261,
+              "experts_mxfp8": 0,
+              "experts_nvfp4": 453.261,
+              "gates_norms_quant": 35.9755,
+              "head": 7.35588,
+              "moe_mxfp8": 0,
+              "moe_nvfp4": 6485.62,
+              "moe_router": 0.397544,
+              "names": 6.301,
+              "of_core_global": 1.18896,
+              "of_core_sliding": 5.64204,
+              "of_out_proj": 42.1095,
+              "of_which_gates": 21.8915,
+              "post_mlp": 2.05278,
+              "proj_in": 114.945,
+              "wait": 6018.76
+            },
+            "read_hist": [
+              1990,
+              913,
+              169,
+              0,
+              0
+            ],
+            "read_mb_per_pos": 561.601,
+            "reads_mb": 5616.01,
+            "records_once_mb": 4857.33,
+            "resident_mb_touched": 1142.02,
+            "resident_touched_mb_per_pos": 114.202,
+            "span": 8192,
+            "span_asked": 8192,
+            "spans": 1,
+            "union_batches": 0,
+            "wait_ms": 6018.76
+          },
+          "mb_read": 5616.01,
+          "ms": 6704.41,
+          "ms_prefill": 6705.75,
+          "ms_preload": 0,
+          "ms_restore": 0.047375,
+          "ms_wait": 6018.76,
+          "positions": 10,
+          "preloaded": 0,
+          "reused": 0,
+          "source": "cold"
+        },
+        "short_prefill_s": 6.805360913276672,
+        "thermal": "nominal -> nominal"
+      }
+    },
+    "available_at_open_gb": 4.287920456,
+    "conversations_before": 0,
+    "files_before": {
+      "inkling/.download/manifest.json": "71993|1797243478",
+      "inkling/chat_template.jinja": "6868|1797243554",
+      "inkling/config.json": "2722|1797243550",
+      "inkling/derived/resident_q4.dmres1.15a39fa8aa48.bin": "712900608|1797243618",
+      "inkling/derived/router.linear_k2.q8.dmr1.1e7849984cbb.bin": "49152000|1797244363",
+      "inkling/derived/router.xtok_s47_h512.q8.dmr1.1e0e7f1cfc2e.bin": "20709376|1797243640",
+      "inkling/embeddings.safetensors": "926319056|1797243575",
+      "inkling/generation_config.json": "98|1797243551",
+      "inkling/LICENSE": "11343|1797243554",
+      "inkling/moved-store.json": "71993|1797243549",
+      "inkling/mtp.safetensors": "635801416|1797768255",
+      "inkling/NOTICE.md": "2101|1797243554",
+      "inkling/store_nv4/layer_20.bin": "574619648|1797244261",
+      "inkling/store_nv4/layer_21.bin": "574619648|1797244290",
+      "inkling/store_nv4/layer_22.bin": "574619648|1797244318",
+      "inkling/store_nv4/layer_23.bin": "574619648|1797244345",
+      "inkling/store/layer_00.bin": "574619648|1797243656",
+      "inkling/store/layer_01.bin": "574619648|1797243688",
+      "inkling/store/layer_02.bin": "574619648|1797243722",
+      "inkling/store/layer_03.bin": "574619648|1797243754",
+      "inkling/store/layer_04.bin": "574619648|1797243784",
+      "inkling/store/layer_05.bin": "574619648|1797243814",
+      "inkling/store/layer_06.bin": "574619648|1797243846",
+      "inkling/store/layer_07.bin": "574619648|1797243874",
+      "inkling/store/layer_08.bin": "574619648|1797243903",
+      "inkling/store/layer_09.bin": "574619648|1797243934",
+      "inkling/store/layer_10.bin": "574619648|1797243962",
+      "inkling/store/layer_11.bin": "574619648|1797243992",
+      "inkling/store/layer_12.bin": "574619648|1797244022",
+      "inkling/store/layer_13.bin": "574619648|1797244052",
+      "inkling/store/layer_14.bin": "574619648|1797244082",
+      "inkling/store/layer_15.bin": "574619648|1797244112",
+      "inkling/store/layer_16.bin": "574619648|1797244142",
+      "inkling/store/layer_17.bin": "574619648|1797244172",
+      "inkling/store/layer_18.bin": "574619648|1797244201",
+      "inkling/store/layer_19.bin": "574619648|1797244232",
+      "inkling/tokenizer_config.json": "13235|1797243553",
+      "inkling/tokenizer.json": "26178678|1797243552"
+    },
+    "first_screen": "chat",
+    "free_start": {
+      "free_gb": 1.368064,
+      "free_important_gb": 1.382605036
+    },
+    "lever": "gpu_decode",
+    "lever_mode": "exact",
+    "lever_opts": "gpu_decode=1",
+    "mode_default": "fast",
+    "mode_saved": null,
+    "model": "inkling",
+    "opts": "gpu_decode=0",
+    "profile": "phone-small",
+    "thermal_start": "nominal",
+    "volume_free_gb": 1.368064,
+    "volume_free_important_gb": 1.369810512
+  }
+}
