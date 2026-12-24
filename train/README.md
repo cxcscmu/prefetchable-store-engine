@@ -215,10 +215,13 @@ train four complementary artifacts—keeping the 4-bit/FP8 expert backbone froze
      draft pass targeting `τ = 3.0–4.0/8`). Unlocks `55–65 tok/s` Qwen4 M4, `15–38 tok/s` 180B, and `35–45+ tok/s`
      DeepSeek 510B (128 GB).
 2. **Temporal cache-sticky router gate fine-tuning (`train_sticky_router.py`):**
-   - Freeze 99.98%+ of weights (all experts, attention, embeddings) and fine-tune ONLY `ffn.gate` (`~20–150 MB`
-     optional `fast`-mode sidecar) with $\mathcal{L} = \text{KL}(p_{\text{orig}} \| p_{\text{sticky}}) + \lambda \cdot \text{Churn}(r_t, \{r_{t-1}\dots r_{t-W}\})$.
-     Preserves all experts across domains while cutting token-to-token cache churn `2×–4×`—the primary lever for
-     running 510B in tighter RAM (`32–64 GB`).
+   - Freeze 99.98%+ of weights (all experts, attention, embeddings) and fine-tune ONLY `ffn.gate` (`DMG1` sidecar,
+     loaded via `--sticky-gates` / `DMENG_STICKY_GATES` in `fast` mode across all 4 families) with
+     $\mathcal{L} = \text{KL}(p_{\text{orig}} \| p_{\text{sticky}}) + \lambda \cdot \text{Churn}(r_t, \{r_{t-1}\dots r_{t-W}\}) + \text{anchor} \cdot \|dW\|^2$.
+     Install `datasets` on cluster nodes for disjoint `HuggingFaceFW/fineweb-edu` streaming (without `datasets`, it
+     falls back to built-in multi-domain snippets). Recorded `Qwen/Qwen4-35B-A3B` Babel run (`lam=0.18`, fallback):
+     `0.05807` full-model KL, `+0.00094` ΔNLL, `92.77%` top-1, `-12.74%` LRU miss@64 ([q4_sticky_router_babel_2026-12-24.json](../results/q4_sticky_router_babel_2026-12-24.json));
+     live Base M4 A/B in [mac_q4_sticky_live_2026-12-24.json](../results/mac_q4_sticky_live_2026-12-24.json).
      ```bash
      python train/train_sticky_router.py --tiny
      ```

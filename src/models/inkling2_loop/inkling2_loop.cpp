@@ -20,6 +20,7 @@
 #include <sys/stat.h>
 
 #include "dmeng/screen_head.h"
+#include "dmeng/sticky_gates.h"
 #include "dmeng/model.h"
 #include "dmeng/pagevec.h"
 #include "dmeng/prefill.h"
@@ -171,6 +172,7 @@ struct Inkling : Model {
   std::vector<float> taps_;  // [4, H] the draft head's features of the last step (empty: not kept)
   std::vector<float> att_sc;  // [NH, n] the grouped decode attention's scores
   ScreenHead sh;             // the screened head (core): Want::GREEDY / Want::TOPK with the fast_head option
+  StickyGates sticky_gates;
   bool fast_head = false;
   int head_topk = 0;         // Want::TOPK's k
   // run-ahead (Core::run_ahead): the application after the one waiting, up to its router, on the approximate state
@@ -672,6 +674,9 @@ bool Inkling::bind(Core& cr, std::string& err) {
   emb.assign(c.H, 0.f);
   embn.assign(c.H, 0.f);
   full.assign(c.V, 0.f);
+  if (const char* sg = StickyGates::env_path()) {
+    if (!set_option("sticky_gates", sg, err)) return false;
+  }
   return true;
 }
 
@@ -3484,6 +3489,18 @@ bool Inkling::set_option(const std::string& name, const std::string& value, std:
     if (k <= 0) return (core->run_ahead = nullptr), true;
     core->ra_k = k;
     core->run_ahead = [this](int step, const float* yp, int32_t* pk, int maxk) { return run_ahead_step(step, yp, pk, maxk); };
+    return true;
+  }
+  if (name == "sticky_gates") {
+    if (!core) return (err = "sticky_gates: bind the model first"), false;
+    if (!core->ns.on) return (err = "sticky_gates: only allowed in fast/approx mode"), false;
+    if (!sticky_gates.load(value, err)) return false;
+    if (sticky_gates.layers != c.NL) {
+      err = "sticky_gates: expected " + std::to_string(c.NL) + " layers, got " + std::to_string(sticky_gates.layers);
+      return false;
+    }
+    for (int L = 0; L < c.NL; L++)
+      if (!sticky_gates.apply(L, lw[L].router, err)) return false;
     return true;
   }
   if (name == "fast_head") {  // 1: the screened head (greedy, and top-k with head_topk)

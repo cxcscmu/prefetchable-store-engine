@@ -255,7 +255,7 @@ struct Args {
   std::string draft_cost;
   double draft_margin = 0.05;
   double prefill_gpu_frac = 0, prefill_gpu_experts = 0;
-  std::string xtok, xtok_bg, skeleton, draft_light, draft_light_dump, dflash_path;
+  std::string xtok, xtok_bg, skeleton, draft_light, draft_light_dump, dflash_path, sticky_gates;
   int draft_light_q8 = 1, draft_light_backoff = 1;
   double draft_light_thr = 0;
   int verify_check = 0;
@@ -462,6 +462,7 @@ int main(int argc, char** argv) {
     else if (k == "--no-loop-hold") a.loop_hold = false;
     else if (k == "--force-routing") a.force = v();
     else if (k == "--fast-head") a.fast_head = std::stoi(v());
+    else if (k == "--sticky-gates") a.sticky_gates = v();
     else if (k == "--evict-policy") a.evict_policy = v();
     else if (k == "--evict-trace") a.evict_trace = v();
     else if (k == "--router-heavy") a.router_heavy = v();
@@ -788,6 +789,7 @@ int main(int argc, char** argv) {
     a.fast_head = 0;
   }
   if (!a.taps_out.empty() && !M->set_option("taps", "1", err)) return die("model", err);
+  if (!a.sticky_gates.empty() && !M->set_option("sticky_gates", a.sticky_gates, err)) return die("sticky_gates", err);
   if (a.run_ahead > 0 && !M->set_option("run_ahead", std::to_string(a.run_ahead), err)) return die("model", err);
   C.ra_budget = a.ra_budget;
   C.ra_max_tok = a.ra_max;

@@ -226,7 +226,7 @@ bool Flash::load(const LoadOpts& lo, std::string& err) {
     return prefill_declared(lo.prefill,po,err);  // the prompt path's values the manifest declares (else the defaults)
   } catch (const std::exception& ex) { err=std::string("deepseek_v41: ")+ex.what(); return false; }
 }
-bool Flash::bind(Core& c,std::string&) {
+bool Flash::bind(Core& c,std::string& err) {
   core=&c; ref=c.o.ref; f16=!ref; prec=c.o.prec;
   xb.init(std::max({4*H,H,NH*D,QR,D,OG*OR,(ng-1)*nh*ed}),c.o.prec);
   xo.clear(); xo.resize(OG);
@@ -241,6 +241,9 @@ bool Flash::bind(Core& c,std::string&) {
   erows.assign(std::max(0,(ng-1)*nh*ed),0); ekvv.assign(5*H,0);
   rope.assign(4*(RD/2),0); ropei.assign(4*(RD/2),0); ropec.assign(2*(RD/2),0);
   for (int b=0;b<256;++b) e4m3_lut[b]=e4m3(uint8_t(b));
+  if (const char* sg = StickyGates::env_path()) {
+    if (!set_option("sticky_gates", sg, err)) return false;
+  }
   return true;
 }
 std::unique_ptr<State> Flash::new_state(int ctx,std::string& err) {
@@ -1609,6 +1612,21 @@ void Flash::commit(State& st,int a) {
 
 // ------------------------------------------------------------------------------------------- options and statistics
 bool Flash::set_option(const std::string& name,const std::string& value,std::string& err) {
+  if(name=="sticky_gates") {
+    if(!core) return (err="sticky_gates: bind the model first"),false;
+    if(!core->ns.on) return (err="sticky_gates: only allowed in fast/approx mode"),false;
+    if(!sticky_gates.load(value,err)) return false;
+    int n_moe=0;
+    for(int l=0;l<NL;l++) if(layers[l].router.kind!=Weight::NONE) n_moe++;
+    if(sticky_gates.layers!=n_moe) {
+      err="sticky_gates: expected "+std::to_string(n_moe)+" MoE layers, got "+std::to_string(sticky_gates.layers);
+      return false;
+    }
+    int idx=0;
+    for(int l=0;l<NL;l++)
+      if(layers[l].router.kind!=Weight::NONE && !sticky_gates.apply(idx++,layers[l].router,err)) return false;
+    return true;
+  }
   if(name=="fast_head") {  // 1: the screened head (greedy, and top-k with head_topk)
     if(std::stoi(value)<=0 || fast_head) return true;
     if(!core) return (err="fast_head: bind the model first"),false;

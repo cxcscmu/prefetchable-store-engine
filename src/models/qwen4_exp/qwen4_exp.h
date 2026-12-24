@@ -33,6 +33,7 @@
 #include "dmeng/prefill.h"
 #include "dmeng/rowstore.h"
 #include "dmeng/screen_head.h"
+#include "dmeng/sticky_gates.h"
 #include "../../core/gpu_split.h"
 
 namespace dm {
@@ -213,6 +214,7 @@ struct Flash : Model {
   bool fast_head = false;
   int head_topk = 0;
   ScreenHead sh;
+  StickyGates sticky_gates;
   // run-ahead (Core::run_ahead)
   std::vector<float> ra_hyp, ra_mix, ra_blk, ra_lg, ra_inj2;
   XBuf ra_xq;

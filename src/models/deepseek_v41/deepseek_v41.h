@@ -3,6 +3,7 @@
 #include "dmeng/model.h"
 #include "dmeng/prefill.h"
 #include "dmeng/screen_head.h"
+#include "dmeng/sticky_gates.h"
 #include "../../core/gpu_split.h"
 #include <array>
 #include <atomic>
@@ -105,6 +106,7 @@ struct Flash final : Model {
   // ---- the screened output head (core ScreenHead): Want::GREEDY / Want::TOPK with the fast_head option (8-bit head,
   // I16 activations); its argmax and top k (rows, order, logits) are the full head's, bit for bit
   ScreenHead sh;
+  StickyGates sticky_gates;
   bool fast_head = false;
   int head_topk = 0;  // Want::TOPK's k
   int greedy_ = -1;   // the screened head's argmax of the last step / kept position (-1: the full head's logits)

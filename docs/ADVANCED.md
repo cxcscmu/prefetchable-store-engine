@@ -25,6 +25,7 @@ loading the model.
   residual gating), `--drafts 0|1`, `--print-defaults`.
 - **Two-plane progressive packing (experimental)**: `tools/repack_2plane` converts `aff4`, `mxfp4`, or `nvfp4` stores into `0%`-payload-bloat coarse + refinement planes with a `<layer>.tpmap` (`DMTP1`) sidecar for progressive `fast`-mode loading; point `DMENG_2PLANE_DIR` at the repacked store directory (`DMENG_COARSEN_PF=0` disables confidence-gated coarse prefetch).
 - **Resident residual compensators (`DMC1`, experimental)**: compact low-rank compensators exported by `train/train_rescomp.py`; opt-in via `DMENG_COMP_PATH` / `DMENG_RESCOMP_PATH` (not auto-loaded).
+- **Temporal cache-sticky router gates (`--sticky-gates FILE`, `DMENG_STICKY_GATES`, `DMG1`, experimental)**: `fp16` `[L, E, H]` MoE gate sidecar exported by `train/train_sticky_router.py`; supported across all 4 families in `fast` mode only (explicitly refused in `exact` mode).
 - **Model and memory**: `--resident F` (another in-memory weights file, such as the 4-bit `resident_q4` or the mixed `resident_q4m`),
   `--embeddings F`, `--cache-gb G|auto`, `--reserve-gb G` (memory left to the system by `auto`, default 5.5),
   `--mem plain|mlock|purgeable|file` and its `--file-*` options, `--spare-mem 0|1` (spare memory, the OS file cache

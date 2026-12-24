@@ -37,7 +37,7 @@ endif()
 add_library(dmengcore STATIC
   src/core/kernels.cpp src/core/pool.cpp src/core/weights.cpp src/core/store.cpp src/core/moe.cpp src/core/moe_chunk.cpp src/core/greedy_head.cpp src/core/screen_head.cpp
   src/core/address.cpp src/core/planner.cpp src/core/prefill.cpp src/core/presets.cpp src/core/sampler.cpp src/core/draft.cpp src/core/draft_session.cpp src/core/dflash.cpp src/core/model_lm.cpp src/core/kernels_batch.cpp src/core/kernels_sme.cpp
-  src/core/gpu_check.cpp src/core/gpu_split.cpp src/core/rowstore.cpp src/core/lite.cpp
+  src/core/gpu_check.cpp src/core/gpu_split.cpp src/core/rowstore.cpp src/core/lite.cpp src/core/sticky_gates.cpp
   src/models/registry.cpp src/models/common/gdn.cpp
   src/models/inkling2_loop/inkling2_loop.cpp src/models/inkling2_loop/ink_draft.cpp
   src/models/qwen4_exp/qwen4_exp.cpp src/models/qwen4_exp/prefill.cpp src/models/qwen4_exp/mtp.cpp

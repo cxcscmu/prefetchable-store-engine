@@ -357,7 +357,9 @@ bool Flash::bind(Core& cr, std::string& err) {
     }
   fixed_ple = off;
   fixed_ng = off + (size_t)c.pstate() * N * 4;
-  (void)err;
+  if (const char* sg = StickyGates::env_path()) {
+    if (!set_option("sticky_gates", sg, err)) return false;
+  }
   return true;
 }
 
@@ -784,20 +786,26 @@ namespace {
 // them), then the injection rows (one per claim, first: their bf16 rows are the slowest per byte) and the down rows. B:
 // the up rows claimed by output block, all streams' rows of the block, then the mix of those outputs by the thread that
 // computed them. Every value is rmsnorm's, run_rows' and the mix loop's: the same expressions on the same inputs.
-struct HcA {
+struct HcFused {
   const float *hyper, *nw, *rs;
   float* nrm;
-  XQ* xq;
-  const Weight *down, *inj;
-  float *lo, *rinj;
-  int H, nblk, qcl, ninj, du, dnb, total;
-  alignas(128) std::atomic<int> next{0};
+  XQ *xq, *xlo_q;
+  XBuf* xlo;
+  const Weight *down, *inj, *up;
+  float *lo, *rinj, *u, *mixed;
+  int H, HC, low, nblk, qcl, ninj, du, dnb, total, ob, ncl;
+  bool fast;
+  void (*hc_lo_fn)(float*, int, int);
+  alignas(128) std::atomic<int> a_next{0};
   alignas(128) std::atomic<int> qleft{0};
+  alignas(128) std::atomic<int> aleft{0};
+  alignas(128) std::atomic<int> b_ready{0};
+  alignas(128) std::atomic<int> b_next{0};
 };
 constexpr int HC_QB = 4;  // quantisation blocks per claim
-void phase_hc_a(void* p, int, int) {
-  HcA& X = *(HcA*)p;
-  for (int ch; (ch = X.next.fetch_add(1, std::memory_order_relaxed)) < X.total;) {
+void phase_hc_fused(void* p, int, int) {
+  HcFused& X = *(HcFused*)p;
+  for (int ch; (ch = X.a_next.fetch_add(1, std::memory_order_relaxed)) < X.total;) {
     if (ch < X.qcl) {
       const int b0 = ch * HC_QB, b1 = std::min(X.nblk, b0 + HC_QB);
       for (int b = b0; b < b1; b++) {
@@ -811,36 +819,36 @@ void phase_hc_a(void* p, int, int) {
       continue;
     }
     while (X.qleft.load(std::memory_order_acquire) > 0) __builtin_arm_yield();
-    if (rows_stop()) break;
-    int c2 = ch - X.qcl;
-    if (c2 < X.ninj) {
-      mv(*X.inj, c2, c2 + 1, X.xq, X.nrm, X.rinj + c2);
-      continue;
+    if (!rows_stop()) {
+      int c2 = ch - X.qcl;
+      if (c2 < X.ninj) {
+        mv(*X.inj, c2, c2 + 1, X.xq, X.nrm, X.rinj + c2);
+      } else {
+        c2 -= X.ninj;
+        const int u0 = c2 < X.dnb ? 4 * c2 : 4 * X.dnb + (c2 - X.dnb), u1 = c2 < X.dnb ? u0 + 4 : u0 + 1;
+        const int r0 = u0 * 4, r1 = std::min(X.down->rows, u1 * 4);
+        mv(*X.down, r0, r1, X.xq, X.nrm, X.lo + r0);
+      }
     }
-    c2 -= X.ninj;
-    const int u0 = c2 < X.dnb ? 4 * c2 : 4 * X.dnb + (c2 - X.dnb), u1 = c2 < X.dnb ? u0 + 4 : u0 + 1;
-    const int r0 = u0 * 4, r1 = std::min(X.down->rows, u1 * 4);
-    mv(*X.down, r0, r1, X.xq, X.nrm, X.lo + r0);
+    if (X.aleft.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+      if (!rows_stop()) {
+        X.hc_lo_fn(X.lo, X.low, X.HC);
+        X.xlo->prep(X.lo, X.low);
+      }
+      X.b_ready.store(1, std::memory_order_release);
+    }
   }
-}
-struct HcB {
-  const Weight* up;
-  const XQ* xq;
-  float *u, *mixed;
-  const float* nrm;
-  int H, HC, ob, ncl;
-  bool fast;
-  alignas(128) std::atomic<int> next{0};
-};
-void phase_hc_b(void* p, int, int) {
-  HcB& X = *(HcB*)p;
+  while (X.b_ready.load(std::memory_order_acquire) == 0) __builtin_arm_yield();
   const int H = X.H;
-  for (int ch; (ch = X.next.fetch_add(1, std::memory_order_relaxed)) < X.ncl;) {
+  for (int ch; (ch = X.b_next.fetch_add(1, std::memory_order_relaxed)) < X.ncl;) {
     if (rows_stop()) break;
     const int i0 = ch * X.ob, i1 = std::min(H, i0 + X.ob);
-    for (int s = 0; s < X.HC; s++) mv(*X.up, s * H + i0, s * H + i1, X.xq, nullptr, X.u + (size_t)s * H + i0);
+    for (int s = 0; s < X.HC; s++) mv(*X.up, s * H + i0, s * H + i1, X.xlo_q, nullptr, X.u + (size_t)s * H + i0);
     hc_mix_rows(X.u, X.nrm, H, X.HC, i0, i1, X.fast, X.mixed);
   }
+}
+void hc_lo_silu(float* lo, int LOW, int HC) {
+  for (int i = 0; i < LOW; i++) lo[i] = silu(lo[i] / (float)HC);
 }
 }  // namespace
 
@@ -856,27 +864,26 @@ void Flash::hc_step(const HCw& w, const float* hyper, float* mixed, float* inj_o
       rms_factors(x, c.HC, H, c.eps, rs);
     }
     float r[64];
-    HcA A;
-    A.hyper = hyper, A.nw = w.norm, A.rs = rs, A.nrm = nrm.data(), A.xq = &xin.q, A.down = &w.down, A.inj = &w.inj, A.lo = lo.data(), A.rinj = r;
-    A.H = H;
-    A.nblk = N / XB;
-    A.qcl = (A.nblk + HC_QB - 1) / HC_QB;
-    A.ninj = inj_out ? w.inj.rows : 0;
-    A.du = (w.down.rows + 3) / 4;
+    HcFused F;
+    F.hyper = hyper, F.nw = w.norm, F.rs = rs, F.nrm = nrm.data(), F.xq = &xin.q, F.xlo_q = &xlo.q, F.xlo = &xlo;
+    F.down = &w.down, F.inj = &w.inj, F.up = &w.up;
+    F.lo = lo.data(), F.rinj = r, F.u = up.data(), F.mixed = mixed;
+    F.H = H, F.HC = c.HC, F.low = c.LOW;
+    F.nblk = N / XB;
+    F.qcl = (F.nblk + HC_QB - 1) / HC_QB;
+    F.ninj = inj_out ? w.inj.rows : 0;
+    F.du = (w.down.rows + 3) / 4;
     const int tail = 4 * core->pool->size();
-    A.dnb = A.du > tail ? (A.du - tail) / 4 : 0;
-    A.total = A.qcl + A.ninj + A.dnb + (A.du - 4 * A.dnb);
+    F.dnb = F.du > tail ? (F.du - tail) / 4 : 0;
+    const int d_items = F.dnb + (F.du - 4 * F.dnb);
+    F.total = F.qcl + F.ninj + d_items;
+    F.ob = 128, F.ncl = (H + F.ob - 1) / F.ob, F.fast = fast_sigm();
+    F.hc_lo_fn = hc_lo_silu;
     xin.reset(N);
-    A.qleft.store(A.nblk, std::memory_order_relaxed);
-    T->bytes_res += (double)w.down.bytes() + (inj_out ? (double)w.inj.bytes() : 0.0);
-    core->pool->run_any(phase_hc_a, &A);
-    hc_lo(lo.data());
-    xlo.prep(lo.data(), c.LOW);
-    HcB B;
-    B.up = &w.up, B.xq = &xlo.q, B.u = up.data(), B.mixed = mixed, B.nrm = nrm.data();
-    B.H = H, B.HC = c.HC, B.ob = 32, B.ncl = (H + 31) / 32, B.fast = fast_sigm();
-    T->bytes_res += (double)w.up.bytes();
-    core->pool->run_any(phase_hc_b, &B);
+    F.qleft.store(F.nblk, std::memory_order_relaxed);
+    F.aleft.store(F.ninj + d_items, std::memory_order_relaxed);
+    T->bytes_res += (double)w.down.bytes() + (inj_out ? (double)w.inj.bytes() : 0.0) + (double)w.up.bytes();
+    core->pool->run_any(phase_hc_fused, &F);
     if (inj_out)
       for (int s = 0; s < c.HC; s++) inj_out[s] = 2.f * sigm(r[s] / (float)c.HC);
     T->msg += ms_since(t0);
@@ -1444,6 +1451,18 @@ bool Flash::set_option(const std::string& name, const std::string& value, std::s
   if (name == "run_ahead_depth") {  // the 35B's measurement of deeper run-aheads only: refused, not ignored
     if (std::stoi(value) <= 1) return true;
     return (err = "run_ahead_depth > 1: not implemented for qwen4_exp (one layer ahead)"), false;
+  }
+  if (name == "sticky_gates") {
+    if (!core) return (err = "sticky_gates: bind the model first"), false;
+    if (!core->ns.on) return (err = "sticky_gates: only allowed in fast/approx mode"), false;
+    if (!sticky_gates.load(value, err)) return false;
+    if (sticky_gates.layers != c.NL) {
+      err = "sticky_gates: expected " + std::to_string(c.NL) + " layers, got " + std::to_string(sticky_gates.layers);
+      return false;
+    }
+    for (int L = 0; L < c.NL; L++)
+      if (!sticky_gates.apply(L, lw[L].router, err)) return false;
+    return true;
   }
   if (name == "fast_head") {  // 1: the screened head (greedy, and top-k with head_topk)
     if (std::stoi(value) <= 0 || fast_head) return true;
