@@ -75,6 +75,14 @@ bool GpuHalf::init() {
     if (g->gd_dec && g->gd_dec.maxTotalThreadsPerThreadgroup < 512) g->gd_dec = nil;
     if (g->gd_dec1 && g->gd_dec1.maxTotalThreadsPerThreadgroup < 128) g->gd_dec1 = nil;
     if (g->route_pick && g->route_pick.maxTotalThreadsPerThreadgroup < 128) g->route_pick = nil;
+    auto ink = [&](const char* nm) -> id<MTLComputePipelineState> {
+      id<MTLComputePipelineState> p = [g->dev newComputePipelineStateWithFunction:[lib newFunctionWithName:[NSString stringWithUTF8String:nm]] error:&err];
+      if (p && p.maxTotalThreadsPerThreadgroup >= 128 && p.threadExecutionWidth == 32) return p;
+      fprintf(stderr, "gpu_half: kernel %s unavailable (%s)\n", nm, err ? err.localizedDescription.UTF8String : "too few threads");
+      return nil;
+    };
+    g->ink_norm = ink("ink_norm_k"), g->ink_depth = ink("ink_depth_k"), g->ink_gate = ink("ink_gate_k"), g->ink_sconv = ink("ink_sconv_k");
+    g->ink_prep = ink("ink_prep_k"), g->ink_attn = ink("ink_attn_k"), g->ink_merge = ink("ink_merge_k");
     if (!g->qa) fprintf(stderr, "gpu_half: no attention kernel (%s)\n", err ? err.localizedDescription.UTF8String : "");
     g->q = [g->dev newCommandQueue];
     if (!g->comb || !g->q) {

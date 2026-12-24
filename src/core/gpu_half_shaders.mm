@@ -215,11 +215,15 @@ HG(hg_c2, 128, 16, 4, 1, 2)
 HG(hg_d2, 64, 8, 4, 1, 2)
 
 // Unified vectorized Matvec kernel (16 elems/lane = 512 elems/iter) specialized via Metal function constants + template WB.
-// KFMT: 4=AFF4, 8=AFF8, 2=AFF4_MSB2, 14=NVFP4, 12=NVFP4_MSB2, 24=MXFP4, 22=MXFP4_MSB2, 16=BF16, 32=F32
-// KMODE: 0=fp32 out, 1=fused gate+up SwiGLU half out, 2=half out, 3=silu(y / gcap) half out, or (job.ps) 2 sigmoid(y / gcap) fp32 out
+// KFMT: 4=AFF4, 8=AFF8, 2=AFF4_MSB2, 14=NVFP4, 12=NVFP4_MSB2, 24=MXFP4, 22=MXFP4_MSB2, 28=MXFP8, 16=BF16, 32=F32
+// KMODE: 0=fp32 out, 1=fused gate+up SwiGLU half out, 2=half out, 3=by job.ps: 0 silu(y / gcap) half, 1 2 sigmoid(y / gcap) fp32, 2 y half
 constant uint KFMT [[function_constant(0)]];
 constant uint KMODE [[function_constant(1)]];
 
+// MXFP8's codes (E4M3) as halves: the value x 2^-8
+inline half4 mx8_h4(uchar4 c) {
+  return as_type<half4>(ushort4((ushort4(short4(as_type<char4>(c))) << ushort(7)) & ushort(0xBFFF)));
+}
 inline half4 load_x_h4(device const half* xb, uint s, uint K, uint k) {
   return *(device const half4*)(xb + (ulong)s * K + k);
 }
@@ -279,10 +283,10 @@ inline void hmv_impl(device const uchar* w, device uchar* st, device const HJob*
     a0[q] = 0.f; a1[q] = 0.f; u0[q] = 0.f; u1[q] = 0.f;
   }
 
-  const uint GS = (KFMT == 14u || KFMT == 12u) ? 16u : (KFMT == 24u || KFMT == 22u) ? 32u : 64u;
+  const uint GS = (KFMT == 14u || KFMT == 12u) ? 16u : (KFMT == 24u || KFMT == 22u || KFMT == 28u) ? 32u : 64u;
   const uint NG = K / GS;
   const bool fused = (KMODE == 1u && j.ps != 0u);
-  const ulong stride_w = (KFMT == 32u) ? (ulong)K * 4u : (KFMT == 16u || KFMT == 15u) ? (ulong)K * 2u : (KFMT == 8u) ? (ulong)K : (ulong)(K / 2u);
+  const ulong stride_w = (KFMT == 32u) ? (ulong)K * 4u : (KFMT == 16u || KFMT == 15u) ? (ulong)K * 2u : (KFMT == 8u || KFMT == 28u) ? (ulong)K : (ulong)(K / 2u);
   device const uchar* w0p = w + j.co + (ulong)(fused ? 2u * r0 : r0) * stride_w;
   device const uchar* w1p = w0p + (fused ? 2u : 1u) * stride_w;
   device const uchar* w20p = (KMODE == 1u) ? (fused ? (w0p + stride_w) : (w + j.co2 + (ulong)r0 * stride_w)) : nullptr;
@@ -291,7 +295,7 @@ inline void hmv_impl(device const uchar* w, device uchar* st, device const HJob*
 
   const bool is_aff = (KFMT == 4u || KFMT == 8u || KFMT == 2u);
   const bool is_nv = (KFMT == 14u || KFMT == 12u);
-  const bool is_mx = (KFMT == 24u || KFMT == 22u);
+  const bool is_mx = (KFMT == 24u || KFMT == 22u || KFMT == 28u);
   device const half* sp0 = is_aff ? (device const half*)(w + j.so) + (ulong)(fused ? 2u * r0 : r0) * NG : nullptr;
   device const half* bp0 = is_aff ? (device const half*)(w + j.bo) + (ulong)(fused ? 2u * r0 : r0) * NG : nullptr;
   device const half* sp1 = sp0 ? sp0 + (fused ? 2u : 1u) * NG : nullptr;
@@ -421,6 +425,29 @@ inline void hmv_impl(device const uchar* w, device uchar* st, device const HJob*
             }
           }
         }
+      } else if (KFMT == 28u) {
+        half4 g0[4], g1[4], v0[4], v1[4];
+        #pragma unroll
+        for (uint i = 0u; i < 4u; i++) {
+          g0[i] = mx8_h4(*(device const uchar4*)(w0p + k + 4u * i));
+          g1[i] = has_r1 ? mx8_h4(*(device const uchar4*)(w1p + k + 4u * i)) : half4(0.h);
+          v0[i] = KMODE == 1u ? mx8_h4(*(device const uchar4*)(w20p + k + 4u * i)) : half4(0.h);
+          v1[i] = KMODE == 1u && has_r1 ? mx8_h4(*(device const uchar4*)(w21p + k + 4u * i)) : half4(0.h);
+        }
+        const float s0_ = mx_ue8m0(sc0[g]), s1_ = has_r1 ? mx_ue8m0(sc1[g]) : 0.f;
+        const float us0 = KMODE == 1u ? mx_ue8m0(sc20[g]) : 0.f, us1 = KMODE == 1u && has_r1 ? mx_ue8m0(sc21[g]) : 0.f;
+        #pragma unroll
+        for (uint q = 0u; q < WB; q++) {
+          if (q >= n) break;
+          const half4 x0 = load_x_h4(xb, s[q], K, k), x1 = load_x_h4(xb, s[q], K, k + 4u);
+          const half4 x2 = load_x_h4(xb, s[q], K, k + 8u), x3 = load_x_h4(xb, s[q], K, k + 12u);
+          a0[q] = fma(s0_, dot16_h4(g0[0], g0[1], g0[2], g0[3], x0, x1, x2, x3), a0[q]);
+          if (has_r1) a1[q] = fma(s1_, dot16_h4(g1[0], g1[1], g1[2], g1[3], x0, x1, x2, x3), a1[q]);
+          if (KMODE == 1u) {
+            u0[q] = fma(us0, dot16_h4(v0[0], v0[1], v0[2], v0[3], x0, x1, x2, x3), u0[q]);
+            if (has_r1) u1[q] = fma(us1, dot16_h4(v1[0], v1[1], v1[2], v1[3], x0, x1, x2, x3), u1[q]);
+          }
+        }
       } else if (KFMT == 15u) {
         const half4 b0a = *(device const half4*)(w0p + (ulong)k * 2u), b0b = *(device const half4*)(w0p + (ulong)(k + 4u) * 2u);
         const half4 b0c = *(device const half4*)(w0p + (ulong)(k + 8u) * 2u), b0d = *(device const half4*)(w0p + (ulong)(k + 12u) * 2u);
@@ -522,6 +549,8 @@ inline void hmv_impl(device const uchar* w, device uchar* st, device const HJob*
           } else {
             const float xs = is_aff ? ((x0.x + x0.y + x0.z + x0.w) + (x1.x + x1.y + x1.z + x1.w)) : 0.f;
             auto d8 = [&](device const uchar* wp) {
+              if (KFMT == 28u)
+                return dot(float4(mx8_h4(*(device const uchar4*)(wp + kk))), x0) + dot(float4(mx8_h4(*(device const uchar4*)(wp + kk + 4u))), x1);
               const uint pk = *(device const uint*)(wp + kk / 2u);
               float4 c0, c1;
               if (KFMT == 4u) {
@@ -557,8 +586,9 @@ inline void hmv_impl(device const uchar* w, device uchar* st, device const HJob*
     }
   }
 
-  const float post1 = is_nv ? (128.f * as_type<float>(j.pad0)) : is_mx ? 0.5f : 1.f;
-  const float post2 = (KMODE == 1u) ? (fused ? post1 : (is_nv ? (128.f * as_type<float>(j.pad1)) : is_mx ? 0.5f : 1.f)) : 1.f;
+  const float post_mx = KFMT == 28u ? 256.f : 0.5f;
+  const float post1 = is_nv ? (128.f * as_type<float>(j.pad0)) : is_mx ? post_mx : 1.f;
+  const float post2 = (KMODE == 1u) ? (fused ? post1 : (is_nv ? (128.f * as_type<float>(j.pad1)) : is_mx ? post_mx : 1.f)) : 1.f;
 #define HMV_EMIT_ROW(R_EXPR, A_ARR, U_ARR)                                                              \
   do {                                                                                                  \
     float ys[WB], zs[WB];                                                                               \
@@ -579,6 +609,7 @@ inline void hmv_impl(device const uchar* w, device uchar* st, device const HJob*
         for (uint q = 0u; q < WB; q++)                                                                  \
           if (q < n) {                                                                                  \
             if (j.ps == 0u) Yh[(ulong)q * j.ld + (R_EXPR)] = half(post_silu(ys[q], hr.gcap));           \
+            else if (j.ps == 2u) Yh[(ulong)q * j.ld + (R_EXPR)] = half(ys[q]);                          \
             else Yf[(ulong)q * j.ld + (R_EXPR)] = post_sig2(ys[q], hr.gcap);                            \
           }                                                                                             \
       } else {                                                                                          \
@@ -615,14 +646,17 @@ struct HmxQuant {
   uint4 c0, c1;
   half s0, s1, b;
   inline void fetch(device const uchar* c, device const uchar* s, device const uchar* o, uint k, uint) {
-    c0 = *(device const uint4*)(c + (KFMT == 8u ? k : k / 2u));
-    c1 = KFMT == 8u ? *(device const uint4*)(c + k + 16u) : uint4(0u);
+    const bool b8 = KFMT == 8u || KFMT == 28u;
+    c0 = *(device const uint4*)(c + (b8 ? k : k / 2u));
+    c1 = b8 ? *(device const uint4*)(c + k + 16u) : uint4(0u);
     b = 0.h;
     if (KFMT == 14u || KFMT == 12u) {
       s0 = half(nv_e4m3_x256_inv(s[k / 16u]) * 32768.f);
       s1 = half(nv_e4m3_x256_inv(s[k / 16u + 1u]) * 32768.f);
     } else if (KFMT == 24u || KFMT == 22u) {
       s0 = s1 = half(mx_ue8m0(s[k / 32u]) * 256.f);
+    } else if (KFMT == 28u) {
+      s0 = s1 = half(mx_ue8m0(s[k / 32u]) * 4096.f);
     } else {
       s0 = s1 = ((device const half*)s)[k / 64u];
       b = ((device const half*)o)[k / 64u];
@@ -635,6 +669,14 @@ struct HmxQuant {
       for (uint i = 0u; i < 4u; i++) {
         T[i] = fma(half4(as_type<uchar4>(c0[i])), s0, b);
         T[i + 4u] = fma(half4(as_type<uchar4>(c1[i])), s0, b);
+      }
+      return;
+    }
+    if (KFMT == 28u) {
+#pragma unroll
+      for (uint i = 0u; i < 4u; i++) {
+        T[i] = mx8_h4(as_type<uchar4>(c0[i])) * s0;
+        T[i + 4u] = mx8_h4(as_type<uchar4>(c1[i])) * s0;
       }
       return;
     }
@@ -655,7 +697,7 @@ struct HmxQuant {
     }
   }
   static inline float post(float gmul) {  // what fetch's scales and the 2^-14 leave
-    return (KFMT == 14u || KFMT == 12u) ? 128.f * gmul : (KFMT == 24u || KFMT == 22u) ? 64.f : 1.f;
+    return (KFMT == 14u || KFMT == 12u) ? 128.f * gmul : (KFMT == 24u || KFMT == 22u) ? 64.f : KFMT == 28u ? 0.0625f : 1.f;
   }
 };
 struct HmxDense {
@@ -698,7 +740,7 @@ inline void hmx_impl(device const uchar* w, device uchar* st, device const HJob*
   const bool up = gu && row >= RP, rec2 = up && !fused;
   const uint r = min(r0 + (up ? row - RP : row), j.R - 1u);
   const ulong wr = fused ? 2ul * r + (up ? 1u : 0u) : (ulong)r;
-  const ulong cb = KFMT == 32u ? K * 4ul : (KFMT == 16u || KFMT == 15u) ? K * 2ul : KFMT == 8u ? K : K / 2u;
+  const ulong cb = KFMT == 32u ? K * 4ul : (KFMT == 16u || KFMT == 15u) ? K * 2ul : (KFMT == 8u || KFMT == 28u) ? K : K / 2u;
   const ulong sb = (KFMT == 14u || KFMT == 12u) ? K / 16u : K / 32u;  // (affine: a half per 64)
   device const uchar* c = w + (rec2 ? j.co2 : j.co) + wr * cb;
   device const uchar* s = w + (rec2 ? j.so2 : j.so) + wr * sb;
@@ -758,6 +800,7 @@ inline void hmx_impl(device const uchar* w, device uchar* st, device const HJob*
     if (KMODE == 3u) {
       const ulong at = (ulong)(q0 + q) * j.ld + ro;
       if (j.ps == 0u) ((device half*)(st + j.y))[at] = half(post_silu(y, hr.gcap));
+      else if (j.ps == 2u) ((device half*)(st + j.y))[at] = half(y);
       else ((device float*)(st + j.y))[at] = post_sig2(y, hr.gcap);
       continue;
     }
@@ -1319,14 +1362,18 @@ struct RoutePickP {
   uint x_h_off, oact_off, oe_off, prog_fine;
   ulong rec_bytes, gu_c, gu_s, gu_b, up_c, up_s, up_b, dn_c, dn_s, dn_b;
   ulong rlog_f, slot_tab, picked_out, ow, osw, mpos, mrow, ind_off;
+  ulong rbias, trailer;  // trailer (NOMAP: none): NVFP4 records with multipliers of their own, [amax gate_up, down, denominators]
+  uint sigmoid; float route_scale;
 };
 
 // slot_tab: -1 not held, else the slot, with SLOT_COARSE when only the record's Plane 0 is in memory. prog_fine > 0: an expert
 // whose best rank over the pass is prog_fine or below runs from the coarse tier (its codes' high two bits, whether Plane 1
 // landed or not: Core::moe_chunk's rule), its jobs filled from the end of the job tables; any other needs both planes.
+// sigmoid: MoeView::SIGMOID_BIAS_TOPK_SCALED (the top K by score + bias, weights the scores over their sum, x route_scale; the
+// leave-out rules read them before that factor), else SOFTMAX_TOPK_RENORM.
 constant uint SLOT_COARSE = 0x40000000u;
 kernel void route_pick_k(device uchar* st [[buffer(0)]], device HJob* jobs [[buffer(1)]],
-                         constant RoutePickP& p [[buffer(2)]], uint tid [[thread_index_in_threadgroup]],
+                         constant RoutePickP& p [[buffer(2)]], device const uchar* slab [[buffer(3)]], uint tid [[thread_index_in_threadgroup]],
                          uint sg [[simdgroup_index_in_threadgroup]], uint ln [[thread_index_in_simdgroup]]) {
   device uint* ind = (device uint*)(st + p.ind_off);
   if (*(device const uint*)st != 0u) {
@@ -1355,6 +1402,8 @@ kernel void route_pick_k(device uchar* st [[buffer(0)]], device HJob* jobs [[buf
 
   device const int* slots = (device const int*)(st + p.slot_tab);
   device const float* rlog = (device const float*)(st + p.rlog_f);
+  device const float* rbias = (device const float*)(st + p.rbias);
+  const bool sigm = p.sigmoid != 0u;
   device int* picked = (device int*)(st + p.picked_out);
   device float* ow = (device float*)(st + p.ow);
   device float* osw = (device float*)(st + p.osw);
@@ -1372,9 +1421,9 @@ kernel void route_pick_k(device uchar* st [[buffer(0)]], device HJob* jobs [[buf
   for (uint w = 0u; w < p.W; w++) {
     device const float* lg = rlog + (ulong)w * (p.NE + 1u);
     for (uint e = tid; e < p.NE; e += 128u) {
-      const float v = lg[e];
+      const float l = lg[e], y = 1.0f / (1.0f + exp(fabs(l))), v = sigm ? (l < 0.0f ? y : 1.0f - y) : l;
       raw[e] = v;
-      bz[e] = (p.sticky_on && slots[e] >= 0) ? (v + p.bL) : v;
+      bz[e] = v + (sigm ? rbias[e] : 0.0f) + (p.sticky_on && slots[e] >= 0 ? p.bL : 0.0f);
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     float mx = -INFINITY;
@@ -1418,13 +1467,13 @@ kernel void route_pick_k(device uchar* st [[buffer(0)]], device HJob* jobs [[buf
         }
         bz[best] = -INFINITY;
         kept_pk[w * p.K + j] = best;
-        kept_pw[w * p.K + j] = pw_s[best] / gz;
+        kept_pw[w * p.K + j] = sigm ? raw[best] : pw_s[best] / gz;
       }
       threadgroup_barrier(mem_flags::mem_threadgroup);
     }
     if (tid == 0u) {
       if (p.renorm) {
-        float ssum = 0.0f;
+        float ssum = sigm ? 1e-20f : 0.0f;
         for (uint j = 0u; j < p.K; j++) ssum += kept_pw[w * p.K + j];
         for (uint j = 0u; j < p.K; j++) kept_pw[w * p.K + j] /= ssum;
       }
@@ -1530,8 +1579,9 @@ kernel void route_pick_k(device uchar* st [[buffer(0)]], device HJob* jobs [[buf
       device int* rel_out = picked + 2u * p.W * p.K;
       for (uint r = 0u; r < p.W * p.K; r++) {
         picked[r] = keep_m[r] ? kept_pk[r] : -1;
-        ow[r] = keep_m[r] ? kept_pw[r] : 0.0f;
-        pw_out[r] = kept_pw[r];
+        const float wr = kept_pw[r] * p.route_scale;
+        ow[r] = keep_m[r] ? wr : 0.0f;
+        pw_out[r] = wr;
         rel_out[r] = kept_pk[r];
       }
     }
@@ -1577,6 +1627,11 @@ kernel void route_pick_k(device uchar* st [[buffer(0)]], device HJob* jobs [[buf
       jobs[di].xm = p.mrow + mo;
       jobs[di].ym = p.mrow + mo;
       jobs[di].N = cnt;
+      if (p.trailer != NOMAP) {  // (store.cpp nv_gmul)
+        device const float* t = (device const float*)(slab + base + p.trailer);
+        jobs[gi].pad0 = jobs[gi].pad1 = as_type<uint>(t[2] > 0.0f ? t[0] / t[2] : 0.0f);
+        jobs[di].pad0 = as_type<uint>(t[3] > 0.0f ? t[1] / t[3] : 0.0f);
+      }
     }
     ind[0u] = n1 * p.r_tr_g1; ind[4u] = n2 * p.r_tr_g2; ind[8u] = n1 * p.r_tr_d1; ind[12u] = n2 * p.r_tr_d2;
     ind[16u] = c1 * p.r_tr_g1; ind[20u] = c2 * p.r_tr_g2; ind[24u] = c1 * p.r_tr_d1; ind[28u] = c2 * p.r_tr_d2;
@@ -1904,6 +1959,268 @@ kernel void df_tap_copy_k(device uchar* st [[buffer(0)]], constant DFTapCopyP& p
   device const float* s = (device const float*)(st + p.src_f) + (ulong)w * p.src_stride;
   device float* d = (device float*)(st + p.dst_f) + ((ulong)w * p.n_tap + p.ti) * p.H;
   d[k] = s[k];
+}
+
+// Inkling's block (src/models/inkling2_loop): fp32 throughout, as its CPU path; a position's values do not depend on the pass's
+// other positions. i: the position. Offsets into st, or (weights) cbuf.
+
+// rms norms of n x m vectors of H values, x at i ldxi + j ldxj, y at i ldyi + j ldyj, the weights (w, NOMAP: none) at j ldw
+struct InkNormP { uint n, m, H, ldxi, ldxj, ldyi, ldyj, ldw; float eps; uint pad; ulong x, w, yf, yh; };
+kernel void ink_norm_k(device uchar* st [[buffer(0)]], device const uchar* cbuf [[buffer(1)]], constant InkNormP& p [[buffer(2)]],
+                       uint2 tg [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]],
+                       uint sg [[simdgroup_index_in_threadgroup]], uint ln [[thread_index_in_simdgroup]]) {
+  if (*(device const uint*)st != 0u) return;
+  threadgroup float red[4];
+  const uint j = tg.x, i = tg.y;
+  const ulong o = (ulong)i * p.ldyi + (ulong)j * p.ldyj;
+  device const float* x = (device const float*)(st + p.x) + (ulong)i * p.ldxi + (ulong)j * p.ldxj;
+  float ss = 0.0f;
+  for (uint e = tid; e < p.H; e += 128u) ss = fma(x[e], x[e], ss);
+  ss = simd_sum(ss);
+  if (ln == 0u) red[sg] = ss;
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  const float r = 1.0f / sqrt((red[0] + red[1] + red[2] + red[3]) / float(p.H) + p.eps);
+  for (uint e = tid; e < p.H; e += 128u) {
+    float v = x[e] * r;
+    if (p.w != NOMAP) v *= ((device const float*)(cbuf + p.w))[(ulong)j * p.ldw + e];
+    if (p.yf != NOMAP) ((device float*)(st + p.yf))[o + e] = v;
+    if (p.yh != NOMAP) ((device half*)(st + p.yh))[o + e] = half(v);
+  }
+}
+
+// depth attention: y[i][j] = the ns <= 16 sources of position i weighted by softmax(source . query j / sqrt(H))
+struct InkDepthP { uint n, Q, H, ns, ld, pad; ulong src, q, y; };
+kernel void ink_depth_k(device uchar* st [[buffer(0)]], device const uchar* cbuf [[buffer(1)]], constant InkDepthP& p [[buffer(2)]],
+                        uint2 tg [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]],
+                        uint sg [[simdgroup_index_in_threadgroup]], uint ln [[thread_index_in_simdgroup]]) {
+  if (*(device const uint*)st != 0u) return;
+  threadgroup float red[4 * 16];
+  const uint j = tg.x, i = tg.y;
+  device const float* src = (device const float*)(st + p.src) + (ulong)i * p.ld;
+  device const float* q = (device const float*)(cbuf + p.q) + (ulong)j * p.H;
+  device float* y = (device float*)(st + p.y) + ((ulong)i * p.Q + j) * p.H;
+  for (uint s = 0u; s < p.ns; s++) {
+    float d = 0.0f;
+    for (uint e = tid; e < p.H; e += 128u) d = fma(src[s * p.H + e], q[e], d);
+    d = simd_sum(d);
+    if (ln == 0u) red[sg * 16u + s] = d;
+  }
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  const float scale = 1.0f / sqrt(float(p.H));
+  float w[16], mx = -INFINITY, z = 0.0f;
+  for (uint s = 0u; s < p.ns; s++) {
+    w[s] = (red[s] + red[16u + s] + red[32u + s] + red[48u + s]) * scale;
+    mx = max(mx, w[s]);
+  }
+  for (uint s = 0u; s < p.ns; s++) { w[s] = exp(w[s] - mx); z += w[s]; }
+  for (uint s = 0u; s < p.ns; s++) w[s] /= z;
+  for (uint e = tid; e < p.H; e += 128u) {
+    float t = 0.0f;
+    for (uint s = 0u; s < p.ns; s++) t = fma(w[s], src[s * p.H + e], t);
+    y[e] = t;
+  }
+}
+
+// message gates' combination: y[i][j] = (1 - tanh(f)) hs + tanh(g) msg, f and g [m][n][H]
+struct InkGateP { uint n, m, H, ldhi, ldhj, ldmi, ldmj, pad; ulong hs, mg, f, g, y; };
+kernel void ink_gate_k(device uchar* st [[buffer(0)]], constant InkGateP& p [[buffer(1)]], uint3 at [[thread_position_in_grid]]) {
+  if (*(device const uint*)st != 0u) return;
+  const uint e = at.x, j = at.y, i = at.z;
+  const ulong fo = ((ulong)j * p.n + i) * p.H + e;
+  const float hs = ((device const float*)(st + p.hs))[(ulong)i * p.ldhi + (ulong)j * p.ldhj + e];
+  const float mg = ((device const float*)(st + p.mg))[(ulong)i * p.ldmi + (ulong)j * p.ldmj + e];
+  const float f = tanh(clamp(((device const float*)(st + p.f))[fo], -20.0f, 20.0f));  // (fast math's tanh overflows)
+  const float g = tanh(clamp(((device const float*)(st + p.g))[fo], -20.0f, 20.0f));
+  ((device float*)(st + p.y))[((ulong)i * p.m + j) * p.H + e] = (1.0f - f) * hs + g * mg;
+}
+
+// short convolution of channel ch over the pass's positions behind the state [SC - 1][C] (oldest first): the value at
+// position t (t < 0: from the state)
+inline float ink_hist(device const float* x, device const float* si, uint C, uint SC, int t, uint ch) {
+  return t >= 0 ? x[(ulong)t * C + ch] : si[(ulong)(int(SC) - 1 + t) * C + ch];
+}
+// y = (sum_k w[ch][k] window[k] + x) / sqrt(SC + 1), + add; the state after the last position to so (not si; y not x)
+struct InkConvP { uint n, C, SC, pad; ulong x, w, si, so, add, y; };
+kernel void ink_sconv_k(device uchar* st [[buffer(0)]], device const uchar* cbuf [[buffer(1)]], constant InkConvP& p [[buffer(2)]],
+                        uint2 at [[thread_position_in_grid]]) {
+  if (*(device const uint*)st != 0u) return;
+  const uint ch = at.x, i = at.y, R = p.SC - 1u;
+  device const float* x = (device const float*)(st + p.x);
+  device const float* si = (device const float*)(st + p.si);
+  device const float* w = (device const float*)(cbuf + p.w) + (ulong)ch * p.SC;
+  const float xc = x[(ulong)i * p.C + ch];
+  float t = w[R] * xc;
+  for (uint k = 0u; k < R; k++) t += w[k] * ink_hist(x, si, p.C, p.SC, int(i + k) - int(R), ch);
+  float y = (t + xc) * (1.0f / sqrt(float(p.SC + 1u)));
+  if (p.add != NOMAP) y += ((device const float*)(st + p.add))[(ulong)i * p.C + ch];
+  ((device float*)(st + p.y))[(ulong)i * p.C + ch] = y;
+  if (i + 1u == p.n)
+    for (uint k = 0u; k < R; k++) ((device float*)(st + p.so))[(ulong)k * p.C + ch] = ink_hist(x, si, p.C, p.SC, int(p.n + k) - int(R), ch);
+}
+
+// The attention of n positions from pos: keys in a ring of cap slots (win > 0: the last win positions) or all earlier ones.
+// ink_prep_k: a threadgroup per query head (its q and r clipped, x tau) and per key head (k and v convolved, clipped / normed,
+// stored as halves at the position's slot). ink_attn_k: a threadgroup per (key head, position, INK_PART of its keys): the
+// scores of the key head's G <= 4 query heads with the learned relative bias, their maximum, the sum and the values relative
+// to it. ink_merge_k: the parts joined with the sink (a key without a value), x sigmoid(gate), to halves.
+struct InkAttnP {
+  uint n, NH, NKV, HD, DREL, REXT, SC, win, cap, pos, part_ld, dyn;
+  float eps, qkclip, relclip, scale;
+  float tau[8];
+  ulong q, k, v, r, g, sink, dk, dv, kw, vw, qclip, rclip, rel, ksi, vsi, kso, vso, qf, rf, part, out;
+};
+constant uint INK_PART = 256;
+#define INK_KV(T) T K0 [[buffer(4)]], T K1 [[buffer(5)]], T K2 [[buffer(6)]], T K3 [[buffer(7)]], T K4 [[buffer(8)]], T K5 [[buffer(9)]], \
+                  T K6 [[buffer(10)]], T K7 [[buffer(11)]], T V0 [[buffer(12)]], T V1 [[buffer(13)]], T V2 [[buffer(14)]],                 \
+                  T V3 [[buffer(15)]], T V4 [[buffer(16)]], T V5 [[buffer(17)]], T V6 [[buffer(18)]], T V7 [[buffer(19)]]
+#define INK_SEL(A, j) ((j) == 0u ? A##0 : (j) == 1u ? A##1 : (j) == 2u ? A##2 : (j) == 3u ? A##3 : (j) == 4u ? A##4 : (j) == 5u ? A##5 : (j) == 6u ? A##6 : A##7)
+inline uint ink_slot(constant InkAttnP& p, uint t) { return p.win ? t % p.cap : t; }
+inline uint ink_t0(constant InkAttnP& p, uint i) { return p.win && p.pos + i + 1u > p.win ? p.pos + i + 1u - p.win : 0u; }
+
+kernel void ink_prep_k(device uchar* st [[buffer(0)]], device const uchar* cbuf [[buffer(1)]], constant InkAttnP& p [[buffer(2)]],
+                       INK_KV(device half*), uint2 tg [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]],
+                       uint sg [[simdgroup_index_in_threadgroup]], uint ln [[thread_index_in_simdgroup]]) {
+  if (*(device const uint*)st != 0u) return;
+  threadgroup float2 red[4];
+  const uint i = tg.y, HD = p.HD;
+  float2 ss = float2(0.0f);
+  if (tg.x < p.NH) {
+    const uint h = tg.x, D = p.DREL;
+    device const float* q = (device const float*)(st + p.q) + ((ulong)i * p.NH + h) * HD;
+    device const float* r = (device const float*)(st + p.r) + ((ulong)i * p.NH + h) * D;
+    device const float* qc = (device const float*)(cbuf + p.qclip) + h * HD;
+    device const float* rc = (device const float*)(cbuf + p.rclip) + h * D;
+    for (uint e = tid; e < HD; e += 128u) { const float a = q[e] * qc[e]; ss.x = fma(a, a, ss.x); }
+    for (uint e = tid; e < D; e += 128u) { const float a = r[e] * rc[e]; ss.y = fma(a, a, ss.y); }
+    ss = simd_sum(ss);
+    if (ln == 0u) red[sg] = ss;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    const float2 f = min(float2(p.qkclip, p.relclip) / (sqrt(red[0] + red[1] + red[2] + red[3]) + 1e-6f), 1.0f) * p.tau[i];
+    device float* qo = (device float*)(st + p.qf) + ((ulong)i * p.NH + h) * HD;
+    device float* ro = (device float*)(st + p.rf) + ((ulong)i * p.NH + h) * D;
+    for (uint e = tid; e < HD; e += 128u) qo[e] = q[e] * qc[e] * f.x;
+    for (uint e = tid; e < D; e += 128u) ro[e] = r[e] * rc[e] * f.y;
+    return;
+  }
+  const uint j = tg.x - p.NH, C = p.NKV * HD, SC = p.SC;
+  device const float* xs[2] = {(device const float*)(st + p.k), (device const float*)(st + p.v)};
+  device const float* si[2] = {(device const float*)(st + p.ksi), (device const float*)(st + p.vsi)};
+  device const float* sw[2] = {(device const float*)(cbuf + p.kw), (device const float*)(cbuf + p.vw)};
+  device const float* dy[2] = {(device const float*)(st + p.dk) + ((ulong)i * p.NKV + j) * SC, (device const float*)(st + p.dv) + ((ulong)i * p.NKV + j) * SC};
+  device float* so[2] = {(device float*)(st + p.kso), (device float*)(st + p.vso)};
+  const float inv = 1.0f / sqrt(float(p.dyn ? 2u * SC + 1u : SC + 1u));
+  float2 y[2] = {float2(0.0f), float2(0.0f)};  // (HD <= 256: at most two channels a thread)
+  for (uint e = tid, a = 0u; e < HD; e += 128u, a++) {
+    const uint ch = j * HD + e;
+    for (uint b = 0u; b < 2u; b++) {
+      float t = 0.0f;
+      for (uint lag = 0u; lag < SC; lag++)
+        t += (p.dyn ? sw[b][(ulong)lag * C + ch] + dy[b][lag] : sw[b][(ulong)ch * SC + SC - 1u - lag]) * ink_hist(xs[b], si[b], C, SC, int(i) - int(lag), ch);
+      y[a][b] = (t + xs[b][(ulong)i * C + ch]) * inv;
+      if (i + 1u == p.n)
+        for (uint k = 0u; k + 1u < SC; k++) so[b][(ulong)k * C + ch] = ink_hist(xs[b], si[b], C, SC, int(p.n + k + 1u) - int(SC), ch);
+    }
+    ss = fma(y[a], y[a], ss);
+  }
+  ss = simd_sum(ss);
+  if (ln == 0u) red[sg] = ss;
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  const float2 tot = red[0] + red[1] + red[2] + red[3];
+  const float2 f = float2(min(p.qkclip / (sqrt(tot.x) + 1e-6f), 1.0f), 1.0f / sqrt(tot.y / float(HD) + p.eps));
+  const ulong at = (ulong)ink_slot(p, p.pos + i) * HD;
+  device half* K = INK_SEL(K, j);
+  device half* V = INK_SEL(V, j);
+  for (uint e = tid, a = 0u; e < HD; e += 128u, a++) {
+    K[at + e] = half(y[a].x * f.x);
+    V[at + e] = half(y[a].y * f.y);
+  }
+}
+
+kernel void ink_attn_k(device uchar* st [[buffer(0)]], device const uchar* cbuf [[buffer(1)]], constant InkAttnP& p [[buffer(2)]],
+                       INK_KV(device const half*), uint3 tg [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]],
+                       uint sg [[simdgroup_index_in_threadgroup]], uint ln [[thread_index_in_simdgroup]]) {
+  const uint j = tg.x, i = tg.y, T = p.pos + i + 1u, k0 = ink_t0(p, i) + tg.z * INK_PART;
+  if (*(device const uint*)st != 0u || k0 >= T) return;
+  threadgroup float4 Q[4 * 64];      // the query heads
+  threadgroup float S[4 * INK_PART];  // scores, then probabilities relative to the maximum
+  threadgroup float4 O[4][4 * 64];    // [simdgroup] the values over its quarter of the keys
+  threadgroup float4 red[4];
+  const uint G = p.NH / p.NKV, D4 = p.HD / 4u, nc = min(INK_PART, T - k0);
+  const uint s0 = ink_slot(p, k0), wrap = p.win ? p.cap - s0 : INK_PART;  // key k0 + k at slot s0 + k, from k = wrap on - cap
+  device const float4* qf = (device const float4*)((device const float*)(st + p.qf) + ((ulong)i * p.NH + j * G) * p.HD);
+  device const float* rf = (device const float*)(st + p.rf) + ((ulong)i * p.NH + j * G) * p.DREL;
+  device const float* rel = (device const float*)(cbuf + p.rel);
+  device const half4* K = (device const half4*)INK_SEL(K, j);
+  device const half4* V = (device const half4*)INK_SEL(V, j);
+  for (uint e = tid; e < G * D4; e += 128u) Q[e] = qf[e];
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  float4 mx = float4(-INFINITY);
+  for (uint k = tid; k < nc; k += 128u) {
+    device const half4* kr = K + (ulong)(s0 + k - (k >= wrap ? p.cap : 0u)) * D4;
+    const uint d = T - 1u - (k0 + k);
+    float s[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    for (uint a = 0u; a < D4; a++) {
+      const float4 kv = float4(kr[a]);
+      for (uint h = 0u; h < G; h++) s[h] += dot(kv, Q[h * D4 + a]);
+    }
+    for (uint h = 0u; h < G; h++) {
+      float b = 0.0f;
+      if (d < p.REXT)
+        for (uint c = 0u; c < p.DREL; c++) b = fma(rf[h * p.DREL + c], rel[c * p.REXT + d], b);
+      s[h] = s[h] * p.scale + b;
+      S[h * INK_PART + k] = s[h];
+      mx[h] = max(mx[h], s[h]);
+    }
+  }
+  mx = simd_max(mx);
+  if (ln == 0u) red[sg] = mx;
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  mx = max(max(red[0], red[1]), max(red[2], red[3]));
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  float4 l = float4(0.0f);
+  for (uint k = tid; k < nc; k += 128u)
+    for (uint h = 0u; h < G; h++) {
+      const float e = exp(S[h * INK_PART + k] - mx[h]);
+      S[h * INK_PART + k] = e;
+      l[h] += e;
+    }
+  l = simd_sum(l);
+  if (ln == 0u) red[sg] = l;
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  l = red[0] + red[1] + red[2] + red[3];
+  const uint c0 = sg * (INK_PART / 4u), c1 = min(nc, c0 + INK_PART / 4u);
+  for (uint a = ln; a < D4; a += 32u) {
+    float4 acc[4] = {float4(0.0f), float4(0.0f), float4(0.0f), float4(0.0f)};
+    for (uint k = c0; k < c1; k++) {
+      const float4 v = float4(V[(ulong)(s0 + k - (k >= wrap ? p.cap : 0u)) * D4 + a]);
+      for (uint h = 0u; h < G; h++) acc[h] = fma(float4(S[h * INK_PART + k]), v, acc[h]);
+    }
+    for (uint h = 0u; h < G; h++) O[sg][h * D4 + a] = acc[h];
+  }
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  const uint ld = D4 + 1u;  // a head's part: its values, then (maximum, sum)
+  device float4* o = (device float4*)(st + p.part) + (ulong)(((ulong)i * p.NH + j * G) * p.part_ld) * ld;
+  for (uint e = tid; e < G * D4; e += 128u) o[((ulong)(e / D4) * p.part_ld + tg.z) * ld + e % D4] = O[0][e] + O[1][e] + O[2][e] + O[3][e];
+  if (tid < G) o[((ulong)tid * p.part_ld + tg.z) * ld + D4] = float4(mx[tid], l[tid], 0.0f, 0.0f);
+}
+
+kernel void ink_merge_k(device uchar* st [[buffer(0)]], constant InkAttnP& p [[buffer(1)]], uint3 at [[thread_position_in_grid]]) {
+  if (*(device const uint*)st != 0u) return;
+  const uint a = at.x, h = at.y, i = at.z, D4 = p.HD / 4u, ld = D4 + 1u;
+  const uint np = (p.pos + i + 1u - ink_t0(p, i) + INK_PART - 1u) / INK_PART;
+  device const float4* t = (device const float4*)(st + p.part) + ((ulong)i * p.NH + h) * p.part_ld * ld;
+  const float sink = ((device const float*)(st + p.sink))[(ulong)i * p.NH + h];
+  float mx = sink;
+  for (uint z = 0u; z < np; z++) mx = max(mx, t[z * ld + D4].x);
+  float s = exp(sink - mx);
+  float4 o = float4(0.0f);
+  for (uint z = 0u; z < np; z++) {
+    const float f = exp(t[z * ld + D4].x - mx);
+    s = fma(t[z * ld + D4].y, f, s);
+    o = fma(t[z * ld + a], float4(f), o);
+  }
+  const float4 g = ((device const float4*)(st + p.g))[((ulong)i * p.NH + h) * D4 + a];
+  ((device half4*)(st + p.out))[((ulong)i * p.NH + h) * D4 + a] = half4(o / s / (1.0f + exp(-g)));
 }
 
 )";

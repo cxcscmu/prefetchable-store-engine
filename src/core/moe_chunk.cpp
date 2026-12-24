@@ -1313,6 +1313,90 @@ void Core::moe_chunk_gpu_finish(int step, int n, const MoeView& v, int off) {
   }
 }
 
+void Core::moe_chunk_gpu_routed(int step, int n, const MoeView& v, const int32_t* pk, const float* w, const int32_t* kept, const float* x) {
+  if (!ch_) ch_ = std::make_shared<Chunk>();
+  Chunk& C = *ch_;
+  const int L = mi.step_layer[step], reg = looped(step) ? 0 : 1;
+  const float wscale = v.rule == MoeView::SOFTMAX_TOPK_RENORM ? 1.f : v.route_scale;
+  auto& S = cache.st;
+  auto& ut = used_tok[L];
+  if (pick_log)
+    for (int i = 0; i < n; i++) log_picks(pos + i, step, pk + (size_t)i * K);
+  if (ns.on && (step == 0 || (int)C.wtok.size() != n)) C.wtok.assign(n, 0.0);
+  C.ent_of.assign(NE, -1);  // (the pass's experts, counted)
+  int nexp = 0;
+  for (int i = 0; i < n; i++) {
+    const long st = (tok_clock + i) * steps + step;
+    bool left = false;
+    for (int j = 0; j < K; j++) {
+      const size_t r = (size_t)i * K + j;
+      const int e = pk[r];
+      S.n_pick_r[reg]++;
+      if (kept[r] < 0) {
+        const double f = w[r] / wscale;
+        S.n_miss++;
+        ns.n_replaced++;
+        ns.w_replaced += f;
+        ns.w_replaced_max = std::max(ns.w_replaced_max, f);
+        ns.w_hist[f < 0.02 ? 0 : f < 0.05 ? 1 : f < 0.1 ? 2 : f < 0.2 ? 3 : f < 0.4 ? 4 : 5]++;
+        C.wtok[i] += f;
+        left = true;
+        continue;
+      }
+      if (mi.step_pass[step] > 0 && std::find(ut.begin(), ut.end(), e) != ut.end()) S.n_reuse_hit++;
+      S.n_hit++;
+      S.n_hit_r[reg]++;
+      if (C.ent_of[e] < 0) C.ent_of[e] = nexp++;
+      const int s = cache.slot_of(L, e);
+      if (s >= 0) cache.use(L, s, tok_clock + i, st);
+    }
+    ns.steps_replaced += left;
+  }
+  if (ns.on) {
+    ns.steps += n;
+    if (step == steps - 1)
+      for (int i = 0; i < n; i++) ns.w_tok.push_back((float)C.wtok[i]);
+  }
+  t.bytes_exp += (double)nexp * mi.formats[mi.layer_fmt[L]].touched;
+  if (looped(step)) {
+    if (mi.step_pass[step] == 0) ut.clear();
+    ut.insert(ut.end(), pk, pk + (size_t)n * K);
+  }
+  const size_t last = (size_t)(n - 1) * K, at = (size_t)step * K;
+  std::copy_n(pk + last, K, picks.data() + at);
+  std::copy_n(pk + last, K, used.data() + at);
+  std::copy_n(w + last, K, pw.data() + at);
+  std::copy_n(w + last, K, uw.data() + at);
+  if (next_same[step] < 0 && !holds[L].empty()) {  // (from the passes of this token whose experts were not all in memory)
+    for (int s : holds[L]) cache.unpin(L, s);
+    holds[L].clear();
+  }
+  if (n == 1 && step == 0) chunk_xn = 0;  // (no inputs of an earlier verify for chunk_commit)
+  if (!hook) return;
+  auto tp = clk::now();
+  if (n == 1 && !chunk_named) {
+    hook->before_moe(*this, step, x);
+    static thread_local std::vector<Job> j1;
+    j1.clear();
+    hook->router_rows(*this, step, x, j1);
+    if (!j1.empty()) {
+      xin.prep(x, H);
+      run_rows(*pool, j1.data(), (int)j1.size(), 16, o.ref, &t.bytes_res);
+    }
+    hook->after_router(*this, step);
+    hook->after_moe(*this, step, pk, w);
+    hook->release(*this, step);
+  } else if (n >= 2) {  // a verify: its inputs for chunk_commit, its names given back
+    if (chunk_xn != n) chunk_xn = n, chunk_x.resize((size_t)steps * n * H);
+    std::memcpy(chunk_x.data() + (size_t)step * n * H, x, sizeof(float) * n * H);
+    if (chunk_named) {
+      hook->chunk_after_moe(*this, step, n, pk);
+      hook->chunk_release(*this, step, n);
+    }
+  }
+  t.pf += ms_since(tp);
+}
+
 bool Core::moe_chunk_gpu_run(GpuHalf& gh, int step, int n, const float* const* x, float* const* y, const MoeView& v, int off) {
   if (n < 1 || (force && pos < force_n) || !gh.dec_ready()) return false;
   if (!v.router || !gh.dec_supports(*v.router)) return false;

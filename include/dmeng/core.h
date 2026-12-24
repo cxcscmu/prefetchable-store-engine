@@ -349,6 +349,10 @@ class Core {
                              std::vector<MoeGpuExp>& ex_out, std::vector<float>& pw_out, std::vector<float>& shw_out,
                              float* bias_out, bool& has_bias, int off = 0);
   void moe_chunk_gpu_finish(int step, int n, const MoeView& v, int off = 0);
+  // a step the GPU routed and computed itself (GpuHalf::dec_route_moe) for positions pos + i, i < n: the bookkeeping, statistics and
+  // hook calls of moe_chunk_gpu_prepare / _finish afterwards. pk, w, kept [n][K]: the released picks and weights, the picks
+  // computed (-1: left out); x [n][H] the MoE inputs (read only while a hook is set)
+  void moe_chunk_gpu_routed(int step, int n, const MoeView& v, const int32_t* pk, const float* w, const int32_t* kept, const float* x);
   bool moe_chunk_gpu_run(GpuHalf& gh, int step, int n, const float* const* x, float* const* y, const MoeView& v, int off = 0);
   // a span run application by application: no loop holds (a layer's next pass comes after every other looped layer of the
   // span, so holding its experts would only pin the pool; outputs never depend on it)

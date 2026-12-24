@@ -50,6 +50,7 @@ inline int hmv_fmt_idx(uint32_t fmt) {
     case 16: return 7;
     case 32: return 8;
     case 15: return 9;
+    case 28: return 10;
     default: return 0;
   }
 }
@@ -62,10 +63,11 @@ struct HImpl {
   id<MTLCommandQueue> q;
   id<MTLLibrary> lib = nil;
   id<MTLComputePipelineState> ps[3][4];          // hg [mode][variant 0..3]
-  id<MTLComputePipelineState> ps_hmv[10][4][3];  // hmv_k [fmt_idx][mode][wb_idx 0..2] (lazy function-constant)
+  id<MTLComputePipelineState> ps_hmv[11][4][3];  // hmv_k [fmt_idx][mode][wb_idx 0..2] (lazy function-constant)
   id<MTLComputePipelineState> comb, qa, gd, df_norm, df_add, df_silu, df_attn, df_tap_copy;
   id<MTLComputePipelineState> hc_norm, hc_mix, hc_add, hc_add_norm, gd_conv, gd_dec, gd_dec1, route_pick;
   id<MTLComputePipelineState> qsa_prep, qsa_pool, qsa_score, qsa_select;
+  id<MTLComputePipelineState> ink_norm, ink_depth, ink_gate, ink_sconv, ink_prep, ink_attn, ink_merge;  // (nil: not available)
   struct QsaAttn {
     uint32_t HD, QB;  // head width, query heads per threadgroup (function constants)
     id<MTLComputePipelineState> ps, merge;  // (nil: not available)
@@ -144,7 +146,9 @@ struct HImpl {
       if (b >= wb[i].base && b + n <= wb[i].base + wb[i].len) return (int)i;
     return -1;
   }
-  int find_w(const Weight& w, bool allow_dense = false) const {  // one buffer holding the codes, scales and biases (or BF16/F16/F32 if allow_dense)
+  // one buffer holding the codes, scales and biases. allow_dense (the dec_* products): also BF16 / F16 / F32, and MXFP8, which
+  // the hg_* kernels do not read
+  int find_w(const Weight& w, bool allow_dense = false) const {
     if (allow_dense && (w.kind == Weight::BF16 || w.kind == Weight::F16 || w.kind == Weight::F32) && w.cols % 8 == 0) {
       const size_t nb = (size_t)w.rows * w.cols * (w.kind == Weight::F32 ? 4 : 2);
       return find(w.w, nb);
@@ -158,9 +162,9 @@ struct HImpl {
       }
       return -1;
     }
-    if (w.kind == Weight::MXFP4 || w.kind == Weight::MXFP4_MSB2) {
+    if (w.kind == Weight::MXFP4 || w.kind == Weight::MXFP4_MSB2 || (allow_dense && w.kind == Weight::MXFP8)) {
       if (w.cols % 64) return -1;
-      const size_t cb = (size_t)w.rows * (w.cols / 2), sb = (size_t)w.rows * (w.cols / 32);
+      const size_t cb = (size_t)w.rows * (w.kind == Weight::MXFP8 ? w.cols : w.cols / 2), sb = (size_t)w.rows * (w.cols / 32);
       for (size_t i = 0; i < wb.size(); i++) {
         auto in = [&](const void* p, size_t nb) { return (const uint8_t*)p >= wb[i].base && (const uint8_t*)p + nb <= wb[i].base + wb[i].len; };
         if (in(w.c, cb) && in(w.s, sb)) return (int)i;

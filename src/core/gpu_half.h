@@ -88,8 +88,8 @@ struct GpuHalf {
   bool dec_cb_open();
   void dec_barrier();
   // post (n <= 8): what is written of the product y. NONE: y, fp32; HC_LO: silu(y / arg), half; HC_INJ: 2 sigmoid(y / arg), fp32
-  // (a hyper-connection's low-rank and injection outputs, arg its streams)
-  enum DecPost { POST_NONE = 0, POST_HC_LO = 1, POST_HC_INJ = 2 };
+  // (a hyper-connection's low-rank and injection outputs, arg its streams); HALF: y, half
+  enum DecPost { POST_NONE = 0, POST_HC_LO = 1, POST_HC_INJ = 2, POST_HALF = 3 };
   bool dec_mat(const Weight& w, int R, int n, size_t x_off, size_t y_off, uint32_t ld_y, bool allow_dense = true,
                DecPost post = POST_NONE, float arg = 0.f);
   void dec_hc_norm(int W, int HC, int H, float eps, size_t hyp_off, size_t nw_coff, size_t nrm_f_off, size_t nrm_h_off);
@@ -127,6 +127,42 @@ struct GpuHalf {
   };
   bool dec_qsa_ok(const DecQsaCfg& cfg) const;  // the sizes are ones dec_qsa runs
   bool dec_qsa(const DecQsaCfg& cfg);           // (false: nothing encoded)
+  // ---- Inkling's block (src/models/inkling2_loop) of n <= 8 positions, fp32 as its CPU path: workspace offsets unless named
+  // *_coff (dec_const); strides ld* in values, i the position
+  bool dec_ink_ready() const;
+  static constexpr size_t DEC_NONE = ~(size_t)0;
+  struct DecNormCfg {
+    int n = 0, m = 1, H = 0;
+    float eps = 0.f;
+    size_t x_off = 0, w_coff = DEC_NONE, y_f_off = DEC_NONE, y_h_off = DEC_NONE;
+    uint32_t ldx_i = 0, ldx_j = 0, ldy_i = 0, ldy_j = 0, ldw = 0;
+  };
+  // rms norms of n x m vectors of H: x at i ldx_i + j ldx_j, times the weights at w_coff + j ldw, to y at i ldy_i + j ldy_j in
+  // fp32 (y_f_off) and / or half (y_h_off); in place allowed
+  void dec_ink_norm(const DecNormCfg& cfg);
+  // depth attention: y [n][Q][H] = per query (q_coff [Q][H]) the ns <= 16 sources src [n][ld_src] of H weighted by their softmax
+  bool dec_ink_depth_attn(int n, int Q, int H, int ns, size_t src_off, uint32_t ld_src, size_t q_coff, size_t y_off);
+  // m message gates' combination: y [n][m][H] = (1 - tanh(f)) hs + tanh(g) msg, f and g [m][n][H]
+  void dec_ink_gate(int n, int m, int H, size_t hs_off, uint32_t ldh_i, uint32_t ldh_j, size_t msg_off, uint32_t ldm_i, uint32_t ldm_j,
+                    size_t f_off, size_t g_off, size_t y_off);
+  // short convolution over the positions: x, y (not x), add (DEC_NONE: nothing) [n][C], weights [C][SC], state [SC - 1][C] oldest
+  // first, st_out not st_in
+  void dec_ink_sconv(int n, int C, int SC, size_t x_off, size_t w_coff, size_t st_in, size_t st_out, size_t add_off, size_t y_off);
+  // the attention from its projections (fp32: q, g [n][NH HD], k, v [n][NKV HD], r [n][NH DREL], sink [n][NH]) to the gated heads
+  // out_h_off [n][NH HD] (half): k and v convolved (weights [C][SC]; with dk_off, dv_off [n][NKV SC] [SC][C] + those), clipped /
+  // normed and written to the page-aligned caches K, V [NKV][cap][HD]; win > 0: the last win keys in a ring of cap slots
+  struct DecInkAttnCfg {
+    int n = 0, NH = 0, NKV = 0, HD = 0, DREL = 0, REXT = 0, SC = 0, win = 0, cap = 0, pos = 0;
+    float eps = 0.f, qkclip = 0.f, relclip = 0.f, tau[8] = {1.f, 1.f, 1.f, 1.f, 1.f, 1.f, 1.f, 1.f};
+    _Float16 *K = nullptr, *V = nullptr;
+    size_t q_off = 0, k_off = 0, v_off = 0, r_off = 0, g_off = 0, sink_off = 0, dk_off = DEC_NONE, dv_off = DEC_NONE;
+    size_t kw_coff = 0, vw_coff = 0, qclip_coff = 0, rclip_coff = 0, rel_coff = 0;
+    size_t kst_in = 0, vst_in = 0, kst_out = 0, vst_out = 0, out_h_off = 0, scratch_off = 0, scratch_end = 0;
+    int parts() const { return ((win > 0 ? std::min(pos + n, win) : pos + n) + 255) / 256; }  // of a position's keys, at most (INK_PART)
+    size_t scratch_bytes() const { return (size_t)n * NH * ((size_t)HD + DREL + (size_t)parts() * (HD + 4)) * 4 + 1024; }
+  };
+  bool dec_ink_attn_ok(const DecInkAttnCfg& cfg) const;  // sizes dec_ink_attn runs
+  bool dec_ink_attn(const DecInkAttnCfg& cfg);           // (false: nothing encoded)
   bool dec_moe(int W, int H, int K, int I, int SI, int act, float gcap, float ucap, size_t x_h_off, const Exp* const* ex, int ne,
                const Weight* sg, const Weight* su, const Weight* sd, const float* w_wts, const float* sh_wts, size_t y_f_off,
                size_t scratch_off, size_t scratch_end,
@@ -149,6 +185,11 @@ struct GpuHalf {
     // > 0: experts at rank prog_fine or below for every position run from the coarse tier, in format exp_fmt_coarse
     int prog_fine = 0;
     uint32_t exp_fmt_coarse = 0;
+    // MoeView::SIGMOID_BIAS_TOPK_SCALED instead of SOFTMAX_TOPK_RENORM: top K by sigmoid + router_bias [NE], weights x route_scale
+    bool sigmoid = false;
+    float route_scale = 1.f;
+    const float* router_bias = nullptr;
+    long trailer = -1;  // NVFP4 records with their own multipliers (ExpertFormat::trailer; exp_gmul is then not read)
   };
   static constexpr int32_t SLOT_COARSE = 0x40000000;
   static size_t dec_route_scratch(int W, int H, int NE, int K, int I, int SI, int RI);  // bytes (scratch_end - scratch_off)
@@ -223,7 +264,7 @@ struct GpuHalf {
   void* dec_ptr(size_t) { return nullptr; }
   bool dec_cb_open() { return false; }
   void dec_barrier() {}
-  enum DecPost { POST_NONE = 0, POST_HC_LO = 1, POST_HC_INJ = 2 };
+  enum DecPost { POST_NONE = 0, POST_HC_LO = 1, POST_HC_INJ = 2, POST_HALF = 3 };
   bool dec_mat(const Weight&, int, int, size_t, size_t, uint32_t, bool = true, DecPost = POST_NONE, float = 0.f) { return false; }
   void dec_hc_norm(int, int, int, float, size_t, size_t, size_t, size_t) {}
   void dec_hc_mix(int, int, int, size_t, size_t, uint32_t, size_t, size_t) {}
@@ -251,6 +292,30 @@ struct GpuHalf {
   };
   bool dec_qsa_ok(const DecQsaCfg&) const { return false; }
   bool dec_qsa(const DecQsaCfg&) { return false; }
+  bool dec_ink_ready() const { return false; }
+  static constexpr size_t DEC_NONE = ~(size_t)0;
+  struct DecNormCfg {
+    int n = 0, m = 1, H = 0;
+    float eps = 0.f;
+    size_t x_off = 0, w_coff = DEC_NONE, y_f_off = DEC_NONE, y_h_off = DEC_NONE;
+    uint32_t ldx_i = 0, ldx_j = 0, ldy_i = 0, ldy_j = 0, ldw = 0;
+  };
+  void dec_ink_norm(const DecNormCfg&) {}
+  bool dec_ink_depth_attn(int, int, int, int, size_t, uint32_t, size_t, size_t) { return false; }
+  void dec_ink_gate(int, int, int, size_t, uint32_t, uint32_t, size_t, uint32_t, uint32_t, size_t, size_t, size_t) {}
+  void dec_ink_sconv(int, int, int, size_t, size_t, size_t, size_t, size_t, size_t) {}
+  struct DecInkAttnCfg {
+    int n = 0, NH = 0, NKV = 0, HD = 0, DREL = 0, REXT = 0, SC = 0, win = 0, cap = 0, pos = 0;
+    float eps = 0.f, qkclip = 0.f, relclip = 0.f, tau[8] = {1.f, 1.f, 1.f, 1.f, 1.f, 1.f, 1.f, 1.f};
+    _Float16 *K = nullptr, *V = nullptr;
+    size_t q_off = 0, k_off = 0, v_off = 0, r_off = 0, g_off = 0, sink_off = 0, dk_off = DEC_NONE, dv_off = DEC_NONE;
+    size_t kw_coff = 0, vw_coff = 0, qclip_coff = 0, rclip_coff = 0, rel_coff = 0;
+    size_t kst_in = 0, vst_in = 0, kst_out = 0, vst_out = 0, out_h_off = 0, scratch_off = 0, scratch_end = 0;
+    int parts() const { return ((win > 0 ? std::min(pos + n, win) : pos + n) + 255) / 256; }  // of a position's keys, at most (INK_PART)
+    size_t scratch_bytes() const { return (size_t)n * NH * ((size_t)HD + DREL + (size_t)parts() * (HD + 4)) * 4 + 1024; }
+  };
+  bool dec_ink_attn_ok(const DecInkAttnCfg&) const { return false; }
+  bool dec_ink_attn(const DecInkAttnCfg&) { return false; }
   bool dec_moe(int, int, int, int, int, int, float, float, size_t, const Exp* const*, int, const Weight*, const Weight*,
                const Weight*, const float*, const float*, size_t, size_t, size_t,
                const Weight* = nullptr, const Weight* = nullptr, const Weight* = nullptr, int = 0) { return false; }
@@ -270,6 +335,11 @@ struct GpuHalf {
     const Weight *sg = nullptr, *su = nullptr, *sd = nullptr, *rc_g = nullptr, *rc_u = nullptr, *rc_d = nullptr;
     int prog_fine = 0;
     uint32_t exp_fmt_coarse = 0;
+    // MoeView::SIGMOID_BIAS_TOPK_SCALED instead of SOFTMAX_TOPK_RENORM: top K by sigmoid + router_bias [NE], weights x route_scale
+    bool sigmoid = false;
+    float route_scale = 1.f;
+    const float* router_bias = nullptr;
+    long trailer = -1;  // NVFP4 records with their own multipliers (ExpertFormat::trailer; exp_gmul is then not read)
   };
   static constexpr int32_t SLOT_COARSE = 0x40000000;
   static size_t dec_route_scratch(int, int, int, int, int, int, int) { return 0; }
