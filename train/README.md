@@ -169,12 +169,40 @@ combined with WikiText), `--rollout-seqs` / `--eval-rollout-seqs` (on-policy rol
 
 ### Resident residual compensator (`train_rescomp.py`)
 
-`train/train_rescomp.py` trains compact low-rank residual compensators (`DMC1`) for dropped experts under cache-aware
-`fast` routing and exports `comp_*.bin`:
+`train/train_rescomp.py` trains one narrow SwiGLU per layer (`DMC1`) that adds back what `fast` mode leaves out. It runs
+the released model with a simulation of the engine's routing (sticky, `dynk`, drop, against an LRU of `--slots` experts
+per layer), records `MoE_full(x) - MoE_deployed(x)` at every MoE input, and regresses it:
 
 ```bash
-python train/train_rescomp.py --family qwen4_moe --model MODEL_DIR --rank 128 --out comp_q4_i128.bin
+# CPU self-test of the whole pipeline, all 4 families (no download needed)
+python train/train_rescomp.py --tiny
+
+python train/train_rescomp.py --family qwen4_moe --model MODEL_DIR --rank 128 --out comp_q4_i128.bin --json-out comp_q4_i128.json
 ```
+
+`MODEL_DIR` is the released model (or its Hugging Face id), not a store. The engine loads the file from
+`DMENG_COMP_PATH` (or `DMENG_RESCOMP_PATH`), or as `comp.bin` in the model folder, and applies it in `fast` mode only.
+
+| flag | meaning |
+|---|---|
+| `--family`, `--model` (`--model-dir`) | `qwen4_moe`, `inkling2_loop`, `qwen4_exp` (transformers classes) or `deepseek_v41` (the release's `inference/model.py`, CUDA only) |
+| `--rank` / `--inter` | the same setting: intermediate size of the compensator (default 160) |
+| `--beta`, `--dynk`, `--w`, `--mass` | the simulated `fast` mode; default: the family's published preset, with `depth=1:unbiasw=1` |
+| `--slots` | experts in memory per layer (default 24): set it to what the target's cache budget holds |
+| `--steps`, `--lr`, `--reg`, `--batch-tokens` | per layer: AdamW steps (2000), peak LR (1e-3, warmup + cosine), L2 weight decay (1e-2), tokens per step (4096) |
+| `--seq-len`, `--n-seqs`, `--eval-seqs`, `--batch-size` | window length (512), training windows (256), windows in each of validation and test (32), windows per forward (4) |
+| `--out`, `--json-out` | the `DMC1` file and the metrics |
+
+- Data: 70% WikiText-103, 30% Python standard-library source, in disjoint train, validation and test splits.
+- A compensator that fits the residual can still make the closed loop worse
+  (`results/q180b_rc_2026-12-21.json`, `results/inkling_paper2_2026-12-14.json`). `--out` is therefore written only if
+  KL(released || `fast`) falls on validation and on test, measured with the fp16 weights the engine holds. `--json-out`
+  is written either way (`improved_kl`, `exported`, `reason`, and KL, top-1 and NLL before and after); without an export
+  the exit status is 3, and a file already at `--out` is left as it was.
+- The simulation has no early router: a missing pick under `--w` is left out even where the engine would have prefetched
+  it, so the residual tends to overstate what a run with prefetching leaves out.
+- The residuals are held in host memory: `4 x hidden x seq-len x (n-seqs + eval-seqs)` bytes per layer (times the passes
+  of a looped layer), printed before they are collected.
 
 ## From a trainer's export to the engine
 

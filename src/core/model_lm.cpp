@@ -157,7 +157,9 @@ std::string ModelLM::stats_json() {
     << "},\"hit\":" << (double)S.n_hit / std::max<uint64_t>(1, picks) << ",\"late\":" << (double)S.n_late / std::max<uint64_t>(1, picks)
     << ",\"mb_read_per_step\":" << (S.bytes_urgent + S.bytes_pf) / MB / n << ",\"routers\":" << (c_.hook ? "true" : "false")
     << ",\"pf_issued_per_step\":" << S.n_pf_issued / n << ",\"pf_unused_evicted_per_step\":" << S.n_pf_unused_evicted / n
-    << ",\"urgent_mb_per_step\":" << S.bytes_urgent / MB / n << ",\"model\":" << m_.stats_json((int)dec_steps_) << "}";
+    << ",\"urgent_mb_per_step\":" << S.bytes_urgent / MB / n;
+  if (c_.cache.two_plane) o << ",\"two_plane\":" << c_.cache.tp_json();
+  o << ",\"model\":" << m_.stats_json((int)dec_steps_) << "}";
   return o.str();
 }
 

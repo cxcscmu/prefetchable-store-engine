@@ -169,6 +169,8 @@ bool Core::init(const ModelInfo& info, const CoreOpts& opts, const std::string& 
   cache.prom_margin = o.spare_margin;
   cache.prom_copy_budget = (int64_t)(std::max(0.0, o.spare_copy_mb) * 1e6);
   cache.defer_lock = o.cache_start_gb > 0 && o.cache_start_gb < o.cache_gb && o.mem == Mem::MLOCK;
+  cache.fast_on = &ns.on;
+  cache.fast_prog = &ns.prog_fine;
   if (!cache.init(mi.layers, NE, K, mi.step_layer, mi.layer_fmt, rec, share, dir, mi.layer_file, o.cache_gb * 1e9, o.readers,
                   o.split, o.mem, o.skip_reads, err))
     return false;
@@ -248,6 +250,7 @@ bool Core::init(const ModelInfo& info, const CoreOpts& opts, const std::string& 
 }
 
 void Core::reset_stats() {
+  cache.tp_collect();  // (the readers' bytes so far belong to the statistics that end here)
   cache.st = CacheStats();
   ns.reset_stats();
   lite.n_hit = lite.n_late = lite.n_read = lite.n_pf_issued = lite.n_pf_dropped = lite.n_pf_unused_evicted = lite.n_dropped_for_full = 0;
@@ -1218,6 +1221,7 @@ void Core::ra_predict(int step, const MoeView& v, const bool* done, const float*
   for (size_t i = 0; i < ra.pred.size() && (int)i < ra_k; i++)
     if (ra.absent[ra.pred[i]] && nm[i]) {
       if (cache.lite) cache.name_rank = heavy[i] ? -1 : 1 << 20;  // the mix rule: a light pick's name reads its light copy
+      Cache::PfHint hint(cache, (int)i);  // (the speculative router's rank)
       ra.pslot[i] = cache.name(L1, ra.pred[i], abs, ra_reserve);
       cache.name_rank = -1;
       ra.issued += ra.pslot[i] >= 0;

@@ -246,11 +246,12 @@ void Planner::stage(Core& c, Net& n, int T, bool with_lag) {
       auto it = std::find(pl.begin(), pl.end(), sl);
       if (it == pl.end()) continue;
       C.unpin(L, sl);
+      const double queued = (double)C.slot_read_bytes(L, sl);
       if (C.cancel(L, sl)) {
         pl.erase(it);
         state[base + e] = 0;
         iss_slot[base + e] = -1;
-        credit += (double)C.pool(L).rec;
+        credit += queued;
         n.revoked++;
       } else {
         C.slot(L, sl).pins++;  // already being read: keep it
@@ -308,14 +309,17 @@ void Planner::stage(Core& c, Net& n, int T, bool with_lag) {
       C.st.n_pf_dropped++;
       break;
     }
-    C.issue(L, v, e, false, pstep, pe);
+    {
+      Cache::PfHint hint(C, rk[e], pe);
+      C.issue(L, v, e, false, pstep, pe);
+    }
     C.slot(L, v).pins = 1;
     C.slot(L, v).pf_unused = true;
     C.st.n_pf_issued++;
     pins[T].push_back(v);
     state[base + e] = 2;
     iss_slot[base + e] = v;
-    if (bucket) credit -= rec;
+    if (bucket) credit -= (double)C.slot_read_bytes(L, v);
     n.issued++;
   }
 }

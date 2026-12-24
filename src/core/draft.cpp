@@ -868,6 +868,7 @@ void Drafter::early(const Draft& d, int L, long p) {
       for (int j = 0; j < C.K; j++) {
         const int e = pk[(size_t)s * C.K + j];
         if (e < 0) continue;
+        Cache::PfHint hint(C.cache, j);
         const int sl = C.cache.name(Ly, e, (C.tok_clock + (w.first - p)) * C.steps + s);
         if (sl >= 0) lst.push_back({Ly, sl, e});
         early_names++;

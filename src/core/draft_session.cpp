@@ -71,7 +71,10 @@ bool DraftSession::init(Model& M, Core& C, const std::string& model_dir, int ctx
     df.head = [&M](const float* z, float* c) { return M.head_argmax(z, c); };
     df.head_n = [&M](const float* z, int n, int32_t* id, float* c) { return M.head_argmax_n(z, n, id, c); };
     df.prefetch = [&C](int l, const int32_t* e, int k) {
-      for (int i = 0; i < k; i++) C.cache.name(l, e[i], false, C.ra_reserve);
+      for (int i = 0; i < k; i++) {
+        Cache::PfHint hint(C.cache, i);
+        C.cache.name(l, e[i], false, C.ra_reserve);
+      }
     };
     df.est = [this](int n) { return dr.est_whole(n); };
     df.adaptive = dr.o.mode != "fixed" && dr.o.gate;  // (a parity or ablation run drafts every step)

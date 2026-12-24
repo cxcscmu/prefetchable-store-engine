@@ -3,8 +3,11 @@
 // Plane 0 (2-bit MSB) + Plane 1 (2-bit LSB) with 0.0% disk bloat, verifies bit-exact reconstruction,
 // verifies ARM NEON mv_aff2_p0 against scalar fp32 reference, and benchmarks 40-layer-equivalent RAM
 // compute speed (mv_aff4 vs mv_aff2_p0 vs mixed 2-fine+6-coarse) and Plane0+Plane1->AFF4 promotion.
+// First, on a small synthetic store (no model needed): the confidence gate of the 2-plane store's speculative reads and
+// its byte counters (gate_check). `bench_prog_2plane --gate-only` stops after it.
 #include <dirent.h>
 #include <arm_neon.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <chrono>
@@ -12,12 +15,16 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <map>
+#include <memory>
 #include <random>
 #include <string>
 #include <vector>
 
+#include "dmeng/kernels.h"
 #include "dmeng/pool.h"
+#include "dmeng/store.h"
 #include "dmeng/weights.h"
 
 using namespace dm;
@@ -151,7 +158,147 @@ struct P0Exp {
   int H, I;
 };
 
+// The store's speculative reads: which names read Plane 0 alone, what completes them, and that the counters are the bytes
+// the readers read. Records: the legacy AFF4 layout, 3 matrices of 2048 code bytes + 256 bytes of scales and biases.
+static bool gate_check() {
+  constexpr size_t MC = 2048, MS = 256, REC = 3 * (MC + MS), P1 = 3 * MC / 2, P0 = REC - P1;
+  constexpr int NE = 32, K = 4;
+  int bad = 0, n = 0;
+  auto check = [&](bool ok, const char* what) {
+    n++;
+    if (!ok) bad++, fprintf(stderr, "gate_check: FAIL %s\n", what);
+  };
+  char base[] = "/tmp/dmeng-2plane-gate-XXXXXX";
+  if (!mkdtemp(base)) return false;
+  const std::string plain = std::string(base) + "/plain", twop = std::string(base) + "/twop";
+  std::filesystem::create_directories(plain);
+  std::filesystem::create_directories(twop);
+  std::mt19937 rng(7);
+  std::vector<uint8_t> recs(NE * REC), planes(NE * REC);
+  for (auto& v : recs) v = (uint8_t)rng();
+  for (int e = 0; e < NE; e++) {
+    const uint8_t* r = recs.data() + e * REC;
+    uint8_t *p0 = planes.data() + e * REC, *p1 = p0 + P0;
+    for (int k = 0; k < 3; k++, r += MC + MS, p0 += MC / 2 + MS, p1 += MC / 2) {
+      tp_split_codes(r, MC, p0, p1);
+      std::memcpy(p0 + MC / 2, r + MC, MS);
+    }
+  }
+  for (const auto& [dir, data] : {std::pair<const std::string&, const std::vector<uint8_t>&>{plain, recs}, {twop, planes}}) {
+    FILE* f = fopen((dir + "/layer_00.bin").c_str(), "wb");
+    check(f && fwrite(data.data(), 1, data.size(), f) == data.size(), "store written");
+    if (f) fclose(f);
+  }
+  setenv("DMENG_2PLANE_DIR", twop.c_str(), 1);
+  const char *ALL = "DMENG_2PLANE_COARSEN_PF", *THR = "DMENG_2PLANE_COARSEN_PF_THR";
+  auto open = [&](const char* all, const char* thr) {
+    all ? setenv(ALL, all, 1) : unsetenv(ALL);
+    thr ? setenv(THR, thr, 1) : unsetenv(THR);
+    auto c = std::make_unique<Cache>();
+    std::string err;
+    if (!c->init(1, NE, K, {0}, {0}, {REC}, {1.0}, plain, "layer_%02d.bin", (double)(NE * REC), 2, 1, Mem::PLAIN, false, err)) {
+      fprintf(stderr, "gate_check: %s\n", err.c_str());
+      c.reset();
+    } else if (!c->two_plane) {
+      fprintf(stderr, "gate_check: the 2-plane layer was not taken\n");
+      c.reset();
+    }
+    return c;
+  };
+  // a name of expert e, landed: true if only Plane 0 was read
+  auto coarse = [&](Cache& c, int e, int rank, float conf) {
+    int s;
+    {
+      Cache::PfHint h(c, rank, conf);
+      s = c.name(0, e, 0, 0);
+    }
+    if (s < 0) return check(false, "name admitted"), false;
+    c.wait(0, s);
+    c.unpin_pf(0, s, e);
+    return c.tp_tier[0][s] == 1;
+  };
+  auto same = [&](Cache& c, int e) { return !std::memcmp(c.rec(0, c.slot_of(0, e)), recs.data() + e * REC, REC); };
+  auto p0_only = [&](Cache& c, int e) {  // the exact record with the low two bits of every code 0
+    const uint8_t *a = c.rec(0, c.slot_of(0, e)), *r = recs.data() + e * REC;
+    for (size_t i = 0; i < REC; i++)
+      if (a[i] != (i % (MC + MS) < MC ? (uint8_t)(r[i] & 0xCC) : r[i])) return false;
+    return true;
+  };
+  // the default: gated by rank and confidence
+  if (auto c = open(nullptr, nullptr)) {
+    bool on = false;
+    int prog = 0;
+    c->fast_on = &on, c->fast_prog = &prog;
+    check(!coarse(*c, 0, 0, -1.f), "rank 0 whole");
+    check(coarse(*c, 1, 1, -1.f), "exact mode: rank 1 coarse");
+    check(coarse(*c, 2, 0, 0.3f), "rank 0, low confidence: coarse");
+    check(!coarse(*c, 3, 0, 0.9f), "rank 0, high confidence: whole");
+    check(!coarse(*c, 4, -1, -1.f), "a name without rank or confidence: whole");
+    prog = 3;
+    check(coarse(*c, 5, 1, -1.f), "prog_fine ignored with fast mode off");
+    on = true;
+    check(!coarse(*c, 6, 2, -1.f), "fast mode, prog 3: rank 2 whole");
+    check(coarse(*c, 7, 3, -1.f), "fast mode, prog 3: rank 3 coarse");
+    check(same(*c, 0) && same(*c, 3) && p0_only(*c, 1) && p0_only(*c, 7), "record bytes by tier");
+    // an urgent read is whole unless the step asks for the coarse tier
+    int s = c->victim(0, 0);
+    c->issue(0, s, 8, true);
+    c->wait(0, s);
+    check(c->tp_tier[0][s] == 2 && same(*c, 8), "urgent: whole");
+    c->tp_collect();
+    check(c->st.coarse_bytes == 4 * P0 && c->st.full_bytes == 5 * REC && c->st.refinement_bytes == 0, "bytes before a promotion");
+    // the promotion: at a full-precision run only, once
+    c->ensure_full(0, c->slot_of(0, 1));
+    c->ensure_full(0, c->slot_of(0, 1));
+    c->ensure_full(0, c->slot_of(0, 0));
+    check(same(*c, 1), "promoted record = the exact one");
+    check(c->st.refinement_bytes == P1 && c->st.n_refined == 1, "one Plane 1 read");
+    check(c->rd.bytes.load() == c->st.coarse_bytes + c->st.full_bytes + c->st.refinement_bytes, "counters = the bytes read");
+    // leaving the slab: Plane 1 was wasted for a whole read never run in full (3), not for 0, 1 (run) or 2 (never had it)
+    for (int e : {0, 1, 2}) c->evict(0, c->slot_of(0, e));
+    check(c->st.unnecessary_refinement_bytes == 0, "no waste for what ran, or was coarse");
+    c->ran_full(0, c->slot_of(0, 4));
+    for (int e : {3, 4}) c->evict(0, c->slot_of(0, e));
+    check(c->st.unnecessary_refinement_bytes == P1, "a whole name never run: its Plane 1 wasted");
+    printf("{\"two_plane\":%s}\n", c->tp_json().c_str());
+  } else bad++;
+  // a cancelled coarse name gives back what it queued, and no byte is counted as read
+  if (auto c = open(nullptr, nullptr)) {
+    c->rd.max_spec = 0;  // (speculative reads stay queued)
+    int s;
+    {
+      Cache::PfHint h(*c, 5);
+      s = c->name(0, 9, 0, 0);
+    }
+    check(s >= 0 && c->st.bytes_pf == P0, "queued coarse bytes");
+    check(s >= 0 && c->drop_name(0, s, 9) && c->st.bytes_pf == 0, "cancelled: given back exactly");
+    {
+      Cache::PfHint h(*c, 5);
+      s = c->name(0, 10, 0, 0);
+    }
+    check(s >= 0 && c->cancel_stale(0) == 1 && c->st.bytes_pf == 0, "cancelled as stale: given back exactly");
+    c->tp_collect();
+    check(c->st.coarse_bytes == 0 && c->st.full_bytes == 0 && c->st.unnecessary_refinement_bytes == 0, "cancelled: nothing read");
+  } else bad++;
+  // the overrides
+  if (auto c = open("1", nullptr)) check(coarse(*c, 0, 0, 0.9f) && coarse(*c, 1, -1, -1.f), "COARSEN_PF=1: every name coarse");
+  else bad++;
+  if (auto c = open("0", nullptr)) check(!coarse(*c, 0, 7, 0.1f), "COARSEN_PF=0: every name whole");
+  else bad++;
+  if (auto c = open("1", "0.2")) check(!coarse(*c, 0, 7, 0.3f) && coarse(*c, 1, 0, 0.1f) && coarse(*c, 2, -1, -1.f), "THR=0.2: the threshold alone");
+  else bad++;
+  if (auto c = open(nullptr, "0")) check(!coarse(*c, 0, 7, 0.1f), "THR=0: every name whole");
+  else bad++;
+  for (const char* k : {"DMENG_2PLANE_DIR", ALL, THR}) unsetenv(k);
+  std::error_code ec;
+  std::filesystem::remove_all(base, ec);
+  printf("gate_check: %s (%d/%d checks)\n", bad ? "FAIL" : "PASS", n - std::min(n, bad), n);
+  return bad == 0;
+}
+
 int main(int argc, char** argv) {
+  if (!gate_check()) return 1;
+  if (argc > 1 && !std::strcmp(argv[1], "--gate-only")) return 0;
   const std::string hub = argc > 1 ? argv[1] : "local/q4/hub";
   const int threads = argc > 2 ? atoi(argv[2]) : 8;
   const int rounds = argc > 3 ? atoi(argv[3]) : 6;

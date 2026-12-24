@@ -673,6 +673,7 @@ void Readers::loop() {
       bytes.fetch_add(j.n, std::memory_order_relaxed);
       bytes_cls[cls].fetch_add(j.n, std::memory_order_relaxed);
       if (j.pool >= 0 && j.pool < 4) bytes_pool[j.pool].fetch_add(j.n, std::memory_order_relaxed);
+      if (j.tp_mode && j.dst) tp_bytes[j.tp_mode == 2 ? 0 : 1].fetch_add(j.n, std::memory_order_relaxed);
       if (j.tp_mode == 2 && j.dst) {  // Plane 0 alone (the coarse tier); j.tp_codes: the plane map's id
         tp_unpack_p0(tp_map(j.tp_codes), j.dst);
       } else if (j.tp_mode == 1 && j.dst) {  // both planes
@@ -791,7 +792,7 @@ bool Cache::init(int NL_, int NE_, int K_, const std::vector<int>& step_layer_, 
   int tp_id = -1;  // the plane map every 2-plane layer shares (the first one found)
   int tp_refused = 0;
   if (tp_ok)
-    for (int p = 0; p < npools; p++) tp_tier[p].assign(P[p].n, 0);
+    for (int p = 0; p < npools; p++) tp_tier[p].assign(P[p].n, 0), tp_fine[p].assign(P[p].n, 0);
   char buf[4096];
   for (int L = 0; L < NL; L++) {
     snprintf(buf, sizeof buf, layer_file.c_str(), L);
@@ -863,6 +864,14 @@ bool Cache::init(int NL_, int NE_, int K_, const std::vector<int>& step_layer_, 
     tp_codes = (size_t)tp_id;  // (the plane map's id; see "the 2-plane store")
     tp_sb = 0;
     tp_p0 = tp_map(tp_codes).p0;
+    tp_p1 = tp_map(tp_codes).p1;
+    if (const char* t = getenv("DMENG_2PLANE_COARSEN_PF_THR")) {
+      tp_pf_thr = (float)std::atof(t);
+      tp_pf = tp_pf_thr > 0.f ? TP_PF_THR : TP_PF_OFF;
+    } else if (const char* c = getenv("DMENG_2PLANE_COARSEN_PF")) {
+      tp_pf_thr = 1.f;
+      tp_pf = std::strcmp(c, "0") ? TP_PF_THR : TP_PF_OFF;
+    }
   }
   file_under = prob_slots_ > 0;  // (the tier is on only with probation slots)
   pcap_.assign(MAXP, 0);
@@ -1172,7 +1181,7 @@ void Cache::promote_settle() {
       continue;
     }
     tab[(size_t)pr.k] = pr.v;
-    if (two_plane && tp_layer[L]) tp_tier[layer_pool[L]][pr.v] = 2;
+    if (two_plane && tp_layer[L]) tp_tier[layer_pool[L]][pr.v] = 2, tp_fine[layer_pool[L]][pr.v] = 1;  // (a copy of a used record: no Plane 1 read to judge)
     hz_enter(L, pr.v, e);
     rd.drop_pages(pr.k, src, S.rec);  // one place: the slab
     st.n_promoted++;
@@ -1231,7 +1240,8 @@ void Cache::drop(int L, int slot, bool count_pf_unused) {
     if (!lheld.empty() && !pr) lheld[b.layer]--;
     ev_step[k] = now_step;
     ev_pf[k] = evict_pf_ctx;
-    if (count_pf_unused && b.pf_unused) st.n_pf_unused_evicted++;
+    if (count_pf_unused && b.pf_unused) st.n_pf_unused_evicted++, st.bytes_pf_unused += slot_read_bytes(b.layer, slot);
+    tp_retire(b.layer, slot);
     if (b.bg_unused) st.n_bg_unused_evicted++;
     if (!floor_until.empty()) floor_until[k] = -1;  // (a later read of the record has no floor)
     // a probation record's pages always leave the file cache with it (the budget is the engine's); Mem::FILE: the hint
@@ -1553,19 +1563,17 @@ void Cache::issue(int L, int slot, int e, bool urgent, long step, float pp) {
     S.pfifo.push_back({slot, x.pseq});
   }
   uint8_t* dst = mem == Mem::FILE || pr ? nullptr : S.row(slot);
-  static const float pf_coarse_thr = []() -> float {
-    if (const char* t = getenv("DMENG_2PLANE_COARSEN_PF_THR")) return (float)std::atof(t);
-    if (getenv("DMENG_2PLANE_COARSEN_PF")) return 1.0f;
-    return 0.0f;
-  }();
   const bool tp_ram = two_plane && tp_layer[L] && dst != nullptr;
-  const bool tp_coarse = tp_ram && (want_coarse || (!urgent && pf_coarse_thr > 0.f && (pp <= 0.f || pp < pf_coarse_thr)));
+  const bool tp_coarse = tp_ram && (want_coarse || (!urgent && pf_coarse(pp)));
+  if (two_plane && !pr) {
+    tp_tier[layer_pool[L]][slot] = !tp_ram ? 0 : tp_coarse ? 1 : 2;
+    tp_fine[layer_pool[L]][slot] = 0;
+  }
   const size_t nread = tp_coarse ? tp_p0 : S.rec;
   (urgent ? st.bytes_urgent : st.bytes_pf) += nread;
   n_reads[(size_t)L * NE + e]++;
   if (bg_issue) st.bytes_bg += nread;
   if (skip_reads) return;  // timing without reads: the slot keeps whatever bytes it has
-  if (tp_ram) tp_tier[layer_pool[L]][slot] = tp_coarse ? 1 : 2;
   const int sp = tp_ram ? 1 : (bg_issue ? std::max(1, bg_split) : split);
   const size_t R = S.rec, piece = tp_ram ? nread : (((R / sp) + 16383) & ~size_t(16383));
   const int parts = tp_ram ? 1 : (int)((R + piece - 1) / piece);
@@ -1618,10 +1626,14 @@ void Cache::ensure_full(int L, int slot) {
   const int p = layer_pool[L];
   if (slot >= P.n) return;
   wait(L, slot);
+  tp_fine[p][slot] = 1;
   if (tp_tier[p][slot] == 2) return;
+  if (skip_reads) {  // timing without reads
+    tp_tier[p][slot] = 2;
+    return;
+  }
   const auto t0 = clk::now();
   const TpMap& M = tp_map(tp_codes);
-  const size_t tp_p1 = M.p1;
   const int e = P.s[slot].e;
   const int fd = !fds_nc.empty() ? fds_nc[L] : fds[L];
   static thread_local std::vector<uint8_t> p1_buf;
@@ -1639,10 +1651,53 @@ void Cache::ensure_full(int L, int slot) {
   tp_merge_full(M, p1_buf.data(), P.row(slot));
   tp_tier[p][slot] = 2;
   st.bytes_urgent += tp_p1;
+  st.refinement_bytes += tp_p1;
+  st.n_refined++;
   rd.bytes.fetch_add(tp_p1, std::memory_order_relaxed);
   const double ms = ms_since(t0);
+  st.refine_ms += ms;
   st.wait_ms += ms;
   st.wait_ms_miss += ms;
+}
+
+bool Cache::pf_coarse(float pp) const {
+  const float conf = pp > 0.f ? pp : pf_conf;
+  if (tp_pf == TP_PF_OFF) return false;
+  if (tp_pf == TP_PF_THR) return conf < tp_pf_thr;  // (no probability: -1)
+  const int fine = std::max(1, fast_on && *fast_on && fast_prog ? *fast_prog : 0);
+  return pf_rank >= fine || (conf >= 0.f && conf < tp_pf_thr);
+}
+
+void Cache::tp_retire(int L, int slot) {
+  const int p = layer_pool[L];
+  if (!two_plane || slot >= (int)tp_tier[p].size()) return;
+  if (tp_tier[p][slot] == 2 && !tp_fine[p][slot] && !skip_reads) st.unnecessary_refinement_bytes += tp_p1;
+  tp_tier[p][slot] = tp_fine[p][slot] = 0;
+}
+
+void Cache::tp_collect() {
+  st.coarse_bytes += rd.tp_bytes[0].exchange(0, std::memory_order_relaxed);
+  st.full_bytes += rd.tp_bytes[1].exchange(0, std::memory_order_relaxed);
+}
+
+std::string Cache::tp_json() {
+  tp_collect();
+  // an estimate: the drive time of the Plane 1 bytes the coarse reads left out and nothing has asked for since, at the
+  // readers' rate while busy (this process so far), less the compute thread's time completing records. Drive time saved is
+  // wall time saved only where the drive is what a step waits for.
+  const double nc = tp_p0 ? (double)st.coarse_bytes / (double)tp_p0 : 0.0;
+  const double left_out = nc * (double)tp_p1 - (double)st.refinement_bytes;
+  double rb = 0;
+  for (const auto& b : rd.bytes_cls) rb += (double)b.load(std::memory_order_relaxed);
+  const double busy_ms = (double)rd.busy_wall() / 1e6;
+  const double net = (rb > 0 ? left_out * busy_ms / rb : 0.0) - st.refine_ms;
+  char b[512];
+  snprintf(b, sizeof b,
+           "{\"coarse_bytes\":%llu,\"refinement_bytes\":%llu,\"full_bytes\":%llu,\"unnecessary_refinement_bytes\":%llu,"
+           "\"coarse_records\":%.0f,\"refined_records\":%llu,\"refine_ms\":%.3f,\"net_ms_saved_est\":%.3f}",
+           (unsigned long long)st.coarse_bytes, (unsigned long long)st.refinement_bytes, (unsigned long long)st.full_bytes,
+           (unsigned long long)st.unnecessary_refinement_bytes, nc, (unsigned long long)st.n_refined, st.refine_ms, net);
+  return b;
 }
 
 void Cache::use(int L, int slot, long t_use, long step) {
@@ -1815,6 +1870,8 @@ bool Cache::cancel(int L, int slot) {
   if (skip_reads || !rd.cancel(layer_pool[L], slot)) return false;
   SlotPool& S = pool(L);
   Slot& b = S.s[slot];
+  st.bytes_pf -= slot_read_bytes(L, slot);
+  if (two_plane && slot < S.n) tp_tier[layer_pool[L]][slot] = 0;  // (never read: nothing to judge)
   if (b.layer >= 0) {
     tab[(size_t)b.layer * NE + b.e] = -1;
     n_reads[(size_t)b.layer * NE + b.e]--;  // (cancelled before it ran: not a read)
@@ -1824,7 +1881,6 @@ bool Cache::cancel(int L, int slot) {
   b = Slot();
   S.pending[slot].store(0, std::memory_order_release);
   free_slot(layer_pool[L], slot);
-  st.bytes_pf -= S.rec;
   st.n_pf_cancelled++;
   return true;
 }
@@ -1841,6 +1897,8 @@ int Cache::cancel_stale(long step) {
     SlotPool& S = P[ps.first];
     Slot& b = S.s[ps.second];
     if (b.layer >= 0) {
+      st.bytes_pf -= slot_read_bytes(b.layer, ps.second);
+      if (two_plane && ps.second < S.n) tp_tier[ps.first][ps.second] = 0;
       tab[(size_t)b.layer * NE + b.e] = -1;
       n_reads[(size_t)b.layer * NE + b.e]--;
       if (!lheld.empty() && ps.second < S.n) lheld[b.layer]--;
@@ -1849,7 +1907,6 @@ int Cache::cancel_stale(long step) {
     b = Slot();
     S.pending[ps.second].store(0, std::memory_order_release);
     free_slot(ps.first, ps.second);
-    st.bytes_pf -= S.rec;
     st.n_pf_cancelled++;
   }
   return (int)v.size();
@@ -1905,6 +1962,7 @@ void Cache::touch_nonvolatile(int L, int slot) {
     tab[(size_t)S.s[slot].layer * NE + S.s[slot].e] = -1;
     if (!lheld.empty()) lheld[S.s[slot].layer]--;
     hz_gone(S.s[slot].layer, slot);
+    tp_retire(S.s[slot].layer, slot);
     int p = S.s[slot].pins;
     S.s[slot] = Slot();
     S.s[slot].pins = p;

@@ -144,6 +144,7 @@ struct Readers {
   // statistics (written by the readers)
   std::atomic<uint64_t> bytes{0}, jobs{0}, busy_ns{0};
   std::atomic<uint64_t> bytes_cls[3] = {{0}, {0}, {0}};  // bytes read by class: urgent, speculative, background
+  std::atomic<uint64_t> tp_bytes[2] = {{0}, {0}};  // 2-plane slab reads done: [0] Plane 0 alone, [1] both planes (Cache::tp_collect drains them)
   std::atomic<uint64_t> bytes_pool[4] = {{0}, {0}, {0}, {0}};  // bytes read by pool (record format: Inkling's MXFP8 layers apart)
   std::atomic<uint64_t> file_resident_skips{0}, file_bytes_skipped{0};  // Mem::FILE pieces found resident, not read
   std::atomic<uint64_t> q_ns[3], svc_ns[3], njobs[3], spec_inflight_at_urgent{0};  // [0] urgent, [1] speculative, [2] background
@@ -280,6 +281,14 @@ struct CacheStats {
   uint64_t n_promote_budget_deferred = 0;  // candidates deferred to a later token by the copy budget
   uint64_t n_slab_drops = 0;  // slab records dropped (evictions, budget cuts): the slab's churn, tier on or off
   uint64_t n_prob_checks = 0, prob_check_ns = 0;  // the use-time residency probes of probation records, their time
+  uint64_t bytes_pf_unused = 0;  // the bytes read for the names in n_pf_unused_evicted (a coarse one: Plane 0's)
+  // the 2-plane store, bytes the drive gave (counted when a read is done, so a cancelled one never is; current after
+  // Cache::tp_collect): Plane 0 alone; Plane 1 read later to complete a record (ensure_full); both planes in one read.
+  // unnecessary: Plane 1 bytes, read either way, of records that left the slab without having run at full precision
+  // (counted when they leave: what is still held is not judged yet)
+  uint64_t coarse_bytes = 0, refinement_bytes = 0, full_bytes = 0, unnecessary_refinement_bytes = 0;
+  uint64_t n_refined = 0;
+  double refine_ms = 0;  // the compute thread's time in those completions
 };
 
 struct Cache;
@@ -353,10 +362,43 @@ struct Cache {
   Mem mem = Mem::PLAIN;
   // Live 2-plane progressive store (DMENG_2PLANE_DIR): AFF4 fallback or .tpmap sidecar (AFF4 / NVFP4 / MXFP4)
   bool two_plane = false, want_coarse = false;
-  size_t tp_codes = 0, tp_sb = 0, tp_p0 = 0;  // tp_codes: layout ID when .tpmap is present (else AFF4 code bytes)
+  size_t tp_codes = 0, tp_sb = 0, tp_p0 = 0, tp_p1 = 0;  // tp_codes: layout ID when .tpmap is present (else AFF4 code bytes)
   std::vector<uint8_t> tp_layer;     // [NL] 1 if layer L is opened from DMENG_2PLANE_DIR
   std::vector<uint8_t> tp_tier[MAXP];  // per slot: 0=none, 1=coarse(MSB2), 2=full(AFF4/NVFP4/MXFP4)
+  std::vector<uint8_t> tp_fine[MAXP];  // per slot: 1 once the record ran at full precision (its Plane 1 was needed)
+  // the record completed with Plane 1 if only Plane 0 was read; called where an expert runs at full precision, never for a name
   void ensure_full(int L, int slot);
+  void ran_full(int L, int slot) {  // a full-precision run that did not go through ensure_full (routed on the GPU)
+    if (two_plane && tp_layer[L] && slot < pool(L).n) tp_fine[layer_pool[L]][slot] = 1;
+  }
+  // The confidence gate: a speculative read of a 2-plane layer takes Plane 0 alone when the name's router rank is
+  // max(1, prog_fine) or below (0 = the top one), or its probability of being picked is under tp_pf_thr; ensure_full reads
+  // Plane 1 if the expert then runs at full precision. A name with neither (a whole layer named for a prompt, a preload)
+  // is read whole. Bytes only: the outputs cannot change.
+  // DMENG_2PLANE_COARSEN_PF_THR=T: the threshold alone, no rank rule, names without a probability coarse (T <= 0: every
+  // name whole); else DMENG_2PLANE_COARSEN_PF=1: as T = 1 (every name coarse), =0: every name whole.
+  enum TpPf : uint8_t { TP_PF_OFF, TP_PF_GATE, TP_PF_THR };
+  TpPf tp_pf = TP_PF_GATE;
+  float tp_pf_thr = 0.5f;
+  const bool* fast_on = nullptr;     // the core's Approx::on and prog_fine (null: exact mode)
+  const int* fast_prog = nullptr;
+  int pf_rank = -1;                  // what is known of the name being made (PfHint), -1: nothing
+  float pf_conf = -1.f;
+  struct PfHint {  // set around Cache::name / a speculative issue
+    Cache& c;
+    PfHint(Cache& c_, int rank, float conf = -1.f) : c(c_) { c.pf_rank = rank, c.pf_conf = conf; }
+    ~PfHint() { c.pf_rank = -1, c.pf_conf = -1.f; }
+    PfHint(const PfHint&) = delete;
+    PfHint& operator=(const PfHint&) = delete;
+  };
+  bool pf_coarse(float pp) const;
+  size_t slot_read_bytes(int L, int slot) const {  // the bytes read (or queued) for the record in this slot
+    const int p = layer_pool[L];
+    return two_plane && slot < (int)tp_tier[p].size() && tp_tier[p][slot] == 1 ? tp_p0 : P[p].rec;
+  }
+  void tp_retire(int L, int slot);  // the record leaves its slot
+  void tp_collect();                // the readers' 2-plane bytes into st
+  std::string tp_json();            // {"coarse_bytes": ...} of st (tp_collect first)
   // Mem::FILE
   std::vector<uint8_t*> fmap;    // [NL] the layer files mapped PROT_READ, MAP_SHARED
   std::vector<size_t> fmap_bytes;

@@ -1006,7 +1006,7 @@ int dm_counters(dm_engine* e, dm_counters_t* out) {
   out->read_busy_ns = e->C->cache.rd.busy_wall();
   out->spare_memory = !e->C->cache.file_under ? 0 : e->C->cache.spare_paused.load() ? 2 : 1;
   out->step_ns = e->step_ns;
-  out->bytes_named_unused = e->C->cache.st.n_pf_unused_evicted * (uint64_t)e->C->cache.P[0].rec;
+  out->bytes_named_unused = e->C->cache.st.bytes_pf_unused;
   out->promotions = S.n_promoted;
   out->probation_reclaimed = S.n_prob_reclaimed;
   {  // the compute's: the process's less the readers' own (probation reads map their pages by touching them)
@@ -1099,15 +1099,15 @@ const char* dm_stats_json(dm_engine* e) {
     auto dl = [](uint64_t now, uint64_t then) { return now >= then ? (double)(now - then) : 0.0; };
     const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - e->rs_t).count();
     const double tok = std::max(1.0, dl(stp, e->rs_steps)), busy_s = dl(bw, e->rs_busy) / 1e9;
-    const double rec = (double)Cm.P[0].rec;
     s << ",\"reads\":{\"tokens\":" << dl(stp, e->rs_steps) << ",\"mb_urgent_per_token\":" << Cm.st.bytes_urgent / 1e6 / tok
       << ",\"mb_named_per_token\":" << Cm.st.bytes_pf / 1e6 / tok << ",\"named_records_per_token\":" << Cm.st.n_pf_issued / tok
-      << ",\"mb_named_unused_per_token\":" << Cm.st.n_pf_unused_evicted * rec / 1e6 / tok << ",\"gb_read_by_pool_total\":["
+      << ",\"mb_named_unused_per_token\":" << Cm.st.bytes_pf_unused / 1e6 / tok << ",\"gb_read_by_pool_total\":["
       << Cm.rd.bytes_pool[0].load() / 1e9 << "," << Cm.rd.bytes_pool[1].load() / 1e9 << "," << Cm.rd.bytes_pool[2].load() / 1e9 << ","
       << Cm.rd.bytes_pool[3].load() / 1e9 << "],\"pool_record_mb\":[" << Cm.P[0].rec / 1e6 << "," << (Cm.npools > 1 ? Cm.P[1].rec / 1e6 : 0) << "]"
       << ",\"wall_s\":" << wall << ",\"busy_s\":" << busy_s
       << ",\"busy_pct\":" << 100.0 * busy_s / std::max(1e-9, wall) << ",\"gb_per_s_busy\":" << dl(by, e->rs_bytes) / 1e9 / std::max(1e-9, busy_s)
       << ",\"gb_per_s_wall\":" << dl(by, e->rs_bytes) / 1e9 / std::max(1e-9, wall) << "}";
+    if (Cm.two_plane) s << ",\"two_plane\":" << Cm.tp_json();
     e->rs_busy = bw; e->rs_bytes = by; e->rs_steps = stp;
     e->rs_t = std::chrono::steady_clock::now();
   }

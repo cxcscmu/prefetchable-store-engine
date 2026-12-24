@@ -801,10 +801,18 @@ void Core::chunk_ra(int step, int n, const MoeView& v, const uint8_t* keep) {
   if (done > 0 && !ra_stopped()) {  // (landed meanwhile: thrown away, its rows may be incomplete)
     cra_pos += done;
     const long abs = now(s1);
+    static thread_local std::vector<uint8_t> best;  // an expert's best rank over the positions (the tier it would run at)
+    best.assign(NE, 255);
+    for (int i = 0; i < done; i++)
+      for (int k = 0; k < np[i]; k++) {
+        uint8_t& b = best[pk1[(size_t)i * K + k]];
+        b = (uint8_t)std::min<int>(b, k);
+      }
     for (int i = 0; i < done; i++)
       for (int k = 0; k < np[i]; k++) {
         const int e = pk1[(size_t)i * K + k];
         if (cache.slot_of(L1, e) >= 0) continue;  // held or in flight (an earlier position's name among them)
+        Cache::PfHint hint(cache, best[e]);
         const int sl = cache.name(L1, e, abs, ra_reserve);
         if (sl >= 0) nm.push_back({sl, e}), cra_named++;
       }
@@ -849,7 +857,7 @@ void Core::span_name_router(int step, int n, const float* const* x) {
   for (int i = 0; i < n; i++) xq[i] = &C.xin[i].q, out[i] = lg.data() + (size_t)i * NE;
   JobN jr = {v->router, n, xq.data(), x, out.data()};
   run_rows_n(*pool, &jr, 1, 16, false, nullptr);
-  std::vector<uint8_t> want(NE, 0);
+  std::vector<int32_t> pks((size_t)n * K, -1);
   parallel_for(*pool, n, [&](int i) {
     const float* l = lg.data() + (size_t)i * NE;
     static thread_local std::vector<float> key;
@@ -874,11 +882,15 @@ void Core::span_name_router(int step, int n, const float* const* x) {
       for (nk = 0; nk < K && left > ns.read_mass; nk++) left -= w[nk] / tot;
       while (nk < K && w[nk] / tot > ns.read_w) nk++;
     }
-    for (int j = 0; j < nk; j++) __atomic_store_n(&want[idx[j]], 1, __ATOMIC_RELAXED);
+    for (int j = 0; j < nk; j++) pks[(size_t)i * K + j] = idx[j];
   });
+  std::vector<int> want(NE, K);  // an expert's best rank over the positions; K: not named
+  for (size_t r = 0; r < pks.size(); r++)
+    if (pks[r] >= 0) want[pks[r]] = std::min(want[pks[r]], (int)(r % K));
   auto& nm = span_names[step];
   for (int e = 0; e < NE; e++)
-    if (want[e]) {
+    if (want[e] < K) {
+      Cache::PfHint hint(cache, want[e]);
       const int sl = cache.name(L, e, now(step));
       if (sl >= 0) nm.push_back({sl, e});
     }
@@ -1348,7 +1360,10 @@ void Core::moe_chunk_gpu_routed(int step, int n, const MoeView& v, const int32_t
       S.n_hit_r[reg]++;
       if (C.ent_of[e] < 0) C.ent_of[e] = nexp++;
       const int s = cache.slot_of(L, e);
-      if (s >= 0) cache.use(L, s, tok_clock + i, st);
+      if (s >= 0) {
+        cache.use(L, s, tok_clock + i, st);
+        if (!ns.on || ns.prog_fine == 0 || j < ns.prog_fine) cache.ran_full(L, s);
+      }
     }
     ns.steps_replaced += left;
   }

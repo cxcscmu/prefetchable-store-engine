@@ -918,6 +918,7 @@ int main(int argc, char** argv) {
        << ",\"weight_mb_touched_per_token\":{\"resident\":" << per(T.bytes_res / 1e6) << ",\"experts\":" << per(T.bytes_exp / 1e6) << "}"
        << ",\"mb_read_per_token\":" << per((CS.bytes_urgent + CS.bytes_pf) / 1e6) << ",\"mb_read_urgent_per_token\":" << per(CS.bytes_urgent / 1e6)
        << ",\"mb_read_prefetch_per_token\":" << per(CS.bytes_pf / 1e6)
+       << (C.cache.two_plane ? ",\"two_plane\":" + C.cache.tp_json() : std::string())
        << [&] {  // the drive per token: wall time with no read in flight / exactly one; bytes over the loop's wall time
             uint64_t d1[7];
             RD.depth_times(d1);

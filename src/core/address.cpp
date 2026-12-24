@@ -76,6 +76,7 @@ void Oracle::name_step(Core& c, int p, int s, long deadline) {
   per_step = k;
   for (int j = 0; j < k; j++) {
     c.cache.name_rank = j;
+    Cache::PfHint hint(c.cache, j);
     name(c, p, s, r[j], deadline);
     c.cache.name_rank = -1;
   }
@@ -357,16 +358,20 @@ void Routers::finish_z(Core& c, int t, const float* pre, const float* lagr, int 
   per_step = tau < 0 ? std::min(m, keep) : std::min(cand, keep);
   for (int j = 0; j < keep; j++) {
     bool take;
+    float conf = -1.f;  // (the top-m rule has no calibrated probability: the rank alone)
     if (tau < 0) {
       take = j < m;
     } else {
       if (j >= cand) break;
       const int b = b16[j];
       const double p0 = std::min(0.95, 8.0 * q16[j]);
-      take = (cal_h[j][b] + 2.0 * p0) / (cal_n[j][b] + 2.0) >= tau;
+      const double pc = (cal_h[j][b] + 2.0 * p0) / (cal_n[j][b] + 2.0);
+      take = pc >= tau;
+      conf = (float)pc;
     }
     if (take) {
       c.cache.name_rank = j;  // (the mix rule: names ranked k8n and below read light copies)
+      Cache::PfHint hint(c.cache, j, conf);
       name(c, p, t, n[j], deadline);
       c.cache.name_rank = -1;
     }
@@ -537,6 +542,7 @@ void Routers::fill_bg(Core& c, int from, int to) {
       if (c.cache.slot_of(L, n[r]) >= 0) continue;
       const double v = (rk_h[r] + 1.0) / (rk_n[r] + 2.0);
       if (++tries > 32) return;
+      Cache::PfHint hint(c.cache, r, (float)v);
       if (c.cache.read_bg_value(L, n[r], v - bg_margin, c.now(t)) && rd.bg_queued() >= bg_queue * per) return;
     }
   }
@@ -766,6 +772,7 @@ void Xtok::after_router(Core& c, int step) {
       if (p >= tau) {
         c.cache.read_bg = background;
         c.cache.name_rank = j;
+        Cache::PfHint hint(c.cache, j, (float)p);
         name(c, c.pos + 1, tg[i], idx[j]);
         c.cache.name_rank = -1;
         c.cache.read_bg = false;

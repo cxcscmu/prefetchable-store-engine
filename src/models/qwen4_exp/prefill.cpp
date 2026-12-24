@@ -1138,6 +1138,7 @@ bool Flash::gpu_pass(const int32_t* ids, int n, Want want, Ver* ver) {
             core->cache.st.n_hit++;
             core->cache.st.n_hit_r[1]++;
             const int sl = core->cache.slot_of(Lr, e);
+            if (sl >= 0 && (!core->ns.on || core->ns.prog_fine == 0 || j < core->ns.prog_fine)) core->cache.ran_full(Lr, sl);
             if (sl >= 0 && std::find(seen_slots.begin(), seen_slots.end(), sl) == seen_slots.end()) {
               seen_slots.push_back(sl);
               core->cache.use(Lr, sl, now_tok + i, now_s);
