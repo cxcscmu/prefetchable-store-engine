@@ -121,8 +121,6 @@ static size_t weight_bytes(const Weight& w) {  // what one pass over the matrix 
   return n / 2 + n / (is_nv(w.kind) ? 16 : 32);
 }
 
-static size_t al256(size_t n) { return (n + 255) & ~size_t(255); }
-
 // ------------------------------------------------------------------------------------------------- the benchmark
 constexpr int H = 2048, INTER = 1536, PICKS = 8, MAT_LAYERS = 8, MOE_LAYERS = 4;
 

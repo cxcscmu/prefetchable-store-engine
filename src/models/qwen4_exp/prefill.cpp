@@ -15,6 +15,7 @@
 #include "../../core/gpu_gemm.h"
 #include "../../core/gpu_half.h"
 #include "dmeng/pagevec.h"
+#include "dmeng/routing_policy.h"
 #include "qwen4_exp.h"
 
 namespace dm {
@@ -964,8 +965,6 @@ bool Flash::gpu_pass(const int32_t* ids, int n, Want want, Ver* ver) {
     return k == Weight::AFF8 ? 8u : k == Weight::AFF4_MSB2 ? 2u : k == Weight::NVFP4 ? 14u : k == Weight::NVFP4_MSB2 ? 12u
          : k == Weight::MXFP4 ? 24u : k == Weight::MXFP4_MSB2 ? 22u : 4u;
   };
-  // the ranks from which fast mode runs an expert from its coarse tier (moe_chunk's rule); 0: never
-  const int coarse_from = core->ns.on && core->ns.prog_fine > 0 && Weight::msb2_of(xg.kind) != xg.kind ? core->ns.prog_fine : 0;
   const bool rc_gpu_on = core->ns.on && core->comp.loaded && dc_.rc_ok;
   const int RI = rc_gpu_on ? core->comp.inter : 0;
 
@@ -1128,6 +1127,7 @@ bool Flash::gpu_pass(const int32_t* ids, int n, Want want, Ver* ver) {
           for (int i = 0; i < n; i++) core->log_picks(core->pos + i, Lr, rel_pk + (size_t)i * c.K);
         const ExpertFormat& F = core->mi.formats[core->mi.layer_fmt[Lr]];
         const long now_s = now_tok * steps + Lr;
+        const RoutingPolicy rp = resolve_layer(Lr, NL, core->ns, c.K);
         uint64_t uniq_exp = 0;
         seen_slots.clear();
         for (int i = 0; i < n; i++) {
@@ -1138,7 +1138,7 @@ bool Flash::gpu_pass(const int32_t* ids, int n, Want want, Ver* ver) {
             core->cache.st.n_hit++;
             core->cache.st.n_hit_r[1]++;
             const int sl = core->cache.slot_of(Lr, e);
-            if (sl >= 0 && (!core->ns.on || core->ns.prog_fine == 0 || j < core->ns.prog_fine)) core->cache.ran_full(Lr, sl);
+            if (sl >= 0 && !rp.coarse(j)) core->cache.ran_full(Lr, sl);
             if (sl >= 0 && std::find(seen_slots.begin(), seen_slots.end(), sl) == seen_slots.end()) {
               seen_slots.push_back(sl);
               core->cache.use(Lr, sl, now_tok + i, now_s);
@@ -1355,33 +1355,16 @@ bool Flash::gpu_pass(const int32_t* ids, int n, Want want, Ver* ver) {
         if (tiers && slot_tab[e] >= 0 && core->cache.tp_tier[0][sl] != 2) slot_tab[e] |= GpuHalf::SLOT_COARSE;
       }
       const ExpertFormat& EF = core->mi.formats[core->mi.layer_fmt[L]];
-      const bool do_sticky = core->ns.on && core->ns.sticky_beta > 0;
-      const float sscale = !core->ns.sticky_depth ? 1.0f :
-          (L < NL / 4 ? 0.70f : L < NL / 2 ? 0.85f : L < (3 * NL) / 4 ? 1.35f : 1.00f);
-      const double ds = !core->ns.sticky_depth ? 1.0 :
-          ((double)L / NL < 0.25 ? 0.5 : (double)L / NL < 0.50 ? 1.0 : (double)L / NL < 0.75 ? 1.5 : 1.0);
-      const float tau_L = core->ns.dynk_thr > 0 ? (float)std::min(0.995, core->ns.dynk_thr / std::max(0.5, ds)) : 0.f;
       GpuHalf::DecRouteCfg rc_cfg{};
       rc_cfg.layer = L; rc_cfg.W = n; rc_cfg.H = H; rc_cfg.NE = NE; rc_cfg.K = c.K; rc_cfg.I = c.I; rc_cfg.SI = c.SI;
       rc_cfg.RI = RI;
       rc_cfg.act = (int)mv.act;
-      rc_cfg.k_base = (core->ns.k1 > 0 && core->ns.k1 < c.K) ? core->ns.k1 : c.K;
       rc_cfg.renorm = mv.renorm;
       rc_cfg.sh_scalar_gate = (W.shgate.kind != Weight::NONE);
-      rc_cfg.approx_on = core->ns.on;
-      rc_cfg.sticky_on = do_sticky;
-      rc_cfg.sticky_unbiasw = do_sticky && core->ns.sticky_unbiasw != 0;
-      rc_cfg.bdrop = core->ns.on && core->ns.bdrop;
+      resolve_layer(L, NL, core->ns, c.K).to_gpu(rc_cfg, Weight::msb2_of(xg.kind) != xg.kind);
       rc_cfg.gcap = mv.gate_cap; rc_cfg.ucap = mv.up_cap;
-      rc_cfg.bL = do_sticky ? (float)(core->ns.sticky_beta * sscale) : 0.f;
-      rc_cfg.tau_L = tau_L;
-      rc_cfg.read_w = (float)core->ns.read_w;
-      rc_cfg.read_mass = (float)core->ns.read_mass;
-      rc_cfg.gate_thr = (float)core->ns.gate_thr;
-      rc_cfg.gate_keep = std::max(1, core->ns.prog_fine);
       rc_cfg.exp_fmt = fmt_id(xg.kind);
       rc_cfg.exp_fmt_coarse = fmt_id(Weight::msb2_of(xg.kind));
-      rc_cfg.prog_fine = coarse_from;
       rc_cfg.exp_gmul = xg.gmul;
       rc_cfg.slab_base = P.slab; rc_cfg.slab_bytes = P.slab_bytes; rc_cfg.rec_bytes = P.rec;
       rc_cfg.gu_c = EF.gu_c; rc_cfg.gu_s = EF.gu_s; rc_cfg.gu_b = EF.gu_b;

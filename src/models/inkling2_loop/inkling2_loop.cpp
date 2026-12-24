@@ -23,6 +23,7 @@
 #include "dmeng/model.h"
 #include "dmeng/pagevec.h"
 #include "dmeng/prefill.h"
+#include "dmeng/routing_policy.h"
 #include "dmeng/sampler.h"
 #include "ink_draft.h"
 #include "../../core/gpu_half.h"
@@ -1892,7 +1893,7 @@ bool Inkling::gpu_pass(const int32_t* ids, int n, Want want, bool rollback) {
         if (df_taps[ti] == L) G.dec_copy_tap(n, H, H, (int)df_taps.size(), (int)ti, hout, taps_f);
   };
   auto route = [&](int v) -> bool {  // the experts routed on the GPU (false: nothing encoded)
-    const int L = c.visits[v].first, NL = c.NL;
+    const int L = c.visits[v].first;
     if (!routable(L)) return false;
     const MoeView& mv = views[L];
     const Approx& ns = core->ns;
@@ -1913,18 +1914,11 @@ bool Inkling::gpu_pass(const int32_t* ids, int n, Want want, bool rollback) {
            : k == Weight::MXFP4_MSB2 ? 22 : k == Weight::MXFP8 ? 28 : 4;
     };
     const Weight::Kind kind = (Weight::Kind)(int)F.fmt, coarse = Weight::msb2_of(kind);
-    const bool sticky = ns.on && ns.sticky_beta > 0;  // (moe_chunk_route_pin's values by depth)
-    const double sscale = !ns.sticky_depth ? 1.0 : L < NL / 4 ? 0.70 : L < NL / 2 ? 0.85 : L < (3 * NL) / 4 ? 1.35 : 1.00;
-    const double dq = (double)L / NL, ds = !ns.sticky_depth ? 1.0 : dq < 0.25 ? 0.5 : dq < 0.50 ? 1.0 : dq < 0.75 ? 1.5 : 1.0;
     GpuHalf::DecRouteCfg q{};
     q.layer = v, q.W = n, q.H = H, q.NE = NE, q.K = K, q.I = c.I;
     q.act = (int)mv.act, q.gcap = mv.gate_cap, q.ucap = mv.up_cap;
     q.renorm = true, q.sigmoid = true, q.route_scale = mv.route_scale, q.router_bias = mv.router_bias;
-    q.k_base = ns.k1 > 0 && ns.k1 < K ? ns.k1 : K;
-    q.approx_on = ns.on, q.sticky_on = sticky, q.bL = sticky ? (float)(ns.sticky_beta * sscale) : 0.f;
-    q.bdrop = ns.on && ns.bdrop, q.tau_L = ns.dynk_thr > 0 ? (float)std::min(0.995, ns.dynk_thr / std::max(0.5, ds)) : 0.f;
-    q.read_w = (float)ns.read_w, q.read_mass = (float)ns.read_mass, q.gate_thr = (float)ns.gate_thr, q.gate_keep = std::max(1, ns.prog_fine);
-    q.prog_fine = ns.on && ns.prog_fine > 0 && coarse != kind ? ns.prog_fine : 0;
+    resolve_layer(L, c.NL, ns, K).to_gpu(q, coarse != kind);
     q.exp_fmt = fmt_id(kind), q.exp_fmt_coarse = fmt_id(coarse), q.exp_gmul = 1.f, q.trailer = F.fmt == Fmt::NVFP4 ? F.trailer : -1;
     q.slab_base = P.slab, q.slab_bytes = P.slab_bytes, q.rec_bytes = P.rec, q.fused_gu = F.fused;
     q.gu_c = F.gu_c, q.gu_s = F.gu_s, q.gu_b = F.gu_b, q.up_c = F.up_c, q.up_s = F.up_s, q.up_b = F.up_b, q.dn_c = F.dn_c, q.dn_s = F.dn_s, q.dn_b = F.dn_b;

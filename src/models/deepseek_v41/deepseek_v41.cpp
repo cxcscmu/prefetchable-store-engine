@@ -2,6 +2,7 @@
 #include "../../core/gpu_gemm.h"
 #include "../../core/gpu_half.h"
 #include "dmeng/pool.h"
+#include "dmeng/routing_policy.h"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -1373,18 +1374,11 @@ bool Flash::gpu_pass(Sequence& s, const int32_t* ids, int n, Want want, bool ver
       return k == Weight::MXFP4 ? 24 : k == Weight::MXFP4_MSB2 ? 22 : k == Weight::AFF8 ? 8 : k == Weight::AFF4_MSB2 ? 2 : 4;
     };
     const Weight::Kind kind = (Weight::Kind)(int)F.fmt, coarse = Weight::msb2_of(kind);
-    const bool sticky = ns.on && ns.sticky_beta > 0;  // (moe_chunk_route_pin's values by depth)
-    const double sscale = !ns.sticky_depth ? 1.0 : l < NL / 4 ? 0.70 : l < NL / 2 ? 0.85 : l < (3 * NL) / 4 ? 1.35 : 1.00;
-    const double dq = (double)l / NL, ds = !ns.sticky_depth ? 1.0 : dq < 0.25 ? 0.5 : dq < 0.50 ? 1.0 : dq < 0.75 ? 1.5 : 1.0;
     GpuHalf::DecRouteCfg q{};
     q.layer = l, q.W = n, q.H = H, q.NE = NE, q.K = K, q.I = I, q.SI = SI, q.RI = RI;
     q.act = (int)mv.act, q.gcap = mv.gate_cap, q.ucap = mv.up_cap;
     q.renorm = true, q.sigmoid = true, q.sqrtsoftplus = true, q.route_scale = mv.route_scale, q.router_bias = mv.router_bias;
-    q.k_base = ns.k1 > 0 && ns.k1 < K ? ns.k1 : K;
-    q.approx_on = ns.on, q.sticky_on = sticky, q.bL = sticky ? (float)(ns.sticky_beta * sscale) : 0.f;
-    q.bdrop = ns.on && ns.bdrop, q.tau_L = ns.dynk_thr > 0 ? (float)std::min(0.995, ns.dynk_thr / std::max(0.5, ds)) : 0.f;
-    q.read_w = (float)ns.read_w, q.read_mass = (float)ns.read_mass, q.gate_thr = (float)ns.gate_thr, q.gate_keep = std::max(1, ns.prog_fine);
-    q.prog_fine = ns.on && ns.prog_fine > 0 && coarse != kind ? ns.prog_fine : 0;
+    resolve_layer(l, NL, ns, K).to_gpu(q, coarse != kind);
     q.exp_fmt = fmt_id(kind), q.exp_fmt_coarse = fmt_id(coarse), q.exp_gmul = 1.f;
     q.slab_base = P.slab, q.slab_bytes = P.slab_bytes, q.rec_bytes = P.rec, q.fused_gu = F.fused;
     q.gu_c = F.gu_c, q.gu_s = F.gu_s, q.gu_b = F.gu_b, q.up_c = F.up_c, q.up_s = F.up_s, q.up_b = F.up_b, q.dn_c = F.dn_c, q.dn_s = F.dn_s, q.dn_b = F.dn_b;

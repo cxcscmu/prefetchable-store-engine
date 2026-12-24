@@ -14,6 +14,7 @@
 
 #include "dmeng/core.h"
 #include "dmeng/expert_step.h"
+#include "dmeng/routing_policy.h"
 
 #include <sys/sysctl.h>
 
@@ -366,15 +367,9 @@ void Core::route(const MoeView& v, int step) {
   for (int e = 0; e < NE; e++) ord[e] = e;
   const bool forced = force && pos < force_n;
   static thread_local std::vector<float> lg_raw;
-  const bool do_sticky = ns.on && ns.sticky_beta > 0 && !forced;
-  const bool unbias_w = do_sticky && ns.sticky_unbiasw != 0;
-  float bL = 0.f;
-  if (do_sticky) {
-    const int L = mi.step_layer[step];
-    const float scale = !ns.sticky_depth ? 1.0f :
-        (L < mi.layers / 4 ? 0.70f : L < mi.layers / 2 ? 0.85f : L < (3 * mi.layers) / 4 ? 1.35f : 1.00f);
-    bL = (float)(ns.sticky_beta * scale);
-  }
+  const RoutingPolicy rp = resolve_layer(mi.step_layer[step], mi.layers, ns, K, forced);
+  const bool do_sticky = rp.sticky_on, unbias_w = rp.sticky_unbiasw;
+  const float bL = rp.bL;
   if (v.rule == MoeView::SOFTMAX_TOPK_RENORM) {
     // softmax over all experts (sum in double), top-K (ties: lower index), renormalised
     if (do_sticky) {
@@ -1333,26 +1328,8 @@ void Core::approx(int step, const float* x, float* y, const MoeView& v) {
   const int32_t* pk = picks.data() + (size_t)step * K;
   const float* pwl = pw.data() + (size_t)step * K;
   const float wscale = v.rule == MoeView::SOFTMAX_TOPK_RENORM ? 1.f : v.route_scale;
-  int k_eff = (ns.k1 > 0 && ns.k1 < K) ? ns.k1 : K;
-  if (ns.dynk_thr > 0) {
-    double ds = 1.0;
-    if (ns.sticky_depth) {
-      const double q = (double)L / std::max(1, mi.layers);
-      ds = q < 0.25 ? 0.5 : (q < 0.50 ? 1.0 : (q < 0.75 ? 1.5 : 1.0));
-    }
-    const double tau_L = std::min(0.995, ns.dynk_thr / std::max(0.5, ds));
-    double w_tot = 0;
-    for (int j = 0; j < K; j++) w_tot += pwl[j];
-    if (w_tot <= 0) w_tot = wscale;
-    double csum = 0;
-    int kd = 0;
-    for (int j = 0; j < k_eff; j++) {
-      if (csum >= tau_L * w_tot && kd > 0) break;
-      csum += pwl[j];
-      kd++;
-    }
-    k_eff = std::max(1, kd);
-  }
+  const RoutingPolicy rp = resolve_layer(L, mi.layers, ns, K);
+  const int k_eff = rp.keep_count(pwl, K, wscale);
   auto& S = cache.st;
   if (cache.learn_on) cache.learn_use(L, pk, tok_clock);
   if (cache.hazard_evict) cache.pre_use(L, pk, k_eff, tok_clock);
@@ -1398,24 +1375,10 @@ void Core::approx(int step, const float* x, float* y, const MoeView& v) {
     }
     ch[j] = {e, j, s, j, 0, false};
   }
-  const bool gate_easy = ns.gate_thr > 0 && frac[0] >= ns.gate_thr;
-  const int gate_keep = std::max(1, ns.prog_fine);
   // the guarantees
-  double miss_mass = 0;
-  for (int j = 0; j < K; j++)
-    if (stt[j]) {
-      if (gate_easy && j >= gate_keep) continue;
-      if (frac[j] > ns.read_w) must[j] = true;
-      else miss_mass += frac[j];
-    }
-  while (miss_mass > ns.read_mass) {
-    int b = -1;
-    for (int j = 0; j < K; j++)
-      if (stt[j] && !must[j] && !(gate_easy && j >= gate_keep) && (b < 0 || frac[j] > frac[b])) b = j;
-    if (b < 0) break;
-    must[b] = true;
-    miss_mass -= frac[b];
-  }
+  bool miss[MAXK] = {false};
+  for (int j = 0; j < k_eff; j++) miss[j] = stt[j] != 0;
+  rp.must_read(pwl, wscale, k_eff, miss, nullptr, must);
   // decide what is left out; read the guaranteed misses
   for (int j = 0; j < K; j++) {
     if (stt[j] == 0) {
@@ -1444,7 +1407,7 @@ void Core::approx(int step, const float* x, float* y, const MoeView& v) {
         ch[j].ls = ls;
         ch[j].kind = fresh ? 5 : 4;
       } else {  // (every light slot of the layer pinned: read in full)
-        cache.want_coarse = (ns.prog_fine > 0 && j >= ns.prog_fine);
+        cache.want_coarse = rp.coarse(j);
         ch[j].slot = take_slot(L, pk[j], step);
         cache.want_coarse = false;
         ch[j].kind = 3;
@@ -1452,7 +1415,7 @@ void Core::approx(int step, const float* x, float* y, const MoeView& v) {
         ns.w_read_now += frac[j];
       }
     } else if (must[j] || (mix && (j < ns.k8 || frac[j] > ns.w8))) {  // (mix: a heavy pick is read in full)
-      cache.want_coarse = (ns.prog_fine > 0 && j >= ns.prog_fine);
+      cache.want_coarse = rp.coarse(j);
       ch[j].slot = take_slot(L, pk[j], step);
       cache.want_coarse = false;
       ch[j].kind = 3;
@@ -1489,11 +1452,11 @@ void Core::approx(int step, const float* x, float* y, const MoeView& v) {
         continue;
       }
       if (!cache.ready(L, q.slot)) continue;
-      if (cache.two_plane && (ns.prog_fine == 0 || q.rank < ns.prog_fine)) cache.ensure_full(L, q.slot);
+      if (cache.two_plane && !rp.coarse(q.rank)) cache.ensure_full(L, q.slot);
       F.mats(cache.rec(L, q.slot), jb[n].gu, jb[n].up, jb[n].dn);
       // the coarse tier (prog_fine and below in rank): each 4-bit matrix as its MSB2 kind (AFF4 -> AFF4_MSB2, NVFP4 ->
       // NVFP4_MSB2, MXFP4 -> MXFP4_MSB2), the same bytes, whether Plane 1 has landed or not
-      if (ns.prog_fine > 0 && q.rank >= ns.prog_fine && Weight::msb2_of(jb[n].gu.kind) != jb[n].gu.kind) {
+      if (rp.coarse(q.rank) && Weight::msb2_of(jb[n].gu.kind) != jb[n].gu.kind) {
         jb[n].gu.kind = Weight::msb2_of(jb[n].gu.kind);
         jb[n].up.kind = Weight::msb2_of(jb[n].up.kind);  // (NONE: the fused gate_up, stays NONE)
         jb[n].dn.kind = Weight::msb2_of(jb[n].dn.kind);

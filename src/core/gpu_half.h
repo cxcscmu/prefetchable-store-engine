@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 #include "dmeng/pool.h"
@@ -70,7 +71,18 @@ struct DsAttnCfg {
 #if defined(DM_METAL)
 struct GpuHalf {
   void* impl = nullptr;
+  // the default of gpu_decode (--model-opt gpu_decode=0|1 is read first and overrides it): does the GPU decode a few positions
+  // faster than the CPU here? true on iOS and on Pro / Max / Ultra chips; any other chip is measured (bw_probe)
   static bool device_is_high_bw();
+  // Decoding a few positions streams the weights once per pass, so the side with more memory bandwidth wins it: large copies
+  // timed on each side, once per process at the first call (a few ms)
+  struct BwProbe {
+    bool ran = false, wide_name = false, gpu_wins = false;  // wide_name: a Pro / Max / Ultra by name
+    double gpu_gb_s = 0, cpu_gb_s = 0;                      // bytes read + written
+    double ms = 0, device_ms = 0;                           // the probe, and opening the Metal device before it
+    std::string name;
+  };
+  static const BwProbe& bw_probe();
   bool init();
   bool wrap(const void* base, size_t bytes);
   bool holds(const Weight& w) const;  // an 8- or 4-bit affine matrix inside one wrapped region

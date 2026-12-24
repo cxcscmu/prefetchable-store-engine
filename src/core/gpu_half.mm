@@ -1,21 +1,100 @@
 // Half-precision products on the GPU for the fast prompt path (see gpu_half.h). Objective-C++ with ARC (-fobjc-arc).
 #include "gpu_half_internal.h"
+#include <atomic>
+#include <pthread/qos.h>
+#include <sys/sysctl.h>
+#include <thread>
 
 namespace dm {
+
+// A chip is taken for the GPU only when its copies are WIN times the CPU's and over WIDE_GB_S: about even bandwidth goes to the
+// CPU, whose path has no command buffers to wait for and gives the exact mode's bits. The floor is all a base M4's memory can
+// move (128-bit LPDDR5X-7500; M1 to M3 less), so other processes' load, which slows the CPU's copies, cannot flip the choice
+// (and with it the output's bits) from one run to the next. Both figures are rough: a GPU this briefly busy is not at its full
+// clock, and the CPU's copies partly come from its L2; both errors favour the CPU, the default without a probe.
+static constexpr double WIN = 1.25, WIDE_GB_S = 120;
+
+static GpuHalf::BwProbe run_bw_probe() {
+  using clk = std::chrono::steady_clock;
+  auto ms_from = [](clk::time_point t) { return std::chrono::duration<double, std::milli>(clk::now() - t).count(); };
+  GpuHalf::BwProbe p;
+  @autoreleasepool {
+    const auto t0 = clk::now();
+    id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
+    if (!dev) return p;
+    NSString* nm = dev.name ?: @"";
+    p.name = nm.UTF8String;
+    p.wide_name = [nm containsString:@"Pro"] || [nm containsString:@"Max"] || [nm containsString:@"Ultra"];
+    id<MTLCommandQueue> q = [dev newCommandQueue];
+    p.device_ms = ms_from(t0);
+    const auto t1 = clk::now();
+    const size_t N = (size_t)8 << 20;
+    id<MTLBuffer> a = [dev newBufferWithLength:N options:MTLResourceStorageModeShared];
+    id<MTLBuffer> b = [dev newBufferWithLength:N options:MTLResourceStorageModeShared];
+    if (!q || !a || !b) return p;
+    // the GPU: blits (nothing to compile), queued back to back so that its clock stays up. The first maps the pages; the best of
+    // the others counts
+    id<MTLCommandBuffer> cb[4];
+    for (auto& c : cb) {
+      c = [q commandBuffer];
+      id<MTLBlitCommandEncoder> en = [c blitCommandEncoder];
+      [en copyFromBuffer:a sourceOffset:0 toBuffer:b destinationOffset:0 size:N];
+      [en endEncoding];
+      [c commit];
+    }
+    [cb[3] waitUntilCompleted];
+    for (int r = 0; r < 4; r++) {
+      const double s = cb[r].GPUEndTime - cb[r].GPUStartTime;
+      if (cb[r].status != MTLCommandBufferStatusCompleted || !(s > 0)) return p;
+      if (r) p.gpu_gb_s = std::max(p.gpu_gb_s, 2.0 * N / s / 1e9);
+    }
+    // the CPU: the same copy over the performance cores
+    int nt = 0;
+    size_t len = sizeof nt;
+    if (sysctlbyname("hw.perflevel0.physicalcpu", &nt, &len, nullptr, 0) || nt < 1) nt = 4;
+    nt = std::min(nt, 16);
+    const size_t part = N / nt / 16384 * 16384;
+    const uint8_t* src = (const uint8_t*)a.contents;
+    uint8_t* dst = (uint8_t*)b.contents;
+    std::atomic<int> at{0};
+    double cs[2] = {0, 0};
+    auto meet = [&](int k) {  // every thread's k-th arrival (yields: the machine may be busy)
+      at.fetch_add(1);
+      while (at.load(std::memory_order_acquire) < k * nt) std::this_thread::yield();
+    };
+    auto copies = [&](int i) {
+      pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+      for (int r = 0; r < 2; r++) {
+        meet(2 * r + 1);
+        const auto c0 = clk::now();
+        std::memcpy(dst + part * i, src + part * i, part);
+        meet(2 * r + 2);
+        if (!i) cs[r] = ms_from(c0) / 1e3;
+      }
+    };
+    std::vector<std::thread> th;
+    for (int i = 0; i < nt; i++) th.emplace_back(copies, i);
+    for (auto& t : th) t.join();
+    for (double s : cs)
+      if (s > 0) p.cpu_gb_s = std::max(p.cpu_gb_s, 2.0 * part * nt / s / 1e9);
+    p.gpu_wins = p.gpu_gb_s >= WIDE_GB_S && p.gpu_gb_s >= WIN * p.cpu_gb_s;
+    p.ran = true;
+    p.ms = ms_from(t1);
+  }
+  return p;
+}
+
+const GpuHalf::BwProbe& GpuHalf::bw_probe() {
+  static const BwProbe p = run_bw_probe();
+  return p;
+}
 
 bool GpuHalf::device_is_high_bw() {
 #if TARGET_OS_IPHONE
   return true;  // iOS lacks M4 SME; Metal GPU + Metal DSpark wins (+11% verified on iPhone 15 Plus)
 #else
-  static const bool high_bw = []() {
-    @autoreleasepool {
-      id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
-      if (!dev || !dev.name) return false;
-      NSString* nm = dev.name;
-      return [nm containsString:@"Pro"] || [nm containsString:@"Max"] || [nm containsString:@"Ultra"];
-    }
-  }();
-  return high_bw;
+  const BwProbe& p = bw_probe();
+  return p.wide_name || p.gpu_wins;
 #endif
 }
 

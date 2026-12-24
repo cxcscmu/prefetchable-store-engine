@@ -9,6 +9,7 @@
 #include <cstring>
 
 #include "dmeng/core.h"
+#include "dmeng/routing_policy.h"
 #include "gpu_gemm.h"
 #include "gpu_half.h"
 
@@ -193,6 +194,7 @@ void Core::moe_chunk(int step, int n, const float* const* x, float* const* y, co
   Chunk& C = *ch_;
   const int L = mi.step_layer[step], R = K + 1;
   (void)mi.step_pass[step];
+  const RoutingPolicy rp = resolve_layer(L, mi.layers, ns, K);
   const ExpertFormat& F = mi.formats[mi.layer_fmt[L]];
   const int IA = std::max(I_, sh_inter_);
   if (C.n < n) {  // per-position buffers, grown as wider chunks come
@@ -538,9 +540,9 @@ void Core::moe_chunk(int step, int n, const float* const* x, float* const* y, co
         if (cache.ready(L, C.ent[q].slot)) take.push_back((int)q);
       for (int q : take) {  // (moved to the front of the remaining entries: the union's order is free)
         Chunk::Ent& E = C.ent[q];
-        if (cache.two_plane && (!ns.on || ns.prog_fine == 0 || E.min_rank < ns.prog_fine)) cache.ensure_full(L, E.slot);
+        if (cache.two_plane && !rp.coarse(E.min_rank)) cache.ensure_full(L, E.slot);
         F.mats(cache.rec(L, E.slot), E.gu, E.up, E.dn);
-        if (ns.on && ns.prog_fine > 0 && E.min_rank >= ns.prog_fine && Weight::msb2_of(E.gu.kind) != E.gu.kind) {
+        if (rp.coarse(E.min_rank) && Weight::msb2_of(E.gu.kind) != E.gu.kind) {
           E.gu.kind = Weight::msb2_of(E.gu.kind);  // the coarse tier (as Core::moe_step: AFF4 / NVFP4 / MXFP4 -> *_MSB2)
           if (E.up.kind != Weight::NONE) E.up.kind = Weight::msb2_of(E.up.kind);
           E.dn.kind = Weight::msb2_of(E.dn.kind);
@@ -611,9 +613,9 @@ void Core::moe_chunk(int step, int n, const float* const* x, float* const* y, co
     E.done = true;
   };
   auto prepare = [&](Chunk::Ent& E) {  // the record's matrices (landed) and its kernel choice
-    if (cache.two_plane && (!ns.on || ns.prog_fine == 0 || E.min_rank < ns.prog_fine)) cache.ensure_full(L, E.slot);
+    if (cache.two_plane && !rp.coarse(E.min_rank)) cache.ensure_full(L, E.slot);
     F.mats(cache.rec(L, E.slot), E.gu, E.up, E.dn);
-    if (ns.on && ns.prog_fine > 0 && E.min_rank >= ns.prog_fine && Weight::msb2_of(E.gu.kind) != E.gu.kind) {
+    if (rp.coarse(E.min_rank) && Weight::msb2_of(E.gu.kind) != E.gu.kind) {
       E.gu.kind = Weight::msb2_of(E.gu.kind);  // the coarse tier (AFF4 / NVFP4 / MXFP4 -> *_MSB2); not packed below
       E.up.kind = Weight::msb2_of(E.up.kind);
       E.dn.kind = Weight::msb2_of(E.dn.kind);
@@ -706,7 +708,7 @@ void Core::moe_chunk(int step, int n, const float* const* x, float* const* y, co
           s = run.empty() ? grab_wait() : grab();
           if (s < 0) break;  // the pool is full of this batch's pins
           if (cache.mem == Mem::PURGEABLE) cache.touch_nonvolatile(L, s);
-          cache.want_coarse = (ns.on && ns.prog_fine > 0 && E.min_rank >= ns.prog_fine);
+          cache.want_coarse = rp.coarse(E.min_rank);
           cache.issue(L, s, E.e, true, now_s);
           cache.want_coarse = false;
           cache.slot(L, s).pins = 1;
@@ -918,14 +920,9 @@ void Core::moe_chunk_route_pin(int step, int n, const MoeView& v, const float* c
   Chunk& C = *ch_;
   const int L = mi.step_layer[step], pass = mi.step_pass[step], R = K + 1;
   auto t0 = clk::now();
-  const bool do_sticky = ns.on && ns.sticky_beta > 0 && !(force && pos < force_n);
-  const bool unbias_w = do_sticky && ns.sticky_unbiasw != 0;
-  float bL = 0.f;
-  if (do_sticky) {
-    const float scale = !ns.sticky_depth ? 1.0f :
-        (L < mi.layers / 4 ? 0.70f : L < mi.layers / 2 ? 0.85f : L < (3 * mi.layers) / 4 ? 1.35f : 1.00f);
-    bL = (float)(ns.sticky_beta * scale);
-  }
+  const RoutingPolicy rp = resolve_layer(L, mi.layers, ns, K, force && pos < force_n);
+  const bool do_sticky = rp.sticky_on, unbias_w = rp.sticky_unbiasw;
+  const float bL = rp.bL;
   parallel_for(*pool, n, [&](int i) {
     float* lg_ = C.lg.data() + (size_t)i * (NE + 1);
     float* sc_ = C.sc.data() + (size_t)i * NE;
@@ -996,33 +993,11 @@ void Core::moe_chunk_route_pin(int step, int n, const MoeView& v, const float* c
     C.keep.assign((size_t)n * K, 0);
     if (step == 0 || (int)C.wtok.size() != n) C.wtok.assign(n, 0.0);
     keep = C.keep.data();
-    const int k_base = (ns.k1 > 0 && ns.k1 < K) ? ns.k1 : K;
     const float wscale = v.rule == MoeView::SOFTMAX_TOPK_RENORM ? 1.f : v.route_scale;
-    std::vector<int> keff(n, k_base);
-    if (ns.dynk_thr > 0) {
-      double ds = 1.0;
-      if (ns.sticky_depth) {
-        const double q = (double)L / std::max(1, mi.layers);
-        ds = q < 0.25 ? 0.5 : (q < 0.50 ? 1.0 : (q < 0.75 ? 1.5 : 1.0));
-      }
-      const double tau_L = std::min(0.995, ns.dynk_thr / std::max(0.5, ds));
-      for (int i = 0; i < n; i++) {
-        const float* w = C.pw.data() + (size_t)i * K;
-        double w_tot = 0;
-        for (int j = 0; j < K; j++) w_tot += w[j];
-        if (w_tot <= 0) w_tot = wscale;
-        double csum = 0;
-        int kd = 0;
-        for (int j = 0; j < k_base; j++) {
-          if (csum >= tau_L * w_tot && kd > 0) break;
-          csum += w[j];
-          kd++;
-        }
-        keff[i] = std::max(1, kd);
-      }
-    }
+    std::vector<int> keff(n);
+    for (int i = 0; i < n; i++) keff[i] = rp.keep_count(C.pw.data() + (size_t)i * K, K, wscale);
     std::vector<uint8_t> rd(NE, 0), shared(NE, 0);
-    if (ns.bdrop && n > 1)
+    if (rp.bdrop && n > 1)
       for (int i = 0; i < n; i++)
         for (int j = 0; j < keff[i]; j++) {
           const int e = C.pk[(size_t)i * K + j];
@@ -1031,26 +1006,9 @@ void Core::moe_chunk_route_pin(int step, int n, const MoeView& v, const float* c
     for (int i = 0; i < n; i++) {
       const int32_t* pk = C.pk.data() + (size_t)i * K;
       const float* w = C.pw.data() + (size_t)i * K;
-      const bool gate_easy = ns.gate_thr > 0 && (w[0] / wscale) >= ns.gate_thr;
-      const int gate_keep = std::max(1, ns.prog_fine);
-      bool must[MAXK] = {false}, miss[MAXK] = {false};
-      double mass = 0;
-      for (int j = 0; j < keff[i]; j++) {
-        if (cache.slot_for_use(L, pk[j]) >= 0) continue;
-        miss[j] = true;
-        if (gate_easy && j >= gate_keep) continue;
-        const double f = w[j] / wscale;
-        if (f > ns.read_w || shared[pk[j]] >= 2) must[j] = true;
-        else mass += f;
-      }
-      while (mass > ns.read_mass) {
-        int b = -1;
-        for (int j = 0; j < keff[i]; j++)
-          if (miss[j] && !must[j] && (b < 0 || w[j] > w[b])) b = j;
-        if (b < 0) break;
-        must[b] = true;
-        mass -= w[b] / wscale;
-      }
+      bool must[MAXK] = {false}, miss[MAXK] = {false}, sh[MAXK] = {false};
+      for (int j = 0; j < keff[i]; j++) miss[j] = cache.slot_for_use(L, pk[j]) < 0, sh[j] = shared[pk[j]] >= 2;
+      rp.must_read(w, wscale, keff[i], miss, sh, must);
       for (int j = 0; j < keff[i]; j++) {
         if (!miss[j] || must[j]) keep[(size_t)i * K + j] = 1;
         if (must[j]) rd[pk[j]] = 1;
@@ -1123,7 +1081,7 @@ void Core::moe_chunk_route_pin(int step, int n, const MoeView& v, const float* c
             continue;
           }
           if (cache.mem == Mem::PURGEABLE) cache.touch_nonvolatile(L, s);
-          cache.want_coarse = (ns.on && ns.prog_fine > 0 && j >= ns.prog_fine);
+          cache.want_coarse = rp.coarse(j);
           cache.issue(L, s, e, true, now_s);
           cache.want_coarse = false;
           cache.slot(L, s).pins = 1;
@@ -1213,6 +1171,7 @@ bool Core::moe_chunk_gpu_prepare(int step, int n, const float* router_lg, const 
   Chunk& C = *ch_;
   const int L = mi.step_layer[step], R = K + 1;
   (void)mi.step_pass[step];
+  const RoutingPolicy rp = resolve_layer(L, mi.layers, ns, K);
   if ((int)C.xin.size() < n) {
     const size_t n0 = C.xin.size();
     C.xin.resize(n);
@@ -1279,9 +1238,9 @@ bool Core::moe_chunk_gpu_prepare(int step, int n, const float* router_lg, const 
   for (size_t q = 0; q < C.ent.size(); q++) {
     Chunk::Ent& E = C.ent[q];
     cache.wait(L, E.slot);
-    if (cache.two_plane && (!ns.on || ns.prog_fine == 0 || E.min_rank < ns.prog_fine)) cache.ensure_full(L, E.slot);
+    if (cache.two_plane && !rp.coarse(E.min_rank)) cache.ensure_full(L, E.slot);
     F.mats(cache.rec(L, E.slot), E.gu, E.up, E.dn);
-    if (ns.on && ns.prog_fine > 0 && E.min_rank >= ns.prog_fine && Weight::msb2_of(E.gu.kind) != E.gu.kind) {
+    if (rp.coarse(E.min_rank) && Weight::msb2_of(E.gu.kind) != E.gu.kind) {
       E.gu.kind = Weight::msb2_of(E.gu.kind);
       if (E.up.kind != Weight::NONE) E.up.kind = Weight::msb2_of(E.up.kind);
       E.dn.kind = Weight::msb2_of(E.dn.kind);
@@ -1329,6 +1288,7 @@ void Core::moe_chunk_gpu_routed(int step, int n, const MoeView& v, const int32_t
   if (!ch_) ch_ = std::make_shared<Chunk>();
   Chunk& C = *ch_;
   const int L = mi.step_layer[step], reg = looped(step) ? 0 : 1;
+  const RoutingPolicy rp = resolve_layer(L, mi.layers, ns, K);
   const float wscale = v.rule == MoeView::SOFTMAX_TOPK_RENORM ? 1.f : v.route_scale;
   auto& S = cache.st;
   auto& ut = used_tok[L];
@@ -1362,7 +1322,7 @@ void Core::moe_chunk_gpu_routed(int step, int n, const MoeView& v, const int32_t
       const int s = cache.slot_of(L, e);
       if (s >= 0) {
         cache.use(L, s, tok_clock + i, st);
-        if (!ns.on || ns.prog_fine == 0 || j < ns.prog_fine) cache.ran_full(L, s);
+        if (!rp.coarse(j)) cache.ran_full(L, s);
       }
     }
     ns.steps_replaced += left;

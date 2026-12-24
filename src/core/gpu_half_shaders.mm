@@ -1540,7 +1540,7 @@ kernel void route_pick_k(device uchar* st [[buffer(0)]], device HJob* jobs [[buf
         while (mass > p.read_mass) {
           int b = -1;
           for (uint j = 0u; j < keff[w]; j++)
-            if (miss[j] && !must[j] && (b < 0 || kept_pw[w * p.K + j] > kept_pw[w * p.K + (uint)b])) b = (int)j;
+            if (miss[j] && !must[j] && !(gate_easy && j >= p.gate_keep) && (b < 0 || kept_pw[w * p.K + j] > kept_pw[w * p.K + (uint)b])) b = (int)j;
           if (b < 0) break;
           must[(uint)b] = true;
           mass -= kept_pw[w * p.K + (uint)b];

@@ -2,7 +2,9 @@
 // dequantised weights, on random data (no model), and their throughput. Not bit-exact by design: the check is the
 // error relative to the outputs' size (fp16 inputs and weights, fp32 accumulation: about 1e-3), and the MoE block's
 // combination order.
-//   gpu_half_check [reps]
+//   gpu_half_check [reps]        everything
+//   gpu_half_check --routing     the routing rule only: single step = batched step = GPU
+//   gpu_half_check --probe       the CPU / GPU bandwidth probe only
 #include <sys/mman.h>
 #include <unistd.h>
 
@@ -20,6 +22,7 @@
 #include <vector>
 
 #include "../../src/core/gpu_half.h"
+#include "dmeng/routing_policy.h"
 #include "../../src/models/common/gated_attn.h"
 #include "../../src/models/common/gdn.h"
 #include "../../src/models/deepseek_v41/deepseek_v41.h"
@@ -866,6 +869,226 @@ static int dflash_kernels_check() {
   return fail;
 }
 
+// ---- one routing rule, three implementations: the single step (Core::moe_step), the batched one (Core::moe_chunk's, through
+// moe_chunk_gpu_prepare) and the GPU's (route_pick_k), on the same router scores and the same experts in memory: the released
+// picks, which of them are computed, and their weights. The GPU stops where the CPU would read a record: then that is compared.
+static int routing_check(GpuHalf& g) {
+  constexpr int NL = 10, NE = 48, K = 6, H = 512, I = 256, NMAX = 8;  // (NL no multiple of 4: the two depth tables differ at layer 7)
+  int fail = 0;
+  {  // resolve_layer against the published presets' tables, written out
+    Approx a;
+    bool ok = a.preset("drop:w=0.12:mass=0.13:beta=0.15:depth=1:dynk=0.60:k1=5:prog=2:gate=0.9:bdrop=1");
+    const float sc[NL] = {.70f, .70f, .85f, .85f, .85f, 1.35f, 1.35f, 1.f, 1.f, 1.f};
+    const double ds[NL] = {.5, .5, .5, 1, 1, 1.5, 1.5, 1.5, 1, 1};
+    for (int l = 0; l < NL; l++) {
+      const RoutingPolicy p = resolve_layer(l, NL, a, K), f = resolve_layer(l, NL, a, K, true);
+      ok = ok && p.approx_on && p.sticky_on && p.sticky_unbiasw && p.bdrop && p.bL == (float)(0.15 * sc[l]) && p.tau_L == std::min(.995, .60 / ds[l]) &&
+           p.k_base == 5 && p.prog_fine == 2 && p.gate_keep == 2 && p.read_w == .12 && p.read_mass == .13 && p.gate_thr == .9 && !f.sticky_on && f.bL == 0;
+      a.sticky_depth = 0;
+      const RoutingPolicy u = resolve_layer(l, NL, a, K);
+      ok = ok && u.bL == .15f && u.tau_L == .60;
+      a.sticky_depth = 1;
+    }
+    a.on = false;
+    const RoutingPolicy e = resolve_layer(3, NL, a, K);
+    ok = ok && !e.approx_on && !e.sticky_on && !e.bdrop && e.k_base == K && e.prog_fine == 0 && e.tau_L == 0;
+    // an easy position (the first pick over gate): its missing tail (ranks from gate_keep) is never read, even where it weighs
+    // more than the light miss that has to be (a router bias can order them so); not easy: the heaviest is
+    a.on = true, a.read_w = .5, a.read_mass = .15, a.gate_thr = .4;
+    const float w[4] = {.45f, .20f, .30f, .05f};
+    const bool miss[4] = {false, true, true, true};
+    bool m1[4] = {}, m2[4] = {};
+    resolve_layer(0, NL, a, 4).must_read(w, 1.f, 4, miss, nullptr, m1);
+    a.gate_thr = .5, a.read_mass = .30;
+    resolve_layer(0, NL, a, 4).must_read(w, 1.f, 4, miss, nullptr, m2);
+    ok = ok && !m1[0] && m1[1] && !m1[2] && !m1[3] && !m2[0] && !m2[1] && m2[2] && !m2[3];
+    fail += !ok;
+    printf("{\"routing_policy\":\"depth tables, gate\",\"ok\":%s}\n", ok ? "true" : "false");
+  }
+  ExpertFormat F;
+  std::string err;
+  const char* td = getenv("TMPDIR");
+  std::string dir = std::string(td && *td ? td : "/tmp") + "/gpu_half_check_XXXXXX";
+  if (!parse_expert_format("mxfp4_g32", H, I, F, err) || !mkdtemp(&dir[0])) return printf("{\"routing\":\"no store\",\"ok\":false}\n"), fail + 1;
+  std::vector<std::string> files;
+  bool made = true;
+  for (int l = 0; l < NL; l++) {  // (records of zeros: only the routing is looked at)
+    char nm[32];
+    snprintf(nm, sizeof nm, "/layer_%02d.bin", l);
+    files.push_back(dir + nm);
+    FILE* f = fopen(files.back().c_str(), "wb");
+    made = f && made && !ftruncate(fileno(f), (off_t)(NE * F.rec));
+    if (f) fclose(f);
+  }
+  uint8_t* slab = region(NE * F.rec);
+  made = made && slab && g.wrap(slab, NE * F.rec);
+  ModelInfo info;
+  info.hidden = H, info.layers = info.steps = NL, info.experts = NE, info.top_k = K, info.has_ref_path = true;
+  for (int l = 0; l < NL; l++) info.step_layer.push_back(l), info.step_pass.push_back(-1), info.layer_fmt.push_back(0);
+  info.formats = {F}, info.layer_file = "layer_%02d.bin";
+  CoreOpts co;
+  co.threads = 2, co.readers = 2, co.ref = true, co.mem = Mem::PLAIN, co.cache_gb = NL * NE * F.rec * 1.05 / 1e9, co.evict = "freq", co.layer_caps = "none";
+  const char* specs[] = {
+      "lossless",
+      "approx:drop:w=0.12:beta=0.15:depth=1:unbiasw=1:dynk=0.85",  // the published presets'
+      "approx:drop:w=0.15:beta=0.05:depth=1:unbiasw=1:dynk=0.80",
+      "approx:drop:w=0.12:mass=0.13:late=-1:beta=0.15:depth=1:unbiasw=1:dynk=0.80",
+      "approx:drop:w=0.30:mass=0.40:beta=0.60:depth=1:unbiasw=1:dynk=0.70",
+      "approx:drop:w=0.30:beta=0.60:depth=1:unbiasw=0:dynk=0.70",
+      "approx:drop:w=0.30:beta=0.30:depth=1:dynk=0.80:bdrop=1",
+      "approx:drop:w=0.40:beta=0.30:depth=1:k1=4",
+      "approx:drop:w=0.25:mass=0.10:beta=0.30:depth=1:dynk=0.95:prog=3:gate=0.20:bdrop=1",
+      "approx:drop:w=0.50:mass=0.05:beta=0.30:depth=1:prog=3:gate=0.15",  // easy positions, their light misses over the mass
+  };
+  std::mt19937 rng(23);
+  std::normal_distribution<float> nd(0.f, 1.f);
+  const char* rules[] = {"softmax", "sigmoid", "sqrtsoftplus"};
+  for (int rule = 0; made && rule < 3; rule++) {
+    int all = 0, all_stops = 0, all_left = 0;
+    for (const char* spec : specs) {
+      int cases = 0, stops = 0, left = 0, moved = 0, bad_ids = 0, bad_kept = 0, bad_w = 0, bad_stop = 0, bad_one = 0;
+      double werr = 0;
+      bool ran = true;
+      for (int n : {1, 1, 1, 2, 4, NMAX}) {
+        // the router's scores of every layer and which experts are in memory, more of them where the scores are high
+        std::vector<float> lg((size_t)NL * n * (NE + 1), 0.f), bias(NE);
+        std::vector<uint8_t> held(NL * NE);
+        for (float& b : bias) b = rule ? 0.1f * nd(rng) : 0.f;
+        for (int l = 0; l < NL; l++) {
+          std::vector<float> base(NE);
+          for (float& b : base) b = 1.5f * nd(rng);
+          for (int i = 0; i < n; i++)
+            for (int e = 0; e < NE; e++) lg[((size_t)l * n + i) * (NE + 1) + e] = base[e] + 0.6f * nd(rng);
+          for (int e = 0; e < NE; e++) held[l * NE + e] = rng() % 100 < (base[e] > 1.f ? 85u : 50u);
+        }
+        MoeView v;
+        v.rule = (MoeView::Rule)rule, v.router_bias = rule ? bias.data() : nullptr, v.route_scale = rule == 1 ? 8.f : rule == 2 ? 1.5f : 1.f;
+        auto open = [&](Core& c) {
+          if (!c.init(info, co, dir, err) || !c.ns.mode(spec)) return false;
+          c.token_start(0, 0, nullptr);
+          for (int l = 0; l < NL; l++)
+            for (int e = 0; e < NE; e++)
+              if (held[l * NE + e]) {
+                const int s = c.cache.name(l, e, l, 0);
+                if (s < 0) return false;
+                c.cache.wait(l, s), c.cache.unpin_pf(l, s, e);
+              }
+          return true;
+        };
+        Core cb, c1;
+        if (!open(cb) || (n == 1 && !open(c1))) { ran = false; break; }
+        std::vector<int16_t> log;
+        cb.pick_log = &log;
+        std::vector<float> x((size_t)n * H, 0.f), y(H);
+        std::vector<const float*> xp(n);
+        for (int i = 0; i < n; i++) x[(size_t)i * H] = 1.f, xp[i] = x.data() + (size_t)i * H;
+        for (int l = 0; l < NL && ran; l++) {
+          const float* lgl = lg.data() + (size_t)l * n * (NE + 1);
+          // ---- the GPU, before anything is read
+          std::vector<int32_t> tab(NE);
+          for (int e = 0; e < NE; e++) {
+            const int s = cb.cache.slot_of(l, e);
+            tab[e] = s >= 0 && cb.cache.ready(l, s) ? e : -1;
+            ran = ran && (tab[e] >= 0) == (held[l * NE + e] != 0);
+          }
+          const size_t sb = GpuHalf::dec_route_scratch(n, H, NE, K, I, 0, 0);
+          ran = ran && g.dec_begin_pass(sb + ((size_t)4 << 20));
+          if (!ran) break;
+          const size_t ol = g.dec_alloc((size_t)n * (NE + 1) * 4), ox = g.dec_alloc((size_t)n * H * 2), oy = g.dec_alloc((size_t)n * H * 4),
+                       op = g.dec_alloc((size_t)n * K * 12), os = g.dec_alloc(sb);
+          std::memcpy(g.dec_ptr(ol), lgl, (size_t)n * (NE + 1) * 4);
+          std::memset(g.dec_ptr(ox), 0, (size_t)n * H * 2);
+          GpuHalf::DecRouteCfg q{};
+          q.layer = l, q.W = n, q.H = H, q.NE = NE, q.K = K, q.I = I, q.renorm = true;
+          q.sigmoid = rule > 0, q.sqrtsoftplus = rule == 2, q.route_scale = v.route_scale, q.router_bias = v.router_bias;
+          resolve_layer(l, NL, cb.ns, K).to_gpu(q, true);  // (as the models do)
+          q.exp_fmt = 24, q.exp_fmt_coarse = 22, q.exp_gmul = 1.f, q.fused_gu = F.fused;
+          q.slab_base = slab, q.slab_bytes = NE * F.rec, q.rec_bytes = F.rec;
+          q.gu_c = F.gu_c, q.gu_s = F.gu_s, q.dn_c = F.dn_c, q.dn_s = F.dn_s;
+          q.slot_tab = tab.data(), q.rlog_f_off = ol, q.x_h_off = ox, q.y_f_off = oy, q.picked_out_off = op, q.scratch_off = os, q.scratch_end = os + sb;
+          ran = g.dec_cb_open() && g.dec_route_moe(q);
+          ran = g.dec_cb_commit_wait() && ran;
+          const bool stop = g.dec_abort_flag() != 0;
+          const int32_t* gk = (const int32_t*)g.dec_ptr(op);  // computed (-1: left out), then the weights, then the released picks
+          const float* gw = (const float*)(gk + n * K);
+          const int32_t* gp = gk + 2 * n * K;
+          // ---- the batched step
+          std::vector<Core::MoeGpuExp> ex;
+          std::vector<float> pw, shw;
+          bool hb = false;
+          const uint64_t r0 = cb.miss_step[l];
+          if (!cb.moe_chunk_gpu_prepare(l, n, lgl, xp.data(), v, ex, pw, shw, nullptr, hb)) { ran = false; break; }
+          cb.moe_chunk_gpu_finish(l, n, v);
+          const bool reads = cb.miss_step[l] != r0;
+          std::vector<uint8_t> kept((size_t)n * K, 0);
+          for (const auto& E : ex)
+            for (int r : E.row) kept[r] = 1;
+          auto pick = [&](int i, int j) { return (int)log[((size_t)i * NL + l) * K + j]; };
+          cases++, stops += stop, bad_stop += stop != reads;
+          for (int i = 0; i < n; i++) {
+            const float* li = lgl + (size_t)i * (NE + 1);
+            for (int j = 0; j + 1 < K; j++)
+              if (!rule) moved += li[pick(i, j)] < li[pick(i, j + 1)];  // (the bias at work: not in the scores' order)
+          }
+          if (!stop && !reads)
+            for (int r = 0; r < n * K; r++) {
+              const int e = pick(r / K, r % K);
+              left += !kept[r];
+              bad_ids += gp[r] != e;
+              bad_kept += gk[r] != (kept[r] ? e : -1);
+              const bool last = r >= (n - 1) * K;  // (a left-out pick's weight: known for the last position)
+              if (kept[r] || last) werr = worst(werr, std::fabs((double)gw[r] - (kept[r] ? pw[r] : cb.pw[(size_t)l * K + r % K])) / v.route_scale);
+            }
+          if (n > 1) continue;
+          // ---- the single step: its own router product gives the same scores (x = the first unit vector, fp32)
+          std::vector<float> rw((size_t)NE * H, 0.f);
+          for (int e = 0; e < NE; e++) rw[(size_t)e * H] = lgl[e];
+          Weight R;
+          R.kind = Weight::F32, R.rows = NE, R.cols = H, R.w = rw.data();
+          v.router = &R;
+          const uint64_t r1 = c1.miss_step[l];
+          const double full = c1.ns.n_full;
+          c1.moe_step(l, x.data(), y.data(), v);
+          const int nk = c1.ns.on ? (int)(c1.ns.n_full - full) : K;
+          int at = 0;
+          bool same = (c1.miss_step[l] != r1) == reads;
+          for (int j = 0; j < K; j++) {
+            same = same && c1.picks[l * K + j] == pick(0, j) && c1.pw[l * K + j] == cb.pw[l * K + j];
+            if (kept[j]) same = same && at < nk && c1.used[l * K + at] == pick(0, j) && c1.uw[l * K + at] == pw[j], at++;
+          }
+          bad_one += !(same && at == nk);
+        }
+        if (!ran) break;
+      }
+      bad_w = !(werr < 2e-6);
+      const bool ok = ran && !bad_ids && !bad_kept && !bad_w && !bad_stop && !bad_one && stops < cases;
+      all += cases, all_stops += stops, all_left += left;
+      fail += !ok;
+      printf("{\"routing\":\"%s\",\"rule\":\"%s\",\"ran\":%s,\"passes\":%d,\"stopped\":%d,\"left_out\":%d,\"reordered\":%d,\"bad\":{\"picks\":%d,\"kept\":%d,\"stop\":%d,"
+             "\"single_vs_batched\":%d},\"weight_err\":%.1e,\"ok\":%s}\n",
+             spec, rules[rule], ran ? "true" : "false", cases, stops, left, moved, bad_ids, bad_kept, bad_stop, bad_one, werr, ok ? "true" : "false");
+    }
+    // the cases say something: many passes that stop, many that do not, picks left out
+    const bool ok = all_stops > all / 10 && all_stops < all * 9 / 10 && all_left > 100;
+    fail += !ok;
+    printf("{\"routing\":\"coverage\",\"rule\":\"%s\",\"passes\":%d,\"stopped\":%d,\"left_out\":%d,\"ok\":%s}\n", rules[rule], all, all_stops, all_left, ok ? "true" : "false");
+  }
+  if (!made) printf("{\"routing\":\"no store\",\"ok\":false}\n"), fail++;
+  for (const std::string& f : files) unlink(f.c_str());
+  rmdir(dir.c_str());
+  return fail;
+}
+
+// GpuHalf::device_is_high_bw: measured once per process, the choice the measurement's
+static int bw_probe_check() {
+  const GpuHalf::BwProbe& p = GpuHalf::bw_probe();
+  const bool a = GpuHalf::device_is_high_bw(), b = GpuHalf::device_is_high_bw();
+  const bool ok = p.ran && p.gpu_gb_s > 0 && p.cpu_gb_s > 0 && &p == &GpuHalf::bw_probe() && a == b && (a == p.gpu_wins || (a && p.wide_name));
+  printf("{\"bw_probe\":\"%s\",\"gpu_gb_s\":%.1f,\"cpu_gb_s\":%.1f,\"probe_ms\":%.2f,\"device_ms\":%.2f,\"gpu_wins\":%s,\"gpu_decode_auto\":%s,\"ok\":%s}\n",
+         p.name.c_str(), p.gpu_gb_s, p.cpu_gb_s, p.ms, p.device_ms, p.gpu_wins ? "true" : "false", a ? "true" : "false", ok ? "true" : "false");
+  return !ok;
+}
+
 int main(int argc, char** argv) {
   if (argc > 1 && (std::strcmp(argv[1], "--bench-chain") == 0 || std::strcmp(argv[1], "--bench-bw") == 0)) {
     GpuHalf g;
@@ -931,7 +1154,13 @@ int main(int argc, char** argv) {
     }
     return 0;
   }
+  if (argc > 1 && !std::strcmp(argv[1], "--probe")) return bw_probe_check();
+  if (argc > 1 && !std::strcmp(argv[1], "--routing")) {
+    GpuHalf g;
+    return g.init() ? routing_check(g) != 0 : (printf("{\"gpu\":false}\n"), 0);
+  }
   const int reps = argc > 1 ? atoi(argv[1]) : 5;
+  const int probe_fail = bw_probe_check();  // (first: as a process that decodes meets it)
   GpuHalf g;
   if (!g.init()) {
     printf("{\"gpu\":false}\n");
@@ -944,7 +1173,7 @@ int main(int argc, char** argv) {
   uint8_t* reg = region(REG);
   if (!reg || !g.wrap(reg, REG)) return printf("wrap failed\n"), 1;
   size_t off = 0;
-  int fail = 0;
+  int fail = probe_fail;
   // ---- gemm sets: (kind, R, K, n)
   struct Case {
     Weight::Kind kind;
@@ -2314,6 +2543,7 @@ int main(int argc, char** argv) {
     }
   }
   const auto th = hc::now();
+  fail += routing_check(g);
   fail += head_argmax_check();
   fprintf(stderr, "head_argmax_check: %.1f s\n", std::chrono::duration<double>(hc::now() - th).count());
   fail += dflash_kernels_check();
