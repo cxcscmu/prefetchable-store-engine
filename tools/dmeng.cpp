@@ -28,6 +28,7 @@
 #include "dmeng/address.h"
 #include "dmeng/draft_session.h"
 #include "dmeng/model.h"
+#include "dmeng/sticky_gates.h"
 #include "dmeng/presets.h"
 #include "dmeng/sampler.h"
 #include "../src/models/inkling2_loop/ink_draft.h"
@@ -102,6 +103,7 @@ generation
   --n N --temp T --top-k K --top-p P --seed S --stop-eos ID
   --fast-head 0|1|2      screened head (every family; default 1): the exact argmax (temperature 0, no drafting) or the exact
                          top-k logits (--top-k 1..64); 0 = the full head; 2 also checks it against the full head
+  --sticky-gates F       load DMG1 temporal cache-sticky router gates (fast mode only; or DMENG_STICKY_GATES)
   --start-pos P          timing of long contexts: the first token sits at position P
 
 early address (lossless: names only schedule reads; the released router decides)
@@ -789,7 +791,8 @@ int main(int argc, char** argv) {
     a.fast_head = 0;
   }
   if (!a.taps_out.empty() && !M->set_option("taps", "1", err)) return die("model", err);
-  if (!a.sticky_gates.empty() && !M->set_option("sticky_gates", a.sticky_gates, err)) return die("sticky_gates", err);
+  const std::string sg = !a.sticky_gates.empty() ? a.sticky_gates : (StickyGates::env_path() ? StickyGates::env_path() : "");
+  if (!sg.empty() && !M->set_option("sticky_gates", sg, err)) return die("sticky_gates", err);
   if (a.run_ahead > 0 && !M->set_option("run_ahead", std::to_string(a.run_ahead), err)) return die("model", err);
   C.ra_budget = a.ra_budget;
   C.ra_max_tok = a.ra_max;

@@ -674,9 +674,6 @@ bool Inkling::bind(Core& cr, std::string& err) {
   emb.assign(c.H, 0.f);
   embn.assign(c.H, 0.f);
   full.assign(c.V, 0.f);
-  if (const char* sg = StickyGates::env_path()) {
-    if (!set_option("sticky_gates", sg, err)) return false;
-  }
   return true;
 }
 

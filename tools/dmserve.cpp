@@ -57,6 +57,7 @@
 #include "dmeng/presets.h"
 #include "dmeng/sampler.h"
 #include "dmeng/session.h"
+#include "dmeng/sticky_gates.h"
 #include "../src/serving/ahead.h"
 #include "../src/serving/hotset.h"
 #include "../src/serving/memwatch.h"
@@ -130,7 +131,7 @@ struct Args {
   int mem_low = -1, mem_high = 35;  // kern.memorystatus_level thresholds (shrink below low, grow back at or above high);
                                     // low -1: the start rule's (watch_low_pct: headroom 20, free_level its floor - 2)
   double mem_grow_s = 30, mem_retry_s = 600;
-  std::string evict = "auto", xtok, layer_caps;
+  std::string evict = "auto", xtok, layer_caps, sticky_gates;
   double rt_tau = -1, xtok_tau = 0.5;
   int rd_prio = -1, rt_cand = 16, name_gate = 0;
   // the user-facing surface (include/dmeng/presets.h)
@@ -165,6 +166,7 @@ profiles and modes (docs/MANIFEST-PRESETS.md)
                          built-in values). A default fills only what the command line leaves unset; --routers or --xtok
                          makes the early address entirely the command line's (--routers none: no names)
   --mode exact|fast|lossless|approx:drop[:w=W]   default: the profile's
+  --sticky-gates F       load DMG1 temporal cache-sticky router gates (fast mode only; or DMENG_STICKY_GATES)
   --drafts 0|1           1 = --draft lookup (no early names) (as in dmeng); default: the profile's drafts {lookup, head} (off)
   --print-defaults       print the resolved profile defaults as JSON and exit
   --model-opt NAME=V     a model or engine option (Model::set_option, then Core::set_option: chunk_aff4, prefill_*)
@@ -450,6 +452,7 @@ int main(int argc, char** argv) {
     else if (k == "--draft-gate") a.draft_gate = std::stoi(v());
     else if (k == "--draft-margin") a.draft_margin = std::stod(v());
     else if (k == "--dflash") a.dflash_path = v();
+    else if (k == "--sticky-gates") a.sticky_gates = v();
     else if (k == "--probe-every") a.probe_every = std::stoi(v());
     else if (k == "--ahead-span") a.ahead_span = std::stoi(v());
     else if (k == "--ahead-park") a.ahead_park = std::stoi(v()) != 0;
@@ -612,6 +615,13 @@ int main(int argc, char** argv) {
   if (!C.ns.mode(a.mode)) {
     fprintf(stderr, "--mode exact|fast|lossless|approx:drop[:w=W]: %s\n", Approx::presets_help());
     return 2;
+  }
+  {
+    const std::string sg = !a.sticky_gates.empty() ? a.sticky_gates : (StickyGates::env_path() ? StickyGates::env_path() : "");
+    if (!sg.empty() && !M->set_option("sticky_gates", sg, err)) {
+      fprintf(stderr, "sticky_gates: %s\n", err.c_str());
+      return 1;
+    }
   }
   if (C.ns.on && C.ns.cancel) C.cancel_stale = true;
   C.cache.name_gate = a.name_gate != 0;

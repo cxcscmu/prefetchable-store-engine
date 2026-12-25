@@ -6,8 +6,7 @@ The released weights stay frozen in every script. The scripts are the ones that 
 their losses, hyperparameters, data mixes and export formats unchanged; only paths became flags, and a few switches
 were added so that they also run on a CPU with the repository's tiny test models (listed under [Changes](#changes)).
 
-To make a new model prefetchable, from the release to a measured speed, see [NEW-MODEL.md](NEW-MODEL.md); this file
-covers the training step.
+To make a new model prefetchable, from the release to a measured speed, see [NEW-MODEL.md](NEW-MODEL.md); for the multi-GPU research roadmap across all four levers, see [BLUEPRINT.md](BLUEPRINT.md). This file covers the training step.
 
 ## Files
 
@@ -21,6 +20,7 @@ covers the training step.
 | `train_rescomp.py` | Compact resident residual compensator (`DMC1` `comp_*.bin`) |
 | `train_dflash.py` | 5-tap parallel block-diffusion drafter (`DMDF1` `dflash_*.dmdf1.bin`) |
 | `train_sticky_router.py` | Temporal cache-sticky MoE router gates (`DMG1` `*.dmg1.bin`, experts frozen) |
+| `BLUEPRINT.md` | Multi-GPU training roadmap across all four frozen-backbone levers |
 | `quantizers.py` | the store's and the engine's quantizers in PyTorch, and the store readers (used by `QUANT=1` and the 4-bit exporters) |
 | `export_routers.py` | a trainer's export to the published router files: float16 copy, router container, cross-token container, Flash-Next npz |
 | `_cli.py` | the command line shared by the scripts |

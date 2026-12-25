@@ -39,6 +39,7 @@
 #include "dmeng/presets.h"
 #include "dmeng/sampler.h"
 #include "dmeng/session.h"
+#include "dmeng/sticky_gates.h"
 #include "dmeng/weights.h"
 #include "manifest.h"
 #include "../../src/serving/memwatch.h"
@@ -547,6 +548,12 @@ dm_engine* dm_open(const char* model_dir, const dm_open_opts* opts) {
   if (!e->C->ns.mode(mode)) {  // lossless, or drop[:w=W] (Approx::preset; Flash-Next's capped form :mass=M:late=-1)
     g_err = "mode: exact|fast|lossless|approx:drop[:w=W], got " + mode;
     return nullptr;
+  }
+  if (const char* sg = StickyGates::env_path()) {
+    if (model_opts.find("sticky_gates=") == std::string::npos && !e->M->set_option("sticky_gates", sg, err)) {
+      g_err = "sticky_gates: " + err;
+      return nullptr;
+    }
   }
   if (e->C->ns.on && e->C->ns.prio) e->C->cache.rd.prio = true;
   if (e->C->ns.on && e->C->ns.cancel) e->C->cancel_stale = true;

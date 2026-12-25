@@ -357,9 +357,6 @@ bool Flash::bind(Core& cr, std::string& err) {
     }
   fixed_ple = off;
   fixed_ng = off + (size_t)c.pstate() * N * 4;
-  if (const char* sg = StickyGates::env_path()) {
-    if (!set_option("sticky_gates", sg, err)) return false;
-  }
   return true;
 }
 

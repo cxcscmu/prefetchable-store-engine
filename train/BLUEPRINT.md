@@ -1,0 +1,61 @@
+# Multi-GPU Training Blueprint
+
+This blueprint defines the multi-GPU training roadmap for the four research levers integrated into `prefetchable-store`. Every training target operates with the released backbone experts and attention weights **100% frozen** — producing compact, optional sidecars (`DMDF1`, `DMG1`/`DMG2`, `DMC1`, and early-routing `.dmr1` files) that unlock higher throughput across all four flagship models (`qwen4_moe`, `inkling2_loop`, `qwen4_exp`, `deepseek_v41`).
+
+---
+
+## Summary Roadmap
+
+| Pillar | Target Models | Data & Compute Budget | Bottleneck Solved | Expected Unlock |
+|---|---|---|---|---|
+| **1. On-Policy `DFlash` + Shortlist Head** | All 4 models | `100k+` on-policy multi-domain sequences (`4–8× 80 GB` GPUs) | Low live draft acceptance (`v4.2` `τ=1.30`) & `6.7 ms` full-vocab head scan | `~5 ms` draft pass, `τ = 3.0–4.0/8` -> `55–65 tok/s` Qwen4 M4, `15–38 tok/s` 180B, `35–45+ tok/s` 510B (128 GB) |
+| **2. Sticky Router Gates (`DMG1` → `DMG2`) + Co-Distilled Prefetch** | `qwen4_moe`, `inkling2_loop`, `qwen4_exp`, `deepseek_v41` | `10M–50M` multi-domain tokens (`2–8× 48–80 GB` GPUs) | High token-to-token expert churn (`0.55–0.57`) & prefetch mismatch (`linear_k2` predicting pre-sticky gate) | `2×–4×` cache miss reduction (`10–15 tok/s` 510B on 32–64 GB RAM; `7.5–9+ tok/s` iPhone) |
+| **3. Learned 2-Bit Codebooks + Closed-Loop `ResComp`** | `qwen4_moe`, `qwen4_exp`, `deepseek_v41` | `20M+` tokens w/ `RoutingPolicy` + hazard cache simulator (`2–4× 48–80 GB` GPUs) | Naive `MXFP4_MSB2` bit-chopping (`4.07` KL) & open-loop MSE `ResComp` drift (`0.225→0.458` on 180B) | `< 0.05` KL progressive 2-bit coarse tier (cutting SSD read bytes `~2×` on cache misses) |
+| **4. Multi-Domain Early Prefetch & Cross-Token Routers** | All 4 models | `120M+` diverse chat/code/agent/web tokens (`2–4× 80 GB` GPUs) | Remaining urgent blocking reads (`read_now`) on flash-limited devices | Near-zero blocking flash waits behind compute (`run_ahead=8` + high-recall `linear_k2`/`xtok`) |
+
+---
+
+## Pillar 1 — On-Policy Multi-Domain `DFlash` / EAGLE-3 + Shortlist Draft Head (`top-16k/32k`)
+
+**Current baseline & diagnosis:**
+- `v4.2` block-diffusion drafters trained on tiny single-domain rollouts passed full C++/Metal tensor parity (`dflash_check`: [dflash_q4_v42.json](../results/dflash_q4_v42.json), [dflash_inkling_v42.json](../results/dflash_inkling_v42.json), [dflash_q180b_v42.json](../results/dflash_q180b_v42.json)) and ran in `7.4 ms` net / `14.2 ms` end-to-end on Base M4, but achieved low live acceptance (`τ=1.301` offline on 180B; net negative vs plain decoding on Base M4 in [mac_q4_dflash_v42_2026-12-21.json](../results/mac_q4_dflash_v42_2026-12-21.json) and [mac_inkling_dflash_v42_2026-12-21.json](../results/mac_inkling_dflash_v42_2026-12-21.json)).
+- Two distinct bottlenecks limit `v4.2`: (1) small single-domain training distributions under-predict code/chat/tool continuations, and (2) scanning the full `151k–248k` vocabulary LM head on every draft step costs `~6.7 ms` alone.
+
+**Training prescription (`train/train_dflash.py`):**
+1. **On-policy rollout generation:** Generate `100k+` teacher trajectories (`seq_len = 512–2048`) directly from the target model across balanced chat, code, math, and agentic tool-use corpora.
+2. **Shortlist draft head (`top-16k/32k`):** Train a frequency-ranked shortlist projection (`V_short = 16,384` or `32,768`) initialized from the full LM head so `DFlash` draft steps skip 85–93% of head GEMV bandwidth (`~6.7 ms -> ~1 ms` head cost, `~5 ms` total draft pass).
+3. **Target:** Raise mean accepted tokens per step from `~1.3` to `τ = 3.0–4.0 / 8` to unlock the calibrated speculative ceilings in [mac_180b_510b_calibrated_2026-12-23.json](../results/mac_180b_510b_calibrated_2026-12-23.json).
+
+---
+
+## Pillar 2 — Temporal / Context-Conditioned Cache-Sticky Router Gates (`DMG1` → `DMG2`) + Co-Distilled Prefetch
+
+**Current baseline & diagnosis (`train/train_sticky_router.py`):**
+- Keeping 99.98% of weights (all experts and attention) 100% frozen and optimizing only the MoE router gates (`DMG1`) on 120 disjoint `FineWeb-Edu` sequences achieved:
+  - **Qwen4-35B-A3B** (`lam=0.22`): `0.075927` full-model KL, `+0.003962` ΔNLL, `88.02%` top-1, `-6.67%` simulated LRU miss@64 ([q4_sticky_router_babel_2026-12-24.json](../results/q4_sticky_router_babel_2026-12-24.json)).
+  - **Inkling 2 Mini** (`lam=0.35`): `0.028505` full-model KL, `+0.012733` ΔNLL, `91.85%` top-1, **`-19.89%` simulated LRU miss@32** ([inkling_sticky_router_babel_2026-12-24.json](../results/inkling_sticky_router_babel_2026-12-24.json)).
+- Live Base M4 A/B testing ([mac_q4_sticky_live_2026-12-24.json](../results/mac_q4_sticky_live_2026-12-24.json)) showed cache hit rate improved across every regime (`0.9537→0.9549` @ `6.6 GB`, `0.8636→0.8752` `code` @ `3.0 GB`, `0.9247→0.9353` `pitt` @ `3.0 GB`) and cut `6.6 GB` SSD reads `-6.42%` (`21.19 → 27.25 tok/s`), **but** at tight `3.0 GB` cache, speculative prefetch (`MB/tok`) rose (`105.74 → 114.81`). Why: the frozen early prefetch routers (`linear_k2`) still predicted the **pre-sticky** gate, causing speculative mis-prefetches whenever the sticky gate shifted expert selection.
+
+**Training prescription:**
+1. **Co-distill early prefetch routers:** After training `DMG1` sticky gates, re-distill `linear_k2` / `mlp_k2_h512` / `xtok` against the **new sticky gate's** top-K distribution (using `router_*.py`) so speculative prefetch and sticky routing agree.
+2. **Scale `DMG1` to 180B & 510B on multi-domain corpora:** Train on `10M+` tokens across web, code, chat, and agent trajectories (`max_kl <= 0.08`), where larger `E=256/512` MoEs have substantial routing redundancy.
+3. **Upgrade `DMG1` → `DMG2` (EMA-conditioned temporal gate):** Add a tiny temporal context adapter `logits_t = x_t W_gate + α · EMA(x_{t-1..t-W}) W_sticky` so stickiness is conditioned on recent token trajectory without perturbing single-token gate weights globally.
+
+---
+
+## Pillar 3 — Learned 2-Bit Progressive Codebooks + Closed-Loop KL-Distilled `ResComp` (`DMC1`)
+
+**Current baseline & diagnosis:**
+- `tools/repack_2plane` and `2-plane` coarse loading cut `3.0 GB` SSD reads by `34%` on Qwen4 (`111.3 → 73.7 MB/tok`, [mac_q4_2plane_recovery_2026-12-24.json](../results/mac_q4_2plane_recovery_2026-12-24.json)), but naive 2-bit MSB truncation (`MXFP4_MSB2`) suffers `4.07–4.14` KL on DeepSeek and open-loop MSE `ResComp` (`train/train_rescomp.py`) degraded `0.225 → 0.458` KL on 180B and produced non-finite activations on Qwen4.
+
+**Training prescription:**
+1. **Learned 2-bit coarse codebooks:** Optimize per-group/per-layer 4-centroid 2-bit reconstruction levels (stored alongside Plane 0) instead of raw MSB bit-chopping, preserving the bit-exact refinement plane for `exact` / fallback parity.
+2. **Closed-loop KL distillation of `DMC1`:** Replace layer-local MSE with end-to-end KL distillation (`KL(p_full || p_coarse+DMC1)`) evaluated with the engine's actual `RoutingPolicy` (`beta`, `dynk`, `unbiasw`) and simulated LRU/hazard eviction in the loop.
+
+---
+
+## Pillar 4 — Multi-Domain High-Recall Early Prefetch & Cross-Token Routers
+
+**Current baseline & diagnosis:**
+- On flash-limited hardware (`iPhone 15 Plus`, `0.79 GB/s`), enabling `run-ahead=8` overlapped compute and dropped urgent `read_now` bursts by `-36.6%` (`2,748 → 1,743`, pushing `fast` decode to `6.01 tok/s` in [ios_iphone15_inkling_fast_overlap_2026-12-24.json](../results/ios_iphone15_inkling_fast_overlap_2026-12-24.json)).
+- Further gains require reducing the remaining unpredicted misses (`1,743` `read_now` calls) via higher-recall early routers trained on `120M+` diverse tokens (`router_inkling2_loop.py`, `router_qwen4_moe.py`, `router_qwen4_exp.py`, `router_deepseek_v41.py`) co-targeted with the active `DMG1`/`DMG2` sticky gate.

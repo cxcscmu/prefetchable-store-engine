@@ -241,9 +241,6 @@ bool Flash::bind(Core& c,std::string& err) {
   erows.assign(std::max(0,(ng-1)*nh*ed),0); ekvv.assign(5*H,0);
   rope.assign(4*(RD/2),0); ropei.assign(4*(RD/2),0); ropec.assign(2*(RD/2),0);
   for (int b=0;b<256;++b) e4m3_lut[b]=e4m3(uint8_t(b));
-  if (const char* sg = StickyGates::env_path()) {
-    if (!set_option("sticky_gates", sg, err)) return false;
-  }
   return true;
 }
 std::unique_ptr<State> Flash::new_state(int ctx,std::string& err) {
