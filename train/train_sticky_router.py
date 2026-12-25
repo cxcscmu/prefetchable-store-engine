@@ -417,6 +417,17 @@ def train_real_hf(args: argparse.Namespace) -> int:
                 args.model, config=tcfg, dtype=torch.bfloat16, device_map="auto",
                 max_memory=max_mem, trust_remote_code=True
             )
+    elif args.family == "inkling2_loop":
+        tok = AutoTokenizer.from_pretrained(args.model, trust_remote_code=True)
+        cfg_full = AutoConfig.from_pretrained(args.model, trust_remote_code=True)
+        tcfg = getattr(cfg_full, "text_config", cfg_full)
+        if not hasattr(tcfg, "pad_token_id"):
+            tcfg.pad_token_id = getattr(tcfg, "eos_token_id", 0)
+        from transformers.models.inkling2_loop.modeling_inkling2_loop import Inkling2LoopForCausalLM
+        model = Inkling2LoopForCausalLM.from_pretrained(
+            args.model, config=tcfg, dtype=torch.bfloat16, device_map="auto",
+            max_memory=max_mem, trust_remote_code=True
+        )
     else:
         tok = AutoTokenizer.from_pretrained(args.model, trust_remote_code=True)
         model = AutoModelForCausalLM.from_pretrained(
@@ -615,7 +626,7 @@ def train_real_hf(args: argparse.Namespace) -> int:
             lowest_kl_rec = rec
         # Prefer largest miss reduction subject to KL <= args.max_kl
         if full_kl <= args.max_kl:
-            score = (miss0 - miss1) - 0.5 * full_kl
+            score = miss0 - miss1
             if score > best_score:
                 best_score = score
                 best_weights = [w.cpu().clone() for w in trained_w]

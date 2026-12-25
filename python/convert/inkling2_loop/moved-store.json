@@ -2018,7 +2018,8 @@
         "budget": 0.2,
         "sat_skip": true,
         "modes": [
-          "exact"
+          "exact",
+          "fast"
         ]
       }
     }

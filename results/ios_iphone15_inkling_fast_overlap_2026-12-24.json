@@ -1,0 +1,128 @@
+{
+  "device": "iPhone 15 Plus (6 GB)",
+  "model": "Inkling 2 Mini",
+  "profile": "phone-small",
+  "mode": "fast",
+  "runs": {
+    "run_ahead_8": {
+      "lever": "run_ahead_8",
+      "lever_opts": "run:run-ahead=8",
+      "arms": {
+        "default": {
+          "tok_per_s": 4.9424,
+          "tokens": 160,
+          "decode_s": 32.3731,
+          "thermal": "nominal -> nominal",
+          "read_now": 3126,
+          "late_waited": 151,
+          "read_bursts_per_token": 15.943,
+          "in_flight_1_2_3_4plus_ms_per_token": [
+            92.442,
+            40.877,
+            8.449,
+            1.942
+          ],
+          "run_ahead_found": null,
+          "run_ahead_found_share": null,
+          "run_ahead_lead_ms": null
+        },
+        "lever": {
+          "tok_per_s": 6.0142,
+          "tokens": 160,
+          "decode_s": 26.6038,
+          "thermal": "nominal -> nominal",
+          "read_now": 1743,
+          "late_waited": 1240,
+          "read_bursts_per_token": 9.17,
+          "in_flight_1_2_3_4plus_ms_per_token": [
+            50.47,
+            34.768,
+            19.589,
+            12.198
+          ],
+          "run_ahead_found": 1281,
+          "run_ahead_found_share": 0.2014,
+          "run_ahead_lead_ms": 7.477
+        },
+        "default2": {
+          "tok_per_s": 5.6963,
+          "tokens": 160,
+          "decode_s": 28.0886,
+          "thermal": "nominal -> nominal",
+          "read_now": 2748,
+          "late_waited": 117,
+          "read_bursts_per_token": 14.56,
+          "in_flight_1_2_3_4plus_ms_per_token": [
+            71.037,
+            31.946,
+            9.254,
+            3.691
+          ],
+          "run_ahead_found": null,
+          "run_ahead_found_share": null,
+          "run_ahead_lead_ms": null
+        }
+      }
+    },
+    "ra8_m6": {
+      "lever": "ra8_m6",
+      "lever_opts": "run:run-ahead=8;run:m=6",
+      "arms": {
+        "default": {
+          "tok_per_s": 5.8822,
+          "tokens": 160,
+          "decode_s": 27.2006,
+          "thermal": "nominal -> nominal",
+          "read_now": 2791,
+          "late_waited": 155,
+          "read_bursts_per_token": 14.698,
+          "in_flight_1_2_3_4plus_ms_per_token": [
+            66.86,
+            36.177,
+            7.873,
+            1.838
+          ],
+          "run_ahead_found": null,
+          "run_ahead_found_share": null,
+          "run_ahead_lead_ms": null
+        },
+        "lever": {
+          "tok_per_s": 5.752,
+          "tokens": 160,
+          "decode_s": 27.8164,
+          "thermal": "nominal -> nominal",
+          "read_now": 1764,
+          "late_waited": 1348,
+          "read_bursts_per_token": 9.453,
+          "in_flight_1_2_3_4plus_ms_per_token": [
+            51.471,
+            35.741,
+            22.222,
+            16.954
+          ],
+          "run_ahead_found": 1371,
+          "run_ahead_found_share": 0.2126,
+          "run_ahead_lead_ms": 6.987
+        },
+        "default2": {
+          "tok_per_s": 5.1902,
+          "tokens": 160,
+          "decode_s": 30.8274,
+          "thermal": "nominal -> nominal",
+          "read_now": 3075,
+          "late_waited": 192,
+          "read_bursts_per_token": 16.164,
+          "in_flight_1_2_3_4plus_ms_per_token": [
+            78.584,
+            42.234,
+            9.001,
+            2.421
+          ],
+          "run_ahead_found": null,
+          "run_ahead_found_share": null,
+          "run_ahead_lead_ms": null
+        }
+      }
+    }
+  }
+}

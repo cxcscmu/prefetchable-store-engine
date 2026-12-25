@@ -252,7 +252,8 @@ static const char* PUBLISHED_DEFAULTS = R"JSON({
      "budget": 0.2,
      "depth": 1,
      "modes": [
-      "exact"
+      "exact",
+      "fast"
      ],
      "picks": 8,
      "sat_skip": true

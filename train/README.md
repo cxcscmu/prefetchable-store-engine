@@ -20,6 +20,7 @@ covers the training step.
 | `draft_head_inkling2_loop.py` | Inkling 2 Mini's light draft head (not in the weight repository) |
 | `train_rescomp.py` | Compact resident residual compensator (`DMC1` `comp_*.bin`) |
 | `train_dflash.py` | 5-tap parallel block-diffusion drafter (`DMDF1` `dflash_*.dmdf1.bin`) |
+| `train_sticky_router.py` | Temporal cache-sticky MoE router gates (`DMG1` `*.dmg1.bin`, experts frozen) |
 | `quantizers.py` | the store's and the engine's quantizers in PyTorch, and the store readers (used by `QUANT=1` and the 4-bit exporters) |
 | `export_routers.py` | a trainer's export to the published router files: float16 copy, router container, cross-token container, Flash-Next npz |
 | `_cli.py` | the command line shared by the scripts |

@@ -1,0 +1,69 @@
+{
+  "model": "thinkingmachines/Inkling-2-Mini",
+  "family": "inkling2_loop",
+  "layers": 24,
+  "experts": 128,
+  "hidden": 2304,
+  "topk": 8,
+  "rule": "sigmoid",
+  "cache_slots": 32,
+  "base_nll": 2.459264,
+  "used_fallback": false,
+  "selected": {
+    "lambda": 0.35,
+    "full_kl": 0.028505,
+    "dnll": 0.012733,
+    "top1": 0.918464,
+    "churn_before": 0.566843,
+    "churn_after": 0.517987,
+    "lru_miss_before": 0.212706,
+    "lru_miss_after": 0.170392,
+    "miss_reduction_pct": 19.89
+  },
+  "candidates": [
+    {
+      "lambda": 0.05,
+      "full_kl": 0.00526,
+      "dnll": 0.001383,
+      "top1": 0.96585,
+      "churn_before": 0.566843,
+      "churn_after": 0.560232,
+      "lru_miss_before": 0.212706,
+      "lru_miss_after": 0.206546,
+      "miss_reduction_pct": 2.9
+    },
+    {
+      "lambda": 0.12,
+      "full_kl": 0.009563,
+      "dnll": 0.001786,
+      "top1": 0.955556,
+      "churn_before": 0.566843,
+      "churn_after": 0.550606,
+      "lru_miss_before": 0.212706,
+      "lru_miss_after": 0.197925,
+      "miss_reduction_pct": 6.95
+    },
+    {
+      "lambda": 0.22,
+      "full_kl": 0.016473,
+      "dnll": 0.002945,
+      "top1": 0.937255,
+      "churn_before": 0.566843,
+      "churn_after": 0.536958,
+      "lru_miss_before": 0.212706,
+      "lru_miss_after": 0.185818,
+      "miss_reduction_pct": 12.64
+    },
+    {
+      "lambda": 0.35,
+      "full_kl": 0.028505,
+      "dnll": 0.012733,
+      "top1": 0.918464,
+      "churn_before": 0.566843,
+      "churn_after": 0.517987,
+      "lru_miss_before": 0.212706,
+      "lru_miss_after": 0.170392,
+      "miss_reduction_pct": 19.89
+    }
+  ]
+}
