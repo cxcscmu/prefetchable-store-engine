@@ -287,7 +287,7 @@ int32_t dm_argmax(const float* logits, int vocab);
  * in every case. dm_sync and dm_step always compute every logit. It is built at dm_open (a model that cannot split its
  * head, e.g. a mapped resident, keeps the full head: resolved.screened_head false, policy.screened_head_why says why);
  * model_options "run:fast-head=0" (or the environment's DMENG_CAPI_FAST_HEAD=0) leaves it off for measurement.
- * model_options "sticky_gates=FILE" (or DMENG_STICKY_GATES) loads DMG1 sticky router gates in fast mode only.
+ * model_options "sticky_gates=FILE" (or DMENG_STICKY_GATES) loads DMG1/DMG2 sticky router gates in fast mode only.
  * dm_stats_json policy.head_calls counts the decode calls by head (full, screened). */
 int dm_step_n(dm_engine* e, int32_t id, const dm_sampler* s, const int32_t* history, int n_history, const int32_t* stop,
               int n_stop, int max_out, int32_t* out, int* n_out, float* logits);

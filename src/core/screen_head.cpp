@@ -103,7 +103,99 @@ void phase_coarse(void* p, int tid, int) {
   const float32x4_t quarter = vdupq_n_f32(0.25f);
   for (int b; (b = C.next.fetch_add(1, std::memory_order_relaxed)) < C.njobs;) {
     const int r0 = b * 64, r1 = std::min(C.rows, r0 + 64);
-    for (int r = r0; r < r1; r++) {
+    int r = r0;
+    for (; r + 2 <= r1 && NG >= 4; r += 2) {
+      const uint8_t* ch0 = aff8s_hi(w, r);
+      const uint8_t* ch1 = aff8s_hi(w, r + 1);
+      const uint8_t* e10 = M.e1.data() + (size_t)r * NG;
+      const uint8_t* e11 = M.e1.data() + (size_t)(r + 1) * NG;
+      const _Float16* s0 = (const _Float16*)w.s + (size_t)r * NG;
+      const _Float16* s1 = (const _Float16*)w.s + (size_t)(r + 1) * NG;
+      const _Float16* bi0 = (const _Float16*)w.b + (size_t)r * NG;
+      const _Float16* bi1 = (const _Float16*)w.b + (size_t)(r + 1) * NG;
+      float32x4_t cacc0 = vdupq_n_f32(0), racc0 = cacc0, aacc0 = cacc0, bacc0 = cacc0;
+      float32x4_t cacc1 = vdupq_n_f32(0), racc1 = cacc1, aacc1 = cacc1, bacc1 = cacc1;
+      int g = 0;
+      const uint8x16_t m = vdupq_n_u8(0x0F);
+      for (; g + 4 <= NG; g += 4) {
+        int32x4_t a0[4], a1[4];
+        for (int q = 0; q < 4; q++) {
+          const int8_t* xh = x.hn + XB * (g + q);
+          const int8_t* xl = x.ln + XB * (g + q);
+          const int8x16_t h0 = vld1q_s8(xh), h1 = vld1q_s8(xh + 16), h2 = vld1q_s8(xh + 32), h3 = vld1q_s8(xh + 48);
+          const int8x16_t l0 = vld1q_s8(xl), l1 = vld1q_s8(xl + 16), l2 = vld1q_s8(xl + 32), l3 = vld1q_s8(xl + 48);
+          for (int rr = 0; rr < 2; rr++) {
+            const uint8_t* ch = (rr ? ch1 : ch0) + 32 * (g + q);
+            const uint8x16_t v0 = vld1q_u8(ch), v1 = vld1q_u8(ch + 16);
+            const int8x16_t q0 = vreinterpretq_s8_u8(vandq_u8(v0, m)), q1 = vreinterpretq_s8_u8(vshrq_n_u8(v0, 4));
+            const int8x16_t q2 = vreinterpretq_s8_u8(vandq_u8(v1, m)), q3 = vreinterpretq_s8_u8(vshrq_n_u8(v1, 4));
+            int32x4_t a = vdupq_n_s32(0), bv = vdupq_n_s32(0);
+            a = vdotq_s32(a, q0, h0); bv = vdotq_s32(bv, q0, l0);
+            a = vdotq_s32(a, q1, h1); bv = vdotq_s32(bv, q1, l1);
+            a = vdotq_s32(a, q2, h2); bv = vdotq_s32(bv, q2, l2);
+            a = vdotq_s32(a, q3, h3); bv = vdotq_s32(bv, q3, l3);
+            (rr ? a1 : a0)[q] = vaddq_s32(vshlq_n_s32(a, 8), bv);
+          }
+        }
+        const float32x4_t ts75 = vld1q_f32(T.s75 + g), ta75 = vld1q_f32(T.a75 + g), tq2 = vld1q_f32(T.q2 + g), taa = vld1q_f32(T.aa + g);
+        const float32x4_t xd = vld1q_f32(x.d + g), gs = vld1q_f32(x.gsum + g);
+        {
+          const float32x4_t pf = vcvtq_f32_s32(vpaddq_s32(vpaddq_s32(a0[0], a0[1]), vpaddq_s32(a0[2], a0[3])));
+          const float32x4_t mid = vfmaq_n_f32(ts75, pf, 16.f);
+          const float32x4_t sd = vmulq_f32(vcvt_f32_f16(vld1_f16((const float16_t*)s0 + g)), xd);
+          const float32x4_t bv = vcvt_f32_f16(vld1_f16((const float16_t*)bi0 + g));
+          const float32x4_t asd = vabsq_f32(sd);
+          cacc0 = vfmaq_f32(cacc0, mid, sd);
+          cacc0 = vfmaq_f32(cacc0, bv, gs);
+          racc0 = vfmaq_f32(racc0, asd, vminq_f32(ta75, vmulq_f32(vmulq_f32(u8x4(e10 + g), quarter), tq2)));
+          aacc0 = vfmaq_f32(aacc0, asd, taa);
+          bacc0 = vfmaq_f32(bacc0, vabsq_f32(bv), vabsq_f32(gs));
+        }
+        {
+          const float32x4_t pf = vcvtq_f32_s32(vpaddq_s32(vpaddq_s32(a1[0], a1[1]), vpaddq_s32(a1[2], a1[3])));
+          const float32x4_t mid = vfmaq_n_f32(ts75, pf, 16.f);
+          const float32x4_t sd = vmulq_f32(vcvt_f32_f16(vld1_f16((const float16_t*)s1 + g)), xd);
+          const float32x4_t bv = vcvt_f32_f16(vld1_f16((const float16_t*)bi1 + g));
+          const float32x4_t asd = vabsq_f32(sd);
+          cacc1 = vfmaq_f32(cacc1, mid, sd);
+          cacc1 = vfmaq_f32(cacc1, bv, gs);
+          racc1 = vfmaq_f32(racc1, asd, vminq_f32(ta75, vmulq_f32(vmulq_f32(u8x4(e11 + g), quarter), tq2)));
+          aacc1 = vfmaq_f32(aacc1, asd, taa);
+          bacc1 = vfmaq_f32(bacc1, vabsq_f32(bv), vabsq_f32(gs));
+        }
+      }
+      float c0 = vaddvq_f32(cacc0), R0 = vaddvq_f32(racc0), AL0 = vaddvq_f32(aacc0), B0 = vaddvq_f32(bacc0);
+      float c1 = vaddvq_f32(cacc1), R1 = vaddvq_f32(racc1), AL1 = vaddvq_f32(aacc1), B1 = vaddvq_f32(bacc1);
+      for (; g < NG; g++) {
+        {
+          const float mid = 16.f * (float)vaddvq_s32(hdot(ch0 + 32 * g, x.hn + XB * g, x.ln + XB * g)) + T.s75[g];
+          const float sd = (float)s0[g] * x.d[g], bv = (float)bi0[g];
+          c0 += mid * sd + bv * x.gsum[g];
+          R0 += std::fabs(sd) * std::min(T.a75[g], 0.25f * (float)e10[g] * T.q2[g]);
+          AL0 += std::fabs(sd) * T.aa[g];
+          B0 += std::fabs(bv) * std::fabs(x.gsum[g]);
+        }
+        {
+          const float mid = 16.f * (float)vaddvq_s32(hdot(ch1 + 32 * g, x.hn + XB * g, x.ln + XB * g)) + T.s75[g];
+          const float sd = (float)s1[g] * x.d[g], bv = (float)bi1[g];
+          c1 += mid * sd + bv * x.gsum[g];
+          R1 += std::fabs(sd) * std::min(T.a75[g], 0.25f * (float)e11[g] * T.q2[g]);
+          AL1 += std::fabs(sd) * T.aa[g];
+          B1 += std::fabs(bv) * std::fabs(x.gsum[g]);
+        }
+      }
+      {
+        const float sl = 4e-5f * (300.f * AL0 + B0) + 1e-30f, rad = R0 * (1.f + 1e-5f) + sl;
+        M.hi[r] = c0 + rad;
+        if (r < M.VO) { tlo.push(c0 - rad, r, k); tmid.push(c0, r, k); }
+      }
+      {
+        const float sl = 4e-5f * (300.f * AL1 + B1) + 1e-30f, rad = R1 * (1.f + 1e-5f) + sl;
+        M.hi[r + 1] = c1 + rad;
+        if (r + 1 < M.VO) { tlo.push(c1 - rad, r + 1, k); tmid.push(c1, r + 1, k); }
+      }
+    }
+    for (; r < r1; r++) {
       const uint8_t* ch = aff8s_hi(w, r);
       const uint8_t* e1 = M.e1.data() + (size_t)r * NG;
       const _Float16* s = (const _Float16*)w.s + (size_t)r * NG;

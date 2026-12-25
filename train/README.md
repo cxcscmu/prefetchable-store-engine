@@ -205,26 +205,30 @@ python train/train_rescomp.py --family qwen4_moe --model MODEL_DIR --rank 128 --
 - The residuals are held in host memory: `4 x hidden x seq-len x (n-seqs + eval-seqs)` bytes per layer (times the passes
   of a looped layer), printed before they are collected.
 
-## Multi-GPU / Babel Training Blueprint (4 Pillars)
+## Multi-GPU Training Blueprint (4 Pillars)
 
-To unlock the next step-function speedups across all four flagship models on multi-GPU nodes (e.g. Babel H100/L40S),
-train four complementary artifacts—keeping the 4-bit/FP8 expert backbone frozen:
+See [BLUEPRINT.md](BLUEPRINT.md) for the full multi-GPU training roadmap across all four flagship models (`2–8× 48–80 GB` GPUs), keeping the 4-bit/FP8 expert backbone frozen:
 
 1. **On-policy multi-domain `DFlash` / EAGLE-3 + shortlist draft head (`train_dflash.py`):**
    - Replace single-domain rollouts (`v4.2`: `22.7%` `acc@0`, `6.7 ms` full-vocab head scan) with 100k+ diverse
      chat, code, math, and agent-tool on-policy sequences + a `top-16k/32k` shortlist draft head (`~5 ms` total
      draft pass targeting `τ = 3.0–4.0/8`). Unlocks `55–65 tok/s` Qwen4 M4, `15–38 tok/s` 180B, and `35–45+ tok/s`
      DeepSeek 510B (128 GB).
-2. **Temporal cache-sticky router gate fine-tuning (`train_sticky_router.py`):**
-   - Freeze 99.98%+ of weights (all experts, attention, embeddings) and fine-tune ONLY `ffn.gate` (`DMG1` sidecar,
-     loaded via `--sticky-gates` / `DMENG_STICKY_GATES` in `fast` mode across all 4 families) with
-     $\mathcal{L} = \text{KL}(p_{\text{orig}} \| p_{\text{sticky}}) + \lambda \cdot \text{Churn}(r_t, \{r_{t-1}\dots r_{t-W}\}) + \text{anchor} \cdot \|dW\|^2$.
-     Install `datasets` on cluster nodes for disjoint `HuggingFaceFW/fineweb-edu` streaming (without `datasets`, it
-     falls back to built-in multi-domain snippets). Recorded `Qwen/Qwen4-35B-A3B` Babel run (`lam=0.18`, fallback):
-     `0.05807` full-model KL, `+0.00094` ΔNLL, `92.77%` top-1, `-12.74%` LRU miss@64 ([q4_sticky_router_babel_2026-12-24.json](../results/q4_sticky_router_babel_2026-12-24.json));
-     live Base M4 A/B in [mac_q4_sticky_live_2026-12-24.json](../results/mac_q4_sticky_live_2026-12-24.json).
+2. **Cache-sticky router gates (`train_sticky_router.py`, `DMG1` / `DMG2` / `DMG2-SW`):**
+   - Freeze 99.98%+ of weights (all experts, attention, embeddings) and train either `DMG1` gate weights (`W_gate`)
+     or `DMG2` / `DMG2-SW` per-layer per-expert cache stickiness (`B_cache[L, E]`, `6–20 KB` sidecar, loaded via
+     `--sticky-gates` / `DMENG_STICKY_GATES` in `fast` mode across all 4 families, paired with `DMENG_STICKY_PF=1`
+     prefetch alignment). Trained on disjoint `HuggingFaceFW/fineweb-edu` sequences (`used_fallback: false`):
+     - **`Qwen/Qwen4-35B-A3B` (`DMG2-SW`, `lam=0.30`):** `0.074149` full-model KL, `+0.012973` ΔNLL, `86.76%` top-1,
+       **`-55.75%`** simulated LRU miss@64 ([q4_dmg2_babel_2026-12-24.json](../results/q4_dmg2_babel_2026-12-24.json));
+       live Base M4 A/B in [mac_q4_dmg2_live_2026-12-24.json](../results/mac_q4_dmg2_live_2026-12-24.json) (`+24.73%`
+       tok/s and `-34.56%` MB/tok @ `6.6 GB`; `-33.25%` to `-48.92%` MB/tok across `2.0–6.6 GB`).
+     - **`thinkingmachines/Inkling-2-Mini` (`DMG2`, `lam=5.0`):** `0.022775` full-model KL (`< W3_g64 0.03632`),
+       `+0.010631` ΔNLL, `92.63%` top-1, **`-64.99%`** simulated LRU miss@32 ([inkling_dmg2_babel_2026-12-24.json](../results/inkling_dmg2_babel_2026-12-24.json)).
+     - **`DMG1` baselines:** Qwen4 `0.075927` KL / `-6.67%` miss@64 ([q4_sticky_router_babel_2026-12-24.json](../results/q4_sticky_router_babel_2026-12-24.json); live Base M4 [mac_q4_sticky_live_2026-12-24.json](../results/mac_q4_sticky_live_2026-12-24.json)); Inkling `0.028505` KL / `-19.89%` miss@32 ([inkling_sticky_router_babel_2026-12-24.json](../results/inkling_sticky_router_babel_2026-12-24.json)).
      ```bash
      python train/train_sticky_router.py --tiny
+     python train/train_sticky_router.py --tiny --mode dmg2
      ```
 3. **Learned 2-bit progressive coarse codebook + closed-loop KL `ResComp` (`train_rescomp.py`):**
    - Replace naive bit truncation (`MXFP4_MSB2`) with learned 2-bit coarse centroids + closed-loop KL distillation of

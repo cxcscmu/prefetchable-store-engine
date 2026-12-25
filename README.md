@@ -120,7 +120,7 @@ and front end (`dmeng`, `dmserve`, `PhoneStore`) shares one unified capability m
 
 1. **Systems engine (`exact` — lossless relative to selected stored weights):**
    - **Early-routing MoE prefetch:** Lightweight lag-`k` routers (`linear_k2`, `mlp_k2_h512`, `xtok_s47`, `full_k4_h512`) schedule asynchronous NVMe `F_NOCACHE` priority reads ahead of compute, paired with online hazard eviction and an optional spare-memory OS probation tier.
-   - **CPU & Metal kernels (`AFF4`, `AFF8`, `FP8B`, `NVFP4`, `MXFP4`):** Measured Metal-vs-CPU bandwidth probing (`gpu_decode=-1` default) keeps single-token `exact` decode on the lossless CPU path while enabling Metal batched prefill (`prefill.fast=1`) and `hmv_w8` wide verification (`1.20–1.25×` speedup at `W=8` on Base M4).
+   - **CPU & Metal kernels (`AFF4`, `AFF8`, `FP8B`, `NVFP4`, `MXFP4`):** Multi-row NEON GEMV (`AFF4`/`AFF8` 4-row, `MXFP4`/`FP8B`/`ScreenHead` 2-row, bit-identical) and measured Metal-vs-CPU bandwidth probing (`gpu_decode=-1` default) keep single-token `exact` decode on the lossless CPU path while enabling Metal batched prefill (`prefill.fast=1`) and `hmv_w8` wide verification (`1.20–1.25×` speedup at `W=8` on Base M4).
    - **Unified drafting & policy (`DraftSession`, `RoutingPolicy`):** `dmeng`, `dmserve`, and the C API share one speculative controller (`lookup`, `MTP`, `DSpark`, `CompDraft`) and one canonical routing policy.
 2. **Research routing (`fast` — cache-aware `RoutingPolicy`):**
    - **Cache-aware `RoutingPolicy`:** Depth-weighted sticky routing (`beta`) reuses resident experts across consecutive steps, while scale-normalized dynamic expert count (`dynk`) trims low-mass tail experts under SSD pressure.

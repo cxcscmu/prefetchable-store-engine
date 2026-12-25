@@ -92,7 +92,7 @@ model and memory
                          --file-skip-resident 0|1 (default 1), --file-prefault 0|1 (default 1),
                          --file-adapt 0|1 (the budget follows what the OS keeps; --cache-gb is the start and the max),
                          --file-min-gb G (adaptive floor, default 1), --file-core-gb G (a locked core of the hottest records)
-  --threads N --readers N --split N    compute threads (8), reader threads (4), pieces per record read (1)
+  --threads N --readers N --split N    compute threads (auto: 6 on 4P, 8 on 8P+), reader threads (4), pieces per record read (1)
   --reader-io-low 0|1    the readers' disk I/O one tier below the process's own (default 1 on iOS, 0 on macOS)
   --prec i16|i8|f16|f32  activation precision (default i16; f32 = the exact reference path, where the model has one)
   --ctx N                context positions (default 16384)
@@ -103,7 +103,7 @@ generation
   --n N --temp T --top-k K --top-p P --seed S --stop-eos ID
   --fast-head 0|1|2      screened head (every family; default 1): the exact argmax (temperature 0, no drafting) or the exact
                          top-k logits (--top-k 1..64); 0 = the full head; 2 also checks it against the full head
-  --sticky-gates F       load DMG1 temporal cache-sticky router gates (fast mode only; or DMENG_STICKY_GATES)
+  --sticky-gates F       load DMG1/DMG2 cache-sticky router gates (fast mode only; or DMENG_STICKY_GATES)
   --start-pos P          timing of long contexts: the first token sits at position P
 
 early address (lossless: names only schedule reads; the released router decides)
