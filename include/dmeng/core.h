@@ -199,6 +199,8 @@ class Core {
   Cache cache;
   Hook* hook = nullptr;
   Approx ns;
+  std::vector<float> sticky_cache_bias;  // optional DMG2 [NL * NE] per-layer, per-expert cache stickiness
+  bool sticky_cache_bias_on = false;
   Times t;
   int H = 0, NE = 0, K = 0, steps = 0;
   long tok_clock = 0;  // forward passes so far (the cache's time)

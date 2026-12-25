@@ -3498,6 +3498,14 @@ bool Inkling::set_option(const std::string& name, const std::string& value, std:
     }
     for (int L = 0; L < c.NL; L++)
       if (!sticky_gates.apply(L, lw[L].router, err)) return false;
+    if (sticky_gates.has_cache_bias) {
+      if (sticky_gates.experts != c.NE) {
+        err = "sticky_gates: expected " + std::to_string(c.NE) + " experts, got " + std::to_string(sticky_gates.experts);
+        return false;
+      }
+      core->sticky_cache_bias = sticky_gates.cache_bias_f32;
+      core->sticky_cache_bias_on = true;
+    }
     return true;
   }
   if (name == "fast_head") {  // 1: the screened head (greedy, and top-k with head_topk)

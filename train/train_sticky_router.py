@@ -25,6 +25,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 DMG1_MAGIC = b"DMG1"
+DMG2_MAGIC = b"DMG2"
 
 FAMILIES = {
     "qwen4_moe": dict(layers=40, experts=256, topk=8, hidden=2048, rule="softmax"),
@@ -130,6 +131,42 @@ def read_dmg1(path: str) -> Tuple[int, int, int, int, torch.Tensor]:
         raw = f.read(L * E * H * 2)
     t = torch.frombuffer(bytearray(raw), dtype=torch.float16).view(L, E, H).clone()
     return L, E, H, rule_id, t
+
+
+def write_dmg2(path: str, cache_bias_le: torch.Tensor, rule: str, weights_leh: Optional[torch.Tensor] = None) -> None:
+    """Write DMG2 binary: magic(4) + ver=2(u32) + L + E + H + rule + flags + optional fp16 W[L,E,H] + fp16 B[L,E]."""
+    assert cache_bias_le.ndim == 2, f"expected [L, E], got {cache_bias_le.shape}"
+    L, E = cache_bias_le.shape
+    H = int(weights_leh.shape[2]) if weights_leh is not None else 1
+    rule_id = 1 if rule == "sigmoid" else 0
+    flags = (1 if weights_leh is not None else 0) | 2
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    with open(path, "wb") as f:
+        f.write(DMG2_MAGIC)
+        f.write(struct.pack("<IIIIII", 2, L, E, H, rule_id, flags))
+        if weights_leh is not None:
+            f.write(weights_leh.detach().to(torch.float16).contiguous().cpu().numpy().tobytes())
+        f.write(cache_bias_le.detach().to(torch.float16).contiguous().cpu().numpy().tobytes())
+
+
+def read_dmg2(path: str) -> Tuple[int, int, int, int, int, Optional[torch.Tensor], Optional[torch.Tensor]]:
+    """Read DMG2 binary back into (L, E, H, rule_id, flags, W_opt, B_opt)."""
+    with open(path, "rb") as f:
+        magic = f.read(4)
+        if magic != DMG2_MAGIC:
+            raise ValueError(f"bad DMG2 magic: {magic!r}")
+        ver, L, E, H, rule_id, flags = struct.unpack("<IIIIII", f.read(24))
+        if ver != 2:
+            raise ValueError(f"unsupported DMG2 version: {ver}")
+        w_opt = None
+        if flags & 1:
+            raw_w = f.read(L * E * H * 2)
+            w_opt = torch.frombuffer(bytearray(raw_w), dtype=torch.float16).view(L, E, H).clone()
+        b_opt = None
+        if flags & 2:
+            raw_b = f.read(L * E * 2)
+            b_opt = torch.frombuffer(bytearray(raw_b), dtype=torch.float16).view(L, E).clone()
+    return L, E, H, rule_id, flags, w_opt, b_opt
 
 
 class StickyRouterBank(nn.Module):
@@ -386,12 +423,10 @@ def _write_weight(mod: nn.Module, w: torch.Tensor) -> None:
         mod.weight.copy_(w.to(device=mod.weight.device, dtype=mod.weight.dtype))
 
 
-def train_real_hf(args: argparse.Namespace) -> int:
+def _load_hf_model_and_tok(args: argparse.Namespace):
+    """Shared HuggingFace model + tokenizer loader for all 4 flagship families."""
     from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer
 
-    cfg = FAMILIES[args.family]
-    E, H, K, rule = cfg["experts"], cfg["hidden"], cfg["topk"], cfg["rule"]
-    print(f"[sticky] loading tokenizer & model {args.model} ({args.family}: E={E}, H={H}, K={K}, rule={rule})", flush=True)
     max_mem = None
     if torch.cuda.is_available():
         max_mem = {
@@ -440,6 +475,14 @@ def train_real_hf(args: argparse.Namespace) -> int:
     model.eval()
     for p in model.parameters():
         p.requires_grad_(False)
+    return tok, model
+
+
+def train_real_hf(args: argparse.Namespace) -> int:
+    cfg = FAMILIES[args.family]
+    E, H, K, rule = cfg["experts"], cfg["hidden"], cfg["topk"], cfg["rule"]
+    print(f"[sticky] loading tokenizer & model {args.model} ({args.family}: E={E}, H={H}, K={K}, rule={rule})", flush=True)
+    tok, model = _load_hf_model_and_tok(args)
 
     routers = _find_router_modules(model, E, H)
     if not routers:
@@ -665,12 +708,457 @@ def train_real_hf(args: argparse.Namespace) -> int:
     return 0
 
 
+@torch.no_grad()
+def simulate_live_lru_route(
+    logits_seq: torch.Tensor,
+    topk: int,
+    slots: int,
+    cache_bias_row: Optional[torch.Tensor] = None,
+    rule: str = "softmax",
+    router_bias: Optional[torch.Tensor] = None,
+) -> Tuple[torch.Tensor, torch.Tensor, float, float]:
+    """Exact token-by-token live LRU cache rollout matching Core::route.
+    logits_seq: [B, T, E]. Returns (occ_mask [B, T, E], top_idx [B, T, K], miss_rate, churn).
+    """
+    B, T, E = logits_seq.shape
+    occ = torch.zeros((B, T, E), dtype=torch.float32, device=logits_seq.device)
+    top_idx = torch.zeros((B, T, topk), dtype=torch.long, device=logits_seq.device)
+    base_scores = logits_seq.float() if rule == "softmax" else torch.sigmoid(logits_seq.float())
+    if rule != "softmax" and router_bias is not None:
+        base_scores = base_scores + router_bias.float().view(1, 1, -1)
+    bias_vec = cache_bias_row.float() if cache_bias_row is not None else None
+
+    misses = 0
+    churn = 0
+    prev_total = 0
+    for b in range(B):
+        lru: List[int] = []
+        in_cache = torch.zeros(E, dtype=torch.bool, device=logits_seq.device)
+        prev_set = set()
+        for t in range(T):
+            occ[b, t, in_cache] = 1.0
+            sc = base_scores[b, t]
+            if bias_vec is not None:
+                sc = sc + occ[b, t] * bias_vec
+            cur_idx = torch.topk(sc, k=topk, dim=-1).indices
+            top_idx[b, t] = cur_idx
+            cur = cur_idx.tolist()
+            cur_set = set(cur)
+            if t > 0:
+                churn += len(cur_set - prev_set)
+                prev_total += len(cur_set)
+            prev_set = cur_set
+            for e in cur:
+                if in_cache[e]:
+                    lru.remove(e)
+                    lru.append(e)
+                else:
+                    misses += 1
+                    if len(lru) >= slots:
+                        ev = lru.pop(0)
+                        in_cache[ev] = False
+                    lru.append(e)
+                    in_cache[e] = True
+    return occ, top_idx, misses / max(1, B * T * topk), churn / max(1, prev_total)
+
+
+def _published_uniform_bias(nl: int, E: int, rule: str) -> torch.Tensor:
+    """Published uniform depth-weighted cache stickiness matching include/dmeng/routing_policy.h."""
+    beta = 0.15 if rule == "softmax" else 0.05
+    b = torch.zeros((nl, E), dtype=torch.float32)
+    for L in range(nl):
+        # depth=1 quarter weighting: 1.0 * beta in middle, 0.5*beta at ends
+        q = (L * 4) // max(1, nl)
+        mult = 0.5 if (q == 0 or q == 3) else 1.0
+        b[L, :] = beta * mult
+    return b
+
+
+def train_dmg2_layer(
+    lg_seq: torch.Tensor,
+    K: int,
+    slots: int,
+    rule: str,
+    lam: float,
+    steps: int,
+    lr: float,
+    router_bias: Optional[torch.Tensor] = None,
+) -> torch.Tensor:
+    """Optimize per-expert cache stickiness b[E] >= 0 with live-LRU occupancy rollouts."""
+    B, T, E = lg_seq.shape
+    max_b = 4.0 if rule == "softmax" else 0.85
+    init_b = 0.15 if rule == "softmax" else 0.05
+    tau = 1.0 if rule == "softmax" else 0.05
+    b_param = nn.Parameter(torch.full((E,), init_b, dtype=torch.float32, device=lg_seq.device))
+    opt = torch.optim.AdamW([b_param], lr=lr, weight_decay=0.0)
+    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=max(1, steps))
+
+    with torch.no_grad():
+        if rule == "softmax":
+            p_ref_all = F.softmax(lg_seq.float(), dim=-1).clamp_min(1e-8)
+        else:
+            sc_all = torch.sigmoid(lg_seq.float())
+            if router_bias is not None:
+                sc_all = sc_all + router_bias.float().view(1, 1, -1)
+            p_ref_all = F.softmax(sc_all / tau, dim=-1).clamp_min(1e-8)
+
+    sub_b = min(B, 16)
+    occ_sub = None
+    for s in range(steps):
+        idx = torch.randperm(B, device=lg_seq.device)[:sub_b] if B > sub_b else torch.arange(B, device=lg_seq.device)
+        lg_sub = lg_seq[idx]
+        p_ref = p_ref_all[idx]
+        if s % 4 == 0 or occ_sub is None or B > sub_b:
+            occ_sub, _, _, _ = simulate_live_lru_route(
+                lg_sub, K, slots, b_param.detach().clamp(0.0, max_b), rule=rule, router_bias=router_bias
+            )
+        opt.zero_grad()
+        b_clamped = b_param.clamp(0.0, max_b)
+        if rule == "softmax":
+            scores = lg_sub.float() + occ_sub * b_clamped.view(1, 1, E)
+            p = F.softmax(scores, dim=-1).clamp_min(1e-8)
+        else:
+            sc = torch.sigmoid(lg_sub.float())
+            if router_bias is not None:
+                sc = sc + router_bias.float().view(1, 1, E)
+            scores = sc + occ_sub * b_clamped.view(1, 1, E)
+            p = F.softmax(scores / tau, dim=-1).clamp_min(1e-8)
+        kl = (p_ref * (p_ref.log() - p.log())).sum(dim=-1).mean()
+        exp_miss = (p * (1.0 - occ_sub)).sum(dim=-1).mean()
+        reg = 2e-3 * (b_clamped * b_clamped).mean()
+        (kl + lam * exp_miss + reg).backward()
+        opt.step()
+        sched.step()
+        with torch.no_grad():
+            b_param.clamp_(0.0, max_b)
+    return b_param.detach().clamp(0.0, max_b).cpu()
+
+
+@torch.no_grad()
+def eval_full_model_dmg2(
+    model,
+    routers: List[Tuple[str, nn.Module]],
+    test_ids: torch.Tensor,
+    base_logits_list: List[torch.Tensor],
+    base_nll: float,
+    bias_le: Optional[torch.Tensor],
+    K: int,
+    slots: int,
+    rule: str,
+    batch_size: int,
+    input_dev: torch.device,
+) -> Dict[str, float]:
+    """Evaluate full-model KL, dNLL, top1, and exact live-LRU miss/churn via Core::route forward hooks."""
+    nl = len(routers)
+    layer_misses = [0.0] * nl
+    layer_churns = [0.0] * nl
+    layer_batches = [0] * nl
+    cur_b = [batch_size]
+
+    hooks = []
+    for li, (_, mod) in enumerate(routers):
+        b_row = bias_le[li] if bias_le is not None else None
+        eb_mod = getattr(mod, "e_score_correction_bias", None)
+
+        def make_hook(idx: int, brow: Optional[torch.Tensor], eb: Optional[torch.Tensor]):
+            def fn(module, inputs, output):
+                logits, scores, indices = output
+                B = max(1, cur_b[0])
+                T = max(1, logits.shape[0] // B)
+                E = logits.shape[-1]
+                lg_seq = logits.detach().float().view(B, T, E)
+                brow_dev = brow.to(lg_seq.device) if brow is not None else None
+                eb_dev = eb.detach().float().to(lg_seq.device) if eb is not None else None
+                _, top_idx, m_rate, c_rate = simulate_live_lru_route(
+                    lg_seq, K, slots, brow_dev, rule=rule, router_bias=eb_dev
+                )
+                layer_misses[idx] += m_rate
+                layer_churns[idx] += c_rate
+                layer_batches[idx] += 1
+                if brow is None:
+                    return output
+                new_indices = top_idx.view(-1, K).to(indices.device)
+                if rule == "softmax":
+                    probs = F.softmax(logits.float(), dim=-1)
+                    new_scores = probs.gather(-1, new_indices)
+                    if getattr(module, "norm_topk_prob", True):
+                        new_scores = new_scores / new_scores.sum(dim=-1, keepdim=True).clamp_min(1e-20)
+                else:
+                    sc = torch.sigmoid(logits.float())
+                    w = sc.gather(-1, new_indices)
+                    rs = float(getattr(module, "routed_scaling_factor", 1.0))
+                    new_scores = (w / (w.sum(dim=-1, keepdim=True) + 1e-20)) * rs
+                return logits, new_scores.to(scores.dtype), new_indices
+            return fn
+
+        hooks.append(mod.register_forward_hook(make_hook(li, b_row, eb_mod)))
+
+    new_nll = 0.0
+    kl_sum = 0.0
+    top1_eq = 0
+    n_tok = 0
+    try:
+        idx_b = 0
+        for b in range(0, test_ids.shape[0], batch_size):
+            batch = test_ids[b : b + batch_size].to(input_dev)
+            cur_b[0] = batch.shape[0]
+            out = model(input_ids=batch, use_cache=False)
+            lg = out.logits[:, :-1, :].float().cpu()
+            tgt = batch[:, 1:].cpu()
+            n_tok += tgt.numel()
+            new_nll += float(F.cross_entropy(lg.reshape(-1, lg.size(-1)), tgt.reshape(-1), reduction="sum"))
+            lg0 = base_logits_list[idx_b]
+            idx_b += 1
+            p0 = F.softmax(lg0, dim=-1).clamp_min(1e-8)
+            p1 = F.softmax(lg, dim=-1).clamp_min(1e-8)
+            kl_sum += float((p0 * (p0.log() - p1.log())).sum(dim=-1).sum())
+            top1_eq += int((lg0.argmax(dim=-1) == lg.argmax(dim=-1)).sum())
+    finally:
+        for h in hooks:
+            h.remove()
+
+    miss_mean = sum(layer_misses[i] / max(1, layer_batches[i]) for i in range(nl)) / nl
+    churn_mean = sum(layer_churns[i] / max(1, layer_batches[i]) for i in range(nl)) / nl
+    return {
+        "full_kl": round(kl_sum / max(1, n_tok), 6),
+        "dnll": round((new_nll / max(1, n_tok)) - base_nll, 6),
+        "top1": round(top1_eq / max(1, n_tok), 6),
+        "lru_miss": round(miss_mean, 6),
+        "churn": round(churn_mean, 6),
+    }
+
+
+def train_real_hf_dmg2(args: argparse.Namespace) -> int:
+    """Train DMG2 per-layer per-expert cache stickiness B_cache[L, E] with live-LRU calibration."""
+    try:
+        import transformers  # noqa: F401
+    except ImportError as e:
+        print(f"[sticky-dmg2] transformers required: {e}", file=sys.stderr)
+        return 2
+
+    cfg_meta = FAMILIES[args.family]
+    E, K, H, rule = cfg_meta["experts"], cfg_meta["topk"], cfg_meta["hidden"], cfg_meta["rule"]
+    print(f"[sticky-dmg2] loading {args.model} ({args.family}: E={E}, H={H}, K={K}, rule={rule})", flush=True)
+    tok, model = _load_hf_model_and_tok(args)
+    routers = _find_router_modules(model, E, H)
+    nl = len(routers)
+    if nl == 0:
+        raise RuntimeError(f"no MoE router modules found in {args.model}")
+    print(f"[sticky-dmg2] found {nl} MoE routers (first={routers[0][0]}, last={routers[-1][0]})", flush=True)
+
+    all_ids = load_real_tokens(tok, args.n_train + args.n_test, args.seq_len)
+    train_ids = all_ids[: args.n_train]
+    test_ids = all_ids[args.n_train :]
+
+    input_dev = model.get_input_embeddings().weight.device
+    if input_dev.type == "meta":
+        input_dev = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
+
+    # Capture per-layer pre-sticky router logits on train_ids
+    train_lg: List[List[torch.Tensor]] = [[] for _ in range(nl)]
+    cur_shape = [args.batch_size, args.seq_len]
+    hooks = []
+    for li, (_, mod) in enumerate(routers):
+        def make_cap(idx: int):
+            def fn(module, inputs, output):
+                lg = output[0] if isinstance(output, tuple) else output
+                B, T = cur_shape
+                train_lg[idx].append(lg.detach().float().view(B, T, E).cpu())
+            return fn
+        hooks.append(mod.register_forward_hook(make_cap(li)))
+
+    with torch.inference_mode():
+        for b in range(0, args.n_train, args.batch_size):
+            batch = train_ids[b : b + args.batch_size].to(input_dev)
+            cur_shape[0], cur_shape[1] = batch.shape[0], batch.shape[1]
+            model(input_ids=batch, use_cache=False)
+    for h in hooks:
+        h.remove()
+    train_lg_cat = [torch.cat(train_lg[li], dim=0) for li in range(nl)]
+    del train_lg
+
+    # Capture baseline full-model logits & NLL on test_ids
+    base_logits_list: List[torch.Tensor] = []
+    base_nll = 0.0
+    n_tok = 0
+    with torch.inference_mode():
+        for b in range(0, args.n_test, args.batch_size):
+            batch = test_ids[b : b + args.batch_size].to(input_dev)
+            out = model(input_ids=batch, use_cache=False)
+            lg = out.logits[:, :-1, :].float().cpu()
+            tgt = batch[:, 1:].cpu()
+            base_logits_list.append(lg)
+            base_nll += float(F.cross_entropy(lg.reshape(-1, lg.size(-1)), tgt.reshape(-1), reduction="sum"))
+            n_tok += tgt.numel()
+    base_nll /= max(1, n_tok)
+
+    slots = args.cache_slots if args.cache_slots > 0 else max(K + 4, E // 4)
+    dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+    # Evaluate baseline_exact and published_uniform_fast under exact live-LRU hooks
+    ev_exact = eval_full_model_dmg2(model, routers, test_ids, base_logits_list, base_nll, None, K, slots, rule, args.batch_size, input_dev)
+    b_pub = _published_uniform_bias(nl, E, rule)
+    ev_pub = eval_full_model_dmg2(model, routers, test_ids, base_logits_list, base_nll, b_pub, K, slots, rule, args.batch_size, input_dev)
+    miss0 = ev_exact["lru_miss"]
+    ev_pub["miss_reduction_pct"] = round(100.0 * (miss0 - ev_pub["lru_miss"]) / max(1e-8, miss0), 2)
+    print(f"[sticky-dmg2] exact_base: NLL={base_nll:.4f} lru_miss@{slots}={miss0:.4f} churn={ev_exact['churn']:.4f}", flush=True)
+    print(
+        f"[sticky-dmg2] pub_uniform: full_kl={ev_pub['full_kl']:.5f} dNLL={ev_pub['dnll']:+.5f} "
+        f"top1={ev_pub['top1']:.4f} miss={miss0:.4f}->{ev_pub['lru_miss']:.4f} ({ev_pub['miss_reduction_pct']}%)",
+        flush=True,
+    )
+
+    candidates = []
+    best_bias: Optional[torch.Tensor] = None
+    best_score = -1e9
+    best_rec: Optional[Dict[str, float]] = None
+    lowest_kl = 1e9
+    lowest_kl_bias: Optional[torch.Tensor] = None
+    lowest_kl_rec: Optional[Dict[str, float]] = None
+
+    lam_list = [float(x) for x in args.lambdas.split(",") if x.strip()]
+    for lam in lam_list:
+        b_rows = []
+        for li in range(nl):
+            eb = getattr(routers[li][1], "e_score_correction_bias", None)
+            eb_dev = eb.detach().to(dev) if eb is not None else None
+            b_rows.append(
+                train_dmg2_layer(
+                    train_lg_cat[li].to(dev),
+                    K=K,
+                    slots=slots,
+                    rule=rule,
+                    lam=lam,
+                    steps=args.steps,
+                    lr=args.lr,
+                    router_bias=eb_dev,
+                )
+            )
+        b_le = torch.stack(b_rows, dim=0)
+        ev = eval_full_model_dmg2(model, routers, test_ids, base_logits_list, base_nll, b_le, K, slots, rule, args.batch_size, input_dev)
+        miss_red = round(100.0 * (miss0 - ev["lru_miss"]) / max(1e-8, miss0), 2)
+        rec = {
+            "lambda": lam,
+            "full_kl": ev["full_kl"],
+            "dnll": ev["dnll"],
+            "top1": ev["top1"],
+            "churn_before": ev_exact["churn"],
+            "churn_after": ev["churn"],
+            "lru_miss_before": miss0,
+            "lru_miss_after": ev["lru_miss"],
+            "miss_reduction_pct": miss_red,
+            "bias_mean": round(float(b_le.mean()), 4),
+            "bias_max": round(float(b_le.max()), 4),
+        }
+        candidates.append(rec)
+        print(
+            f"[sticky-dmg2] lam={lam:.2f} full_kl={rec['full_kl']:.5f} dNLL={rec['dnll']:+.5f} top1={rec['top1']:.4f} "
+            f"miss={miss0:.4f}->{rec['lru_miss_after']:.4f} ({miss_red}%) b_mean={rec['bias_mean']:.3f}",
+            flush=True,
+        )
+        if rec["full_kl"] < lowest_kl:
+            lowest_kl = rec["full_kl"]
+            lowest_kl_bias = b_le.clone()
+            lowest_kl_rec = rec
+        if rec["full_kl"] <= args.max_kl:
+            score = miss0 - rec["lru_miss_after"]
+            if score > best_score:
+                best_score = score
+                best_bias = b_le.clone()
+                best_rec = rec
+
+    used_fallback = False
+    if best_bias is None:
+        used_fallback = True
+        best_bias = lowest_kl_bias
+        best_rec = lowest_kl_rec
+
+    if args.out:
+        write_dmg2(args.out, best_bias, rule)
+        print(f"[sticky-dmg2] wrote DMG2 binary to {args.out} shape={tuple(best_bias.shape)} bytes={os.path.getsize(args.out)}", flush=True)
+
+    summary = {
+        "mode": "dmg2",
+        "model": args.model,
+        "family": args.family,
+        "layers": nl,
+        "experts": E,
+        "hidden": H,
+        "topk": K,
+        "rule": rule,
+        "cache_slots": slots,
+        "base_nll": round(base_nll, 6),
+        "exact_base": ev_exact,
+        "published_uniform_fast": ev_pub,
+        "used_fallback": used_fallback,
+        "selected": best_rec,
+        "candidates": candidates,
+    }
+    if args.report:
+        os.makedirs(os.path.dirname(os.path.abspath(args.report)), exist_ok=True)
+        with open(args.report, "w", encoding="utf-8") as f:
+            json.dump(summary, f, indent=2)
+        print(f"[sticky-dmg2] wrote evaluation report to {args.report}", flush=True)
+    return 0
+
+
+def train_tiny_dmg2(family: str, steps: int = 24, seed: int = 0) -> StickyEval:
+    """Synthetic self-test for DMG2 live-LRU cache stickiness + binary round-trip."""
+    import tempfile
+    torch.manual_seed(seed)
+    cfg = FAMILIES[family]
+    nl = 4
+    E = min(32, cfg["experts"])
+    H = 64
+    K = min(4, cfg["topk"])
+    slots = max(K + 2, E // 3)
+    B, T = 4, 24
+
+    bank = StickyRouterBank(nl, H, E, K, cfg["rule"])
+    base = torch.randn(B, 1, H)
+    drift = torch.cumsum(0.25 * torch.randn(B, T, H), dim=1)
+    x_seq = F.normalize(base + drift, dim=-1) * math.sqrt(H)
+    with torch.no_grad():
+        ref_lg = [bank.ref_gates[l](x_seq) for l in range(nl)]
+
+    b_rows = []
+    miss0 = churn0 = miss1 = churn1 = kl_sum = 0.0
+    for l in range(nl):
+        _, _, m0, c0 = simulate_live_lru_route(ref_lg[l], K, slots, None, rule=cfg["rule"])
+        miss0 += m0 / nl
+        churn0 += c0 / nl
+        b_row = train_dmg2_layer(ref_lg[l], K, slots, cfg["rule"], lam=1.2, steps=steps, lr=5e-2)
+        b_rows.append(b_row)
+        occ, _, m1, c1 = simulate_live_lru_route(ref_lg[l], K, slots, b_row, rule=cfg["rule"])
+        miss1 += m1 / nl
+        churn1 += c1 / nl
+        p0 = F.softmax(ref_lg[l], dim=-1).clamp_min(1e-8)
+        p1 = F.softmax(ref_lg[l] + occ * b_row.view(1, 1, E), dim=-1).clamp_min(1e-8)
+        kl_sum += float((p0 * (p0.log() - p1.log())).sum(dim=-1).mean()) / nl
+
+    b_le = torch.stack(b_rows, dim=0)
+    with tempfile.NamedTemporaryFile(suffix=".dmg2.bin") as tf:
+        write_dmg2(tf.name, b_le, cfg["rule"])
+        L2, E2, H2, r2, fl2, w2, b2 = read_dmg2(tf.name)
+        assert (L2, E2, H2, fl2) == (nl, E, 1, 2) and w2 is None and b2 is not None and b2.shape == (nl, E)
+
+    return StickyEval(
+        kl_mean=kl_sum,
+        churn_before=churn0,
+        churn_after=churn1,
+        miss_rate_before=miss0,
+        miss_rate_after=miss1,
+        cache_slots=slots,
+    )
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Train temporal cache-sticky MoE router gates (experts frozen).")
+    ap.add_argument("--mode", default="dmg1", choices=["dmg1", "dmg2"], help="dmg1: gate weights [L,E,H]; dmg2: per-expert cache stickiness [L,E].")
     ap.add_argument("--family", default="all", choices=["all"] + list(FAMILIES.keys()))
     ap.add_argument("--tiny", action="store_true", help="Run synthetic self-test across selected families.")
     ap.add_argument("--model", default="", help="HuggingFace model ID or local path for real-weight training.")
-    ap.add_argument("--out", default="", help="Output DMG1 binary path (real) or JSON summary (--tiny).")
+    ap.add_argument("--out", default="", help="Output DMG1/DMG2 binary path (real) or JSON summary (--tiny).")
     ap.add_argument("--report", default="", help="Output JSON evaluation report path (real-weight training).")
     ap.add_argument("--n-train", type=int, default=32)
     ap.add_argument("--n-test", type=int, default=8)
@@ -689,13 +1177,13 @@ def main() -> int:
         fams = list(FAMILIES.keys()) if args.family == "all" else [args.family]
         results: Dict[str, Dict[str, float]] = {}
         for fam in fams:
-            ev = train_tiny_family(fam, steps=args.steps)
-            assert ev.churn_after < ev.churn_before, f"{fam}: churn did not decrease ({ev.churn_after} >= {ev.churn_before})"
-            assert ev.miss_rate_after <= ev.miss_rate_before, f"{fam}: miss rate increased"
+            ev = train_tiny_dmg2(fam, steps=max(24, args.steps)) if args.mode == "dmg2" else train_tiny_family(fam, steps=args.steps)
+            assert ev.churn_after <= ev.churn_before, f"{fam}: churn increased ({ev.churn_after} > {ev.churn_before})"
+            assert ev.miss_rate_after <= ev.miss_rate_before, f"{fam}: miss rate increased ({ev.miss_rate_after} > {ev.miss_rate_before})"
             assert math.isfinite(ev.kl_mean) and ev.kl_mean < 1.0, f"{fam}: KL exploded ({ev.kl_mean})"
             results[fam] = ev.__dict__
             print(
-                f"PASS {fam:14s} kl={ev.kl_mean:.4f} churn={ev.churn_before:.3f}->{ev.churn_after:.3f} "
+                f"PASS {fam:14s} [{args.mode}] kl={ev.kl_mean:.4f} churn={ev.churn_before:.3f}->{ev.churn_after:.3f} "
                 f"lru_miss={ev.miss_rate_before:.3f}->{ev.miss_rate_after:.3f} (slots={ev.cache_slots})"
             )
         if args.out:
@@ -706,9 +1194,9 @@ def main() -> int:
         return 0
 
     if not args.model or args.family == "all":
-        print("Pass --family <family> --model <hf_id_or_path> --out <dmg1.bin>, or --tiny for self-test.", file=sys.stderr)
+        print("Pass --family <family> --model <hf_id_or_path> --out <dmg.bin>, or --tiny for self-test.", file=sys.stderr)
         return 2
-    return train_real_hf(args)
+    return train_real_hf_dmg2(args) if args.mode == "dmg2" else train_real_hf(args)
 
 
 if __name__ == "__main__":

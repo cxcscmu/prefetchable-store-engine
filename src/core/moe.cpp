@@ -365,16 +365,19 @@ void Core::route(const MoeView& v, int step) {
   const bool forced = force && pos < force_n;
   static thread_local std::vector<float> lg_raw;
   const RoutingPolicy rp = resolve_layer(mi.step_layer[step], mi.layers, ns, K, forced);
-  const bool do_sticky = rp.sticky_on, unbias_w = rp.sticky_unbiasw;
+  const int L = mi.step_layer[step];
+  const bool use_cb = rp.approx_on && !forced && sticky_cache_bias_on && (size_t)(L + 1) * (size_t)NE <= sticky_cache_bias.size();
+  const bool do_sticky = rp.sticky_on || use_cb;
+  const bool unbias_w = rp.sticky_unbiasw || use_cb;
+  const float* cb_row = use_cb ? sticky_cache_bias.data() + (size_t)L * (size_t)NE : nullptr;
   const float bL = rp.bL;
   if (v.rule == MoeView::SOFTMAX_TOPK_RENORM) {
     // softmax over all experts (sum in double), top-K (ties: lower index), renormalised
     if (do_sticky) {
       if (unbias_w) lg_raw.assign(lg.begin(), lg.begin() + NE);
-      const int L = mi.step_layer[step];
       for (int e = 0; e < NE; e++) {
         const int s = cache.slot_of(L, e);
-        if (s >= 0 && cache.ready(L, s)) lg[e] += bL;
+        if (s >= 0 && cache.ready(L, s)) lg[e] += (cb_row ? cb_row[e] : bL);
       }
     }
     std::partial_sort(ord.begin(), ord.begin() + K, ord.end(),
@@ -398,7 +401,7 @@ void Core::route(const MoeView& v, int step) {
       bz[e] = sc[e] + (v.router_bias ? v.router_bias[e] : 0.f);
       if (do_sticky) {
         const int s = cache.slot_of(L, e);
-        if (s >= 0 && cache.ready(L, s)) bz[e] += bL;
+        if (s >= 0 && cache.ready(L, s)) bz[e] += (cb_row ? cb_row[e] : bL);
       }
     }
     std::partial_sort(ord.begin(), ord.begin() + K, ord.end(),

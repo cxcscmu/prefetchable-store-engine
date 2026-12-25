@@ -920,8 +920,12 @@ void Core::moe_chunk_route_pin(int step, int n, const MoeView& v, const float* c
   Chunk& C = *ch_;
   const int L = mi.step_layer[step], pass = mi.step_pass[step], R = K + 1;
   auto t0 = clk::now();
-  const RoutingPolicy rp = resolve_layer(L, mi.layers, ns, K, force && pos < force_n);
-  const bool do_sticky = rp.sticky_on, unbias_w = rp.sticky_unbiasw;
+  const bool forced = force && pos < force_n;
+  const RoutingPolicy rp = resolve_layer(L, mi.layers, ns, K, forced);
+  const bool use_cb = rp.approx_on && !forced && sticky_cache_bias_on && (size_t)(L + 1) * (size_t)NE <= sticky_cache_bias.size();
+  const bool do_sticky = rp.sticky_on || use_cb;
+  const bool unbias_w = rp.sticky_unbiasw || use_cb;
+  const float* cb_row = use_cb ? sticky_cache_bias.data() + (size_t)L * (size_t)NE : nullptr;
   const float bL = rp.bL;
   parallel_for(*pool, n, [&](int i) {
     float* lg_ = C.lg.data() + (size_t)i * (NE + 1);
@@ -938,7 +942,7 @@ void Core::moe_chunk_route_pin(int step, int n, const MoeView& v, const float* c
         if (unbias_w) lg_raw_.assign(lg_, lg_ + NE);
         for (int e = 0; e < NE; e++) {
           const int s = cache.slot_of(L, e);
-          if (s >= 0 && cache.ready(L, s)) lg_[e] += bL;
+          if (s >= 0 && cache.ready(L, s)) lg_[e] += (cb_row ? cb_row[e] : bL);
         }
       }
       std::partial_sort(ord_.begin(), ord_.begin() + K, ord_.end(), [&](int a, int b) { return lg_[a] > lg_[b] || (lg_[a] == lg_[b] && a < b); });
@@ -965,7 +969,7 @@ void Core::moe_chunk_route_pin(int step, int n, const MoeView& v, const float* c
         bz_[e] = sc_[e] + (v.router_bias ? v.router_bias[e] : 0.f);
         if (do_sticky) {
           const int s = cache.slot_of(L, e);
-          if (s >= 0 && cache.ready(L, s)) bz_[e] += bL;
+          if (s >= 0 && cache.ready(L, s)) bz_[e] += (cb_row ? cb_row[e] : bL);
         }
       }
       std::partial_sort(ord_.begin(), ord_.begin() + K, ord_.end(), [&](int a, int b) { return bz_[a] > bz_[b] || (bz_[a] == bz_[b] && a < b); });

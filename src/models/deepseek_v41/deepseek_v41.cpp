@@ -1620,8 +1620,23 @@ bool Flash::set_option(const std::string& name,const std::string& value,std::str
       return false;
     }
     int idx=0;
-    for(int l=0;l<NL;l++)
-      if(layers[l].router.kind!=Weight::NONE && !sticky_gates.apply(idx++,layers[l].router,err)) return false;
+    if(sticky_gates.has_cache_bias) {
+      if(sticky_gates.experts!=core->NE) {
+        err="sticky_gates: expected "+std::to_string(core->NE)+" experts, got "+std::to_string(sticky_gates.experts);
+        return false;
+      }
+      core->sticky_cache_bias.assign((size_t)NL*(size_t)core->NE, 0.f);
+    }
+    for(int l=0;l<NL;l++) {
+      if(layers[l].router.kind!=Weight::NONE) {
+        if(!sticky_gates.apply(idx,layers[l].router,err)) return false;
+        if(sticky_gates.has_cache_bias)
+          std::memcpy(core->sticky_cache_bias.data()+(size_t)l*(size_t)core->NE,
+                      sticky_gates.cache_bias_f32.data()+(size_t)idx*(size_t)core->NE, (size_t)core->NE*sizeof(float));
+        idx++;
+      }
+    }
+    if(sticky_gates.has_cache_bias) core->sticky_cache_bias_on=true;
     return true;
   }
   if(name=="fast_head") {  // 1: the screened head (greedy, and top-k with head_topk)
