@@ -12,6 +12,7 @@ in fast mode) and a JSON evaluation report.
 from __future__ import annotations
 
 import argparse
+from collections import OrderedDict
 import json
 import math
 import os
@@ -20,6 +21,7 @@ import sys
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple
 
+import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -717,48 +719,54 @@ def simulate_live_lru_route(
     rule: str = "softmax",
     router_bias: Optional[torch.Tensor] = None,
 ) -> Tuple[torch.Tensor, torch.Tensor, float, float]:
-    """Exact token-by-token live LRU cache rollout matching Core::route.
+    """Exact token-by-token live LRU cache rollout matching Core::route (fast CPU/NumPy path).
     logits_seq: [B, T, E]. Returns (occ_mask [B, T, E], top_idx [B, T, K], miss_rate, churn).
     """
     B, T, E = logits_seq.shape
-    occ = torch.zeros((B, T, E), dtype=torch.float32, device=logits_seq.device)
-    top_idx = torch.zeros((B, T, topk), dtype=torch.long, device=logits_seq.device)
     base_scores = logits_seq.float() if rule == "softmax" else torch.sigmoid(logits_seq.float())
     if rule != "softmax" and router_bias is not None:
         base_scores = base_scores + router_bias.float().view(1, 1, -1)
-    bias_vec = cache_bias_row.float() if cache_bias_row is not None else None
+    base_np = base_scores.cpu().numpy()
+    bias_np = cache_bias_row.float().cpu().numpy() if cache_bias_row is not None else None
 
+    occ_np = np.zeros((B, T, E), dtype=np.float32)
+    top_idx_np = np.zeros((B, T, topk), dtype=np.int64)
     misses = 0
     churn = 0
     prev_total = 0
+
     for b in range(B):
-        lru: List[int] = []
-        in_cache = torch.zeros(E, dtype=torch.bool, device=logits_seq.device)
-        prev_set = set()
+        lru: OrderedDict[int, None] = OrderedDict()
+        in_cache = np.zeros(E, dtype=bool)
+        prev_set: set[int] = set()
         for t in range(T):
-            occ[b, t, in_cache] = 1.0
-            sc = base_scores[b, t]
-            if bias_vec is not None:
-                sc = sc + occ[b, t] * bias_vec
-            cur_idx = torch.topk(sc, k=topk, dim=-1).indices
-            top_idx[b, t] = cur_idx
-            cur = cur_idx.tolist()
+            occ_np[b, t] = in_cache
+            sc = base_np[b, t]
+            if bias_np is not None:
+                sc = sc + in_cache * bias_np
+            # argpartition + sort topk descending (fast O(E + K log K))
+            cand = np.argpartition(sc, -topk)[-topk:]
+            cand = cand[np.argsort(-sc[cand], kind="stable")]
+            top_idx_np[b, t] = cand
+            cur = cand.tolist()
             cur_set = set(cur)
             if t > 0:
                 churn += len(cur_set - prev_set)
                 prev_total += len(cur_set)
             prev_set = cur_set
             for e in cur:
-                if in_cache[e]:
-                    lru.remove(e)
-                    lru.append(e)
+                if e in lru:
+                    lru.move_to_end(e)
                 else:
                     misses += 1
                     if len(lru) >= slots:
-                        ev = lru.pop(0)
+                        ev, _ = lru.popitem(last=False)
                         in_cache[ev] = False
-                    lru.append(e)
+                    lru[e] = None
                     in_cache[e] = True
+
+    occ = torch.from_numpy(occ_np).to(logits_seq.device)
+    top_idx = torch.from_numpy(top_idx_np).to(logits_seq.device)
     return occ, top_idx, misses / max(1, B * T * topk), churn / max(1, prev_total)
 
 
@@ -858,9 +866,8 @@ def eval_full_model_dmg2(
     hooks = []
     for li, (_, mod) in enumerate(routers):
         b_row = bias_le[li] if bias_le is not None else None
-        eb_mod = getattr(mod, "e_score_correction_bias", None)
 
-        def make_hook(idx: int, brow: Optional[torch.Tensor], eb: Optional[torch.Tensor]):
+        def make_hook(idx: int, brow: Optional[torch.Tensor]):
             def fn(module, inputs, output):
                 logits, scores, indices = output
                 B = max(1, cur_b[0])
@@ -868,7 +875,8 @@ def eval_full_model_dmg2(
                 E = logits.shape[-1]
                 lg_seq = logits.detach().float().view(B, T, E)
                 brow_dev = brow.to(lg_seq.device) if brow is not None else None
-                eb_dev = eb.detach().float().to(lg_seq.device) if eb is not None else None
+                eb = getattr(module, "e_score_correction_bias", None)
+                eb_dev = eb.detach().float().to(lg_seq.device) if eb is not None and eb.device.type != "meta" else None
                 _, top_idx, m_rate, c_rate = simulate_live_lru_route(
                     lg_seq, K, slots, brow_dev, rule=rule, router_bias=eb_dev
                 )
@@ -891,7 +899,7 @@ def eval_full_model_dmg2(
                 return logits, new_scores.to(scores.dtype), new_indices
             return fn
 
-        hooks.append(mod.register_forward_hook(make_hook(li, b_row, eb_mod)))
+        hooks.append(mod.register_forward_hook(make_hook(li, b_row)))
 
     new_nll = 0.0
     kl_sum = 0.0
@@ -946,7 +954,7 @@ def train_real_hf_dmg2(args: argparse.Namespace) -> int:
         raise RuntimeError(f"no MoE router modules found in {args.model}")
     print(f"[sticky-dmg2] found {nl} MoE routers (first={routers[0][0]}, last={routers[-1][0]})", flush=True)
 
-    all_ids = load_real_tokens(tok, args.n_train + args.n_test, args.seq_len)
+    all_ids = _build_token_batches(tok, args.n_train + args.n_test, args.seq_len)
     train_ids = all_ids[: args.n_train]
     test_ids = all_ids[args.n_train :]
 
@@ -954,8 +962,9 @@ def train_real_hf_dmg2(args: argparse.Namespace) -> int:
     if input_dev.type == "meta":
         input_dev = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
 
-    # Capture per-layer pre-sticky router logits on train_ids
+    # Capture per-layer pre-sticky router logits on train_ids (plus offload-safe e_score_correction_bias)
     train_lg: List[List[torch.Tensor]] = [[] for _ in range(nl)]
+    eb_list: List[Optional[torch.Tensor]] = [None] * nl
     cur_shape = [args.batch_size, args.seq_len]
     hooks = []
     for li, (_, mod) in enumerate(routers):
@@ -964,6 +973,10 @@ def train_real_hf_dmg2(args: argparse.Namespace) -> int:
                 lg = output[0] if isinstance(output, tuple) else output
                 B, T = cur_shape
                 train_lg[idx].append(lg.detach().float().view(B, T, E).cpu())
+                if eb_list[idx] is None:
+                    eb = getattr(module, "e_score_correction_bias", None)
+                    if eb is not None and eb.device.type != "meta":
+                        eb_list[idx] = eb.detach().float().cpu().clone()
             return fn
         hooks.append(mod.register_forward_hook(make_cap(li)))
 
@@ -1020,15 +1033,16 @@ def train_real_hf_dmg2(args: argparse.Namespace) -> int:
     for lam in lam_list:
         b_rows = []
         for li in range(nl):
-            eb = getattr(routers[li][1], "e_score_correction_bias", None)
-            eb_dev = eb.detach().to(dev) if eb is not None else None
+            q = (li * 4) // max(1, nl)
+            lam_eff = lam * (0.5 if (q == 0 or q == 3) else 1.25)
+            eb_dev = eb_list[li].to(dev) if eb_list[li] is not None else None
             b_rows.append(
                 train_dmg2_layer(
                     train_lg_cat[li].to(dev),
                     K=K,
                     slots=slots,
                     rule=rule,
-                    lam=lam,
+                    lam=lam_eff,
                     steps=args.steps,
                     lr=args.lr,
                     router_bias=eb_dev,

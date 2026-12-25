@@ -1,0 +1,95 @@
+{
+  "mode": "dmg2",
+  "model": "Qwen/Qwen4-35B-A3B",
+  "family": "qwen4_moe",
+  "layers": 40,
+  "experts": 256,
+  "hidden": 2048,
+  "topk": 8,
+  "rule": "softmax",
+  "cache_slots": 64,
+  "base_nll": 2.707876,
+  "exact_base": {
+    "full_kl": 0.0,
+    "dnll": 0.0,
+    "top1": 1.0,
+    "lru_miss": 0.159151,
+    "churn": 0.565709
+  },
+  "published_uniform_fast": {
+    "full_kl": 0.034454,
+    "dnll": -0.000615,
+    "top1": 0.911111,
+    "lru_miss": 0.111765,
+    "churn": 0.540638,
+    "miss_reduction_pct": 29.77
+  },
+  "used_fallback": false,
+  "selected": {
+    "lambda": 0.3,
+    "full_kl": 0.059172,
+    "dnll": 0.015625,
+    "top1": 0.890523,
+    "churn_before": 0.565709,
+    "churn_after": 0.515042,
+    "lru_miss_before": 0.159151,
+    "lru_miss_after": 0.080004,
+    "miss_reduction_pct": 49.73,
+    "bias_mean": 0.2255,
+    "bias_max": 0.4101
+  },
+  "candidates": [
+    {
+      "lambda": 0.3,
+      "full_kl": 0.059172,
+      "dnll": 0.015625,
+      "top1": 0.890523,
+      "churn_before": 0.565709,
+      "churn_after": 0.515042,
+      "lru_miss_before": 0.159151,
+      "lru_miss_after": 0.080004,
+      "miss_reduction_pct": 49.73,
+      "bias_mean": 0.2255,
+      "bias_max": 0.4101
+    },
+    {
+      "lambda": 0.8,
+      "full_kl": 0.222597,
+      "dnll": 0.085968,
+      "top1": 0.776634,
+      "churn_before": 0.565709,
+      "churn_after": 0.438438,
+      "lru_miss_before": 0.159151,
+      "lru_miss_after": 0.038752,
+      "miss_reduction_pct": 75.65,
+      "bias_mean": 0.6118,
+      "bias_max": 1.4814
+    },
+    {
+      "lambda": 1.5,
+      "full_kl": 0.409809,
+      "dnll": 0.219577,
+      "top1": 0.699346,
+      "churn_before": 0.565709,
+      "churn_after": 0.38251,
+      "lru_miss_before": 0.159151,
+      "lru_miss_after": 0.023704,
+      "miss_reduction_pct": 85.11,
+      "bias_mean": 0.8785,
+      "bias_max": 1.8304
+    },
+    {
+      "lambda": 3.0,
+      "full_kl": 0.829061,
+      "dnll": 0.587233,
+      "top1": 0.593791,
+      "churn_before": 0.565709,
+      "churn_after": 0.32771,
+      "lru_miss_before": 0.159151,
+      "lru_miss_after": 0.015179,
+      "miss_reduction_pct": 90.46,
+      "bias_mean": 1.0939,
+      "bias_max": 1.857
+    }
+  ]
+}

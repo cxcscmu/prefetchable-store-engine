@@ -1,0 +1,249 @@
+{
+  "model": "Qwen4-35B-A3B",
+  "resident": "q4",
+  "threads": 6,
+  "n": 120,
+  "sticky_gates": "sticky_q4_dmg2.bin (FineWeb-Edu 11646472, lam=0.30, full_kl=0.059172, lru_miss@64=-49.73%)",
+  "cases": {
+    "cache_6.6_code": {
+      "cache_gb": 6.6,
+      "prompt": "code",
+      "published_fast": {
+        "runs": [
+          {
+            "tok_s": 23.7827,
+            "ms_per_token": 42.0466,
+            "ms_per_token_median": 36.9259,
+            "mb_read_per_token": 44.1922,
+            "hit_rate": 0.9438,
+            "miss_rate": 0.0326,
+            "wait_ms_per_token": 2.5056,
+            "compute_ms_per_token": 37.5972
+          },
+          {
+            "tok_s": 28.8743,
+            "ms_per_token": 34.6322,
+            "ms_per_token_median": 31.4647,
+            "mb_read_per_token": 48.3408,
+            "hit_rate": 0.9547,
+            "miss_rate": 0.0242,
+            "wait_ms_per_token": 1.3594,
+            "compute_ms_per_token": 32.115
+          }
+        ],
+        "tok_s_mean": 26.33,
+        "mb_read_mean": 46.27,
+        "hit_rate_mean": 0.9492,
+        "wait_ms_mean": 1.93
+      },
+      "dmg2_fast": {
+        "runs": [
+          {
+            "tok_s": 28.9978,
+            "ms_per_token": 34.4849,
+            "ms_per_token_median": 32.8506,
+            "mb_read_per_token": 40.5938,
+            "hit_rate": 0.9608,
+            "miss_rate": 0.023,
+            "wait_ms_per_token": 1.0985,
+            "compute_ms_per_token": 32.5594
+          },
+          {
+            "tok_s": 31.5221,
+            "ms_per_token": 31.7234,
+            "ms_per_token_median": 30.2823,
+            "mb_read_per_token": 39.3299,
+            "hit_rate": 0.9575,
+            "miss_rate": 0.0233,
+            "wait_ms_per_token": 1.171,
+            "compute_ms_per_token": 29.6227
+          }
+        ],
+        "tok_s_mean": 30.26,
+        "mb_read_mean": 39.96,
+        "hit_rate_mean": 0.9591,
+        "wait_ms_mean": 1.13
+      }
+    },
+    "cache_3.0_code": {
+      "cache_gb": 3.0,
+      "prompt": "code",
+      "published_fast": {
+        "runs": [
+          {
+            "tok_s": 25.6524,
+            "ms_per_token": 38.9823,
+            "ms_per_token_median": 37.2546,
+            "mb_read_per_token": 98.7187,
+            "hit_rate": 0.8755,
+            "miss_rate": 0.0538,
+            "wait_ms_per_token": 6.1106,
+            "compute_ms_per_token": 29.1234
+          },
+          {
+            "tok_s": 24.7161,
+            "ms_per_token": 40.459,
+            "ms_per_token_median": 38.6254,
+            "mb_read_per_token": 101.871,
+            "hit_rate": 0.8763,
+            "miss_rate": 0.0552,
+            "wait_ms_per_token": 5.7112,
+            "compute_ms_per_token": 30.9922
+          }
+        ],
+        "tok_s_mean": 25.18,
+        "mb_read_mean": 100.29,
+        "hit_rate_mean": 0.8759,
+        "wait_ms_mean": 5.91
+      },
+      "dmg2_fast": {
+        "runs": [
+          {
+            "tok_s": 25.1611,
+            "ms_per_token": 39.7434,
+            "ms_per_token_median": 38.597,
+            "mb_read_per_token": 105.6776,
+            "hit_rate": 0.8827,
+            "miss_rate": 0.0483,
+            "wait_ms_per_token": 6.7793,
+            "compute_ms_per_token": 29.0789
+          },
+          {
+            "tok_s": 23.8476,
+            "ms_per_token": 41.9326,
+            "ms_per_token_median": 40.7079,
+            "mb_read_per_token": 109.4842,
+            "hit_rate": 0.8853,
+            "miss_rate": 0.0466,
+            "wait_ms_per_token": 6.8534,
+            "compute_ms_per_token": 31.1028
+          }
+        ],
+        "tok_s_mean": 24.5,
+        "mb_read_mean": 107.58,
+        "hit_rate_mean": 0.884,
+        "wait_ms_mean": 6.82
+      }
+    },
+    "cache_3.0_pitt": {
+      "cache_gb": 3.0,
+      "prompt": "pitt",
+      "published_fast": {
+        "runs": [
+          {
+            "tok_s": 25.2957,
+            "ms_per_token": 39.532,
+            "ms_per_token_median": 37.4648,
+            "mb_read_per_token": 62.5412,
+            "hit_rate": 0.9301,
+            "miss_rate": 0.0412,
+            "wait_ms_per_token": 1.9995,
+            "compute_ms_per_token": 36.0104
+          },
+          {
+            "tok_s": 25.8242,
+            "ms_per_token": 38.7229,
+            "ms_per_token_median": 37.9222,
+            "mb_read_per_token": 69.3365,
+            "hit_rate": 0.9237,
+            "miss_rate": 0.0409,
+            "wait_ms_per_token": 2.1427,
+            "compute_ms_per_token": 34.9157
+          }
+        ],
+        "tok_s_mean": 25.56,
+        "mb_read_mean": 65.94,
+        "hit_rate_mean": 0.9269,
+        "wait_ms_mean": 2.07
+      },
+      "dmg2_fast": {
+        "runs": [
+          {
+            "tok_s": 28.2255,
+            "ms_per_token": 35.4285,
+            "ms_per_token_median": 33.9361,
+            "mb_read_per_token": 70.5856,
+            "hit_rate": 0.9353,
+            "miss_rate": 0.0293,
+            "wait_ms_per_token": 2.7514,
+            "compute_ms_per_token": 30.8811
+          },
+          {
+            "tok_s": 25.2196,
+            "ms_per_token": 39.6512,
+            "ms_per_token_median": 38.2752,
+            "mb_read_per_token": 72.0725,
+            "hit_rate": 0.9505,
+            "miss_rate": 0.0224,
+            "wait_ms_per_token": 1.7342,
+            "compute_ms_per_token": 36.5735
+          }
+        ],
+        "tok_s_mean": 26.72,
+        "mb_read_mean": 71.33,
+        "hit_rate_mean": 0.9429,
+        "wait_ms_mean": 2.24
+      }
+    },
+    "cache_2.0_code": {
+      "cache_gb": 2.0,
+      "prompt": "code",
+      "published_fast": {
+        "runs": [
+          {
+            "tok_s": 20.127,
+            "ms_per_token": 49.6841,
+            "ms_per_token_median": 48.3241,
+            "mb_read_per_token": 141.9741,
+            "hit_rate": 0.7753,
+            "miss_rate": 0.0992,
+            "wait_ms_per_token": 10.0581,
+            "compute_ms_per_token": 33.9011
+          },
+          {
+            "tok_s": 21.0468,
+            "ms_per_token": 47.5127,
+            "ms_per_token_median": 46.2232,
+            "mb_read_per_token": 138.5244,
+            "hit_rate": 0.7745,
+            "miss_rate": 0.089,
+            "wait_ms_per_token": 12.6663,
+            "compute_ms_per_token": 28.8063
+          }
+        ],
+        "tok_s_mean": 20.59,
+        "mb_read_mean": 140.25,
+        "hit_rate_mean": 0.7749,
+        "wait_ms_mean": 11.36
+      },
+      "dmg2_fast": {
+        "runs": [
+          {
+            "tok_s": 20.7352,
+            "ms_per_token": 48.2269,
+            "ms_per_token_median": 47.8293,
+            "mb_read_per_token": 145.5428,
+            "hit_rate": 0.7763,
+            "miss_rate": 0.087,
+            "wait_ms_per_token": 13.0988,
+            "compute_ms_per_token": 28.9083
+          },
+          {
+            "tok_s": 20.1362,
+            "ms_per_token": 49.6614,
+            "ms_per_token_median": 48.7845,
+            "mb_read_per_token": 139.4909,
+            "hit_rate": 0.8078,
+            "miss_rate": 0.0789,
+            "wait_ms_per_token": 9.4705,
+            "compute_ms_per_token": 34.6441
+          }
+        ],
+        "tok_s_mean": 20.44,
+        "mb_read_mean": 142.52,
+        "hit_rate_mean": 0.792,
+        "wait_ms_mean": 11.28
+      }
+    }
+  }
+}
