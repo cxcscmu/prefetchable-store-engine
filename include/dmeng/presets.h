@@ -299,4 +299,7 @@ std::vector<double> draft_cost_prior(const std::string& dir);
 // (HeadSource::cost_rule) or "" (the threshold, bins and backoff of HeadSource)
 std::string draft_head_rule(const std::string& dir);
 
+// Adaptive default compute threads on macOS: min(8, max(4, p_cores + 2)) (6 on 4P M4, 8 on 8P+ Pro/Max/Ultra).
+int default_mac_threads();
+
 }  // namespace dm

@@ -390,7 +390,7 @@ dm_engine* dm_open(const char* model_dir, const dm_open_opts* opts) {
 #if TARGET_OS_IPHONE && !TARGET_OS_MACCATALYST
   co.threads = 4;  // 4 threads for the 8-bit resident on 2 P + 4 E cores (6 for a 4-bit resident)
 #else
-  co.threads = 8;
+  co.threads = default_mac_threads();
 #endif
   if (o.threads > 0) co.threads = o.threads;
   if (o.core_class == DM_CORES_PERF) {

@@ -22,6 +22,16 @@
 
 namespace dm {
 
+int default_mac_threads() {
+#if defined(__APPLE__) && !TARGET_OS_IPHONE
+  int p = 0;
+  size_t sz = sizeof(p);
+  if (sysctlbyname("hw.perflevel0.physicalcpu", &p, &sz, nullptr, 0) == 0 && p > 0)
+    return std::min(8, std::max(4, p + 2));
+#endif
+  return 8;
+}
+
 using ms::Json;
 
 // Where a key a folder's manifest leaves out comes from, in this order: the published manifest of the same family

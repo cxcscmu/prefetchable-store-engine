@@ -1,5 +1,6 @@
 // The early address: naming, recorded-routing replay and the trained routers.
 #include "dmeng/address.h"
+#include "dmeng/routing_policy.h"
 #include <cmath>
 
 #include <algorithm>
@@ -8,6 +9,14 @@
 #include <sstream>
 
 namespace dm {
+
+static bool sticky_pf_enabled() {
+  static const bool on = []() {
+    const char* p = std::getenv("DMENG_STICKY_PF");
+    return !p || std::strcmp(p, "0") != 0;
+  }();
+  return on;
+}
 
 // The routers normalise the embedding with torch RMSNorm's default eps in float32.
 constexpr float ROUTER_EPS = 1.1920929e-07f;
@@ -331,6 +340,19 @@ void Routers::finish_z(Core& c, int t, const float* pre, const float* lagr, int 
   for (int e = 0; e < NE; e++) {
     zz[e] = z[e] + (hid > 0 ? z2[e] + y.m2_b[e] : 0.f);
     idx[e] = e;
+  }
+  if (c.ns.on && sticky_pf_enabled()) {
+    const int L = c.mi.step_layer[t];
+    const RoutingPolicy rp = resolve_layer(L, c.mi.layers, c.ns, c.K);
+    const bool use_cb = c.sticky_cache_bias_on && (size_t)(L + 1) * (size_t)NE <= c.sticky_cache_bias.size();
+    if (rp.sticky_on || use_cb) {
+      const float* cb_row = use_cb ? c.sticky_cache_bias.data() + (size_t)L * (size_t)NE : nullptr;
+      const float scale = (c.mi.family == "inkling2_loop" || c.mi.family == "deepseek_v41") ? 4.0f : 1.0f;
+      for (int e = 0; e < NE; e++) {
+        const int s = c.cache.slot_of(L, e);
+        if (s >= 0 && c.cache.ready(L, s)) zz[e] += scale * (cb_row ? cb_row[e] : rp.bL);
+      }
+    }
   }
   if (single) {
     if (zlast.empty()) zlast.assign((size_t)nt * NE, 0.f);

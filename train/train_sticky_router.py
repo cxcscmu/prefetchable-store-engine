@@ -1021,6 +1021,31 @@ def train_real_hf_dmg2(args: argparse.Namespace) -> int:
         flush=True,
     )
 
+    sens_weights: List[float] = [0.5 if ((li * 4) // max(1, nl) in (0, 3)) else 1.25 for li in range(nl)]
+    block_sens_weights: Optional[List[float]] = None
+    if getattr(args, "sensitivity_weight", False):
+        n_blocks = min(8, nl)
+        beta_probe = 0.35 if rule == "softmax" else 0.12
+        block_raw: List[float] = []
+        for g in range(n_blocks):
+            l0 = (g * nl) // n_blocks
+            l1 = ((g + 1) * nl) // n_blocks
+            b_probe = torch.zeros((nl, E), dtype=torch.float32)
+            b_probe[l0:l1, :] = beta_probe
+            ev_g = eval_full_model_dmg2(model, routers, test_ids, base_logits_list, base_nll, b_probe, K, slots, rule, args.batch_size, input_dev)
+            d_miss = max(0.0, miss0 - ev_g["lru_miss"])
+            d_kl = max(1e-5, ev_g["full_kl"])
+            ratio = math.sqrt(d_miss / d_kl)
+            block_raw.append(ratio)
+        mean_r = sum(block_raw) / max(1, len(block_raw))
+        block_sens_weights = [round(max(0.35, min(2.2, r / max(1e-6, mean_r))), 4) for r in block_raw]
+        for g in range(n_blocks):
+            l0 = (g * nl) // n_blocks
+            l1 = ((g + 1) * nl) // n_blocks
+            for li in range(l0, l1):
+                sens_weights[li] = block_sens_weights[g]
+        print(f"[sticky-dmg2] sensitivity weights ({n_blocks} blocks): {block_sens_weights}", flush=True)
+
     candidates = []
     best_bias: Optional[torch.Tensor] = None
     best_score = -1e9
@@ -1033,8 +1058,7 @@ def train_real_hf_dmg2(args: argparse.Namespace) -> int:
     for lam in lam_list:
         b_rows = []
         for li in range(nl):
-            q = (li * 4) // max(1, nl)
-            lam_eff = lam * (0.5 if (q == 0 or q == 3) else 1.25)
+            lam_eff = lam * sens_weights[li]
             eb_dev = eb_list[li].to(dev) if eb_list[li] is not None else None
             b_rows.append(
                 train_dmg2_layer(
@@ -1102,6 +1126,7 @@ def train_real_hf_dmg2(args: argparse.Namespace) -> int:
         "rule": rule,
         "cache_slots": slots,
         "base_nll": round(base_nll, 6),
+        "block_sens_weights": block_sens_weights,
         "exact_base": ev_exact,
         "published_uniform_fast": ev_pub,
         "used_fallback": used_fallback,
@@ -1185,6 +1210,7 @@ def main() -> int:
     ap.add_argument("--window", type=int, default=16)
     ap.add_argument("--cache-slots", type=int, default=0)
     ap.add_argument("--max-kl", type=float, default=0.08)
+    ap.add_argument("--sensitivity-weight", action="store_true", help="Measure per-block KL sensitivity and concentrate DMG2 stickiness on KL-tolerant layers.")
     args = ap.parse_args()
 
     if args.tiny:

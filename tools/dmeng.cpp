@@ -247,7 +247,7 @@ struct Args {
   std::string prefetch = "none", mem = "mlock", res_mem = "mlock", prec = "i16", lead = "4", mode = "lossless", evict = "auto",
               plan_calib = "rank", evict_policy, router_heavy, layer_caps;
   int reader_io_low = -1;  // -1: CoreOpts' platform default
-  int n = 120, start_pos = 0, ctx = 16384, threads = 8, readers = 4, split = 1, m = 8, top_k = 0, dump_from = 0, stop_eos = -1;
+  int n = 120, start_pos = 0, ctx = 16384, threads = default_mac_threads(), readers = 4, split = 1, m = 8, top_k = 0, dump_from = 0, stop_eos = -1;
   int rt_cand = 16, router_ecache = 0, fast_head = -1, run_ahead = 0, run_ahead_depth = 1, ra_max = 0, ra_sat = 0, rd_prio = -1, rd_excl = 0, spec_max = 0, cancel = -1, name_gate = 0;
   int plan_budget = 1, plan_revoke = 1, plan_maxcand = 32;
   int bg_ranks = 0, bg_gate = 0, bg_split = 2, bg_queue = 2, bg_max = 1;

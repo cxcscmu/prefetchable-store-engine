@@ -91,7 +91,7 @@ static std::vector<int> read_ids_file(const std::string& f) {
 
 struct Args {
   std::string model, resident, family, routers;
-  int threads = 8, readers = 4, ctx = 33792, m = 8;
+  int threads = default_mac_threads(), readers = 4, ctx = 33792, m = 8;
   int kv_plan = 4096;  // positions of per-position state the automatic cache plans for at start (--kv-plan)
   double cache_gb = 5;
   std::string mem = "mlock", res_mem = "mlock";
