@@ -72,12 +72,13 @@ bool DraftSession::init(Model& M, Core& C, const std::string& model_dir, int ctx
   }
   if (!o.dflash_path.empty()) {
     if (!df.load(o.dflash_path, mi, C.pool.get(), err)) return false;
+    if (o.dflash_vocab > 0) df.vocab_limit = o.dflash_vocab;
     M.set_dflash_taps(df.tap_ids);
     df.hidden = [&M] { return M.dflash_tap(-1); };
     df.embed = [&M](int32_t t, float* e) { return M.embed_row(t, e); };
     df.head = [&M](const float* z, float* c) { return M.head_argmax(z, c); };
     df.head_n = [this, &M](const float* z, int n, int32_t* id, float* c) {  // on the CPU: head_argmax row by row, never the GPU's
-      return df.cpu_only ? M.Model::head_argmax_n(z, n, id, c) : M.head_argmax_n(z, n, id, c);
+      return df.cpu_only ? M.Model::head_argmax_n(z, n, id, c, df.vocab_limit) : M.head_argmax_n(z, n, id, c, df.vocab_limit);
     };
     df_core_ = &C;
     df.prefetch = [this, &C](int l, const int32_t* e, int k) {

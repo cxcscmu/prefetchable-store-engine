@@ -160,7 +160,8 @@ class Model {
   virtual const float* dflash_prefill_tap(int i) const { (void)i; return nullptr; }
   virtual bool embed_row(int32_t tok, float* out) const { return false; }
   virtual int head_argmax(const float* hn, float* conf) { return -1; }
-  virtual int head_argmax_n(const float* hns, int n, int32_t* out_ids, float* out_conf) {
+  virtual int head_argmax_n(const float* hns, int n, int32_t* out_ids, float* out_conf, int vocab_limit = 0) {
+    (void)vocab_limit;
     const int H = info().hidden;
     for (int i = 0; i < n; i++) {
       out_ids[i] = head_argmax(hns + (size_t)i * H, out_conf ? &out_conf[i] : nullptr);

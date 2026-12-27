@@ -13,6 +13,7 @@ namespace dm {
 struct DraftSessionOpts {
   std::string mode = "none";  // as resolved by DraftSession::resolve
   std::string dflash_path;    // likewise ("": no DFlash)
+  int dflash_vocab = 0;       // 0: full vocab; >0: prefix shortlist VO for DFlash head_argmax_n
   DraftOpts ctl;              // the controller's options; mode and lookup are set from `mode`
   bool max_explicit = false;  // ctl.max was asked for (--draft-max): kept as it is, else a DFlash file raises it to its block
   bool fixed = false;         // every source's whole draft every step (a test of the verify)

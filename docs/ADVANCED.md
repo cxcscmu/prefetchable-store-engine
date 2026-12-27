@@ -52,7 +52,7 @@ loading the model.
   `checkpoint_budget_mb`.
 - **Metal decode/verify (`--model-opt gpu_decode=-1|0|1`)**: by default (`gpu_decode=-1`), `exact` mode decodes on the lossless CPU path, while `fast` mode selects Metal only when the measured Metal-vs-CPU bandwidth probe favours GPU (`>= 120 GB/s` and `>= 1.25×` CPU). Pass `gpu_decode=1` to force Metal decode/verify (**warning:** forcing `gpu_decode=1` in `exact` mode uses half-precision Metal arithmetic and voids CPU bit-identity).
 - **Draft and verify** (greedy and sampled; the tokens are plain decoding's; see Drafting below):
-  `--draft lookup|fixed|head|both|dflash|comp`, `--dflash F` (optional `DMDF1` block-diffusion drafter), `--comp-ram 0|1`,
+  `--draft lookup|fixed|head|both|dflash|comp`, `--dflash F` (optional `DMDF1` block-diffusion drafter), `--dflash-vocab N` (`DMENG_DFLASH_VOCAB=N`, optional prefix shortlist vocab size `0=full`), `--comp-ram 0|1`,
   `--draft-max` (explicit `--draft-max` takes precedence over DFlash block width), `--draft-thr`, `--head-backoff`, `--early`, `--verify-names`, `--skeleton`, `--probe-every`,
   `--copy-free`, `--draft-cost`. Set `DMENG_DFLASH_CPU=1` (`0` keeps Metal) to force `DFlash` onto CPU instead of Metal.
   `DMENG_DFLASH_F16=1` keeps its matrices as the file's fp16 values instead of 8-bit ones (about twice the memory).

@@ -811,14 +811,15 @@ int Flash::head_argmax(const float* hn, float* conf) {
   return id;
 }
 
-int Flash::head_argmax_n(const float* hns, int n, int32_t* out_ids, float* out_conf) {
+int Flash::head_argmax_n(const float* hns, int n, int32_t* out_ids, float* out_conf, int vocab_limit) {
   if (n <= 0) return 0;
-  if (!ref && gpu_head_argmax_n(gpu, head, mi.vocab_out > 0 ? mi.vocab_out : c.V, 0.f, hns, n, out_ids, out_conf)) return n;
-  if (n == 1) {
+  int VO = mi.vocab_out > 0 ? mi.vocab_out : c.V;
+  if (vocab_limit > 0 && vocab_limit < VO) VO = vocab_limit;
+  if (!ref && gpu_head_argmax_n(gpu, head, VO, 0.f, hns, n, out_ids, out_conf)) return n;
+  if (n == 1 && VO == (mi.vocab_out > 0 ? mi.vocab_out : c.V)) {
     out_ids[0] = head_argmax(hns, out_conf);
     return out_ids[0] >= 0 ? 1 : 0;
   }
-  const int VO = mi.vocab_out > 0 ? mi.vocab_out : c.V;
   if (fast_head && !ref && VO == c.V) {
     static thread_local std::vector<XBuf> xbs;
     static thread_local std::vector<float> lg_buf;
@@ -862,7 +863,9 @@ int Flash::head_argmax_n(const float* hns, int n, int32_t* out_ids, float* out_c
     xf[i] = hns + (size_t)i * c.H;
     lo[i] = lg_buf.data() + (size_t)i * c.V;
   }
-  JobN jh = {&head, n, xq.data(), xf.data(), lo.data(), nullptr};
+  Weight hw = head;
+  if (hw.kind != Weight::AFF8S && VO < hw.rows) hw.rows = VO;
+  JobN jh = {&hw, n, xq.data(), xf.data(), lo.data(), nullptr};
   run_rows_n(*core->pool, &jh, 1, 64, ref);
   for (int i = 0; i < n; i++) {
     const float* lg = lo[i];

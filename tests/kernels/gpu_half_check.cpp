@@ -546,7 +546,8 @@ static int head_argmax_check() {
     bool big;
   } cases[] = {{"AFF8", Weight::AFF8, 4096, 4001, 512, false},   {"AFF8S", Weight::AFF8S, 4070, 4070, 512, false}, {"AFF4", Weight::AFF4, 4096, 4001, 512, false},
                {"BF16", Weight::BF16, 4096, 4001, 512, false},   {"F32", Weight::F32, 2048, 2047, 512, false},     {"MXFP8", Weight::MXFP8, 4096, 4001, 512, false},
-               {"AFF8", Weight::AFF8, 262144, 262007, 1024, true}, {"AFF8S", Weight::AFF8S, 262144, 262007, 1024, true}};
+               {"AFF8", Weight::AFF8, 262144, 262007, 1024, true}, {"AFF8S", Weight::AFF8S, 262144, 262007, 1024, true},
+               {"AFF8", Weight::AFF8, 262144, 32768, 1024, true},  {"AFF8S", Weight::AFF8S, 262144, 32768, 1024, true}};
   for (const Case& c : cases) {
     const size_t nb = (size_t)c.R * c.K * 4 + ((size_t)1 << 20);
     uint8_t* reg = region(nb);

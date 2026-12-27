@@ -201,6 +201,12 @@ bool DFlashSource::load(const std::string& path, const ModelInfo& mi, Pool* pool
   ck_rot_.resize((size_t)MAX_CTX * H); att_.resize(wh); o_.resize(wh);
   g_.resize(wi); u_.resize(wi); d_.resize(wh);
   if (has_union) ulog_.resize((size_t)block_len * n_moe * n_exp);
+  if (vocab_limit <= 0) {
+    if (const char* ev = std::getenv("DMENG_DFLASH_VOCAB"); ev && *ev) {
+      const int v = std::atoi(ev);
+      if (v > 0) vocab_limit = v;
+    }
+  }
   restart();
   backoff_ = backoff0;
   exp_len_ = block_len - 1;

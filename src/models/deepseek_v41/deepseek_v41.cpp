@@ -573,12 +573,14 @@ int Flash::head_argmax(const float* x, float* conf) {
   if(conf) *conf = (float)(1.0/zs);
   return id;
 }
-int Flash::head_argmax_n(const float* hns, int n, int32_t* out_ids, float* out_conf) {
-  if(!ref && gpu_head_argmax_n(gpu, head, mi.vocab, 0.f, hns, n, out_ids, out_conf)) {
+int Flash::head_argmax_n(const float* hns, int n, int32_t* out_ids, float* out_conf, int vocab_limit) {
+  int VO = mi.vocab;
+  if (vocab_limit > 0 && vocab_limit < VO) VO = vocab_limit;
+  if(!ref && gpu_head_argmax_n(gpu, head, VO, 0.f, hns, n, out_ids, out_conf)) {
     core->t.bytes_res+=head.bytes();
     return n;
   }
-  return Model::head_argmax_n(hns, n, out_ids, out_conf);
+  return Model::head_argmax_n(hns, n, out_ids, out_conf, vocab_limit);
 }
 void Flash::step(State& st,int32_t tok,Want want) {
   auto& s=static_cast<Sequence&>(st);

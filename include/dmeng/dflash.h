@@ -36,6 +36,7 @@ class DFlashSource : public DraftSource {
   std::function<void(int, const int32_t*, int)> prefetch;
   std::function<void()> release;  // the last batch is no longer wanted (restart())
   int union_k = 8;
+  int vocab_limit = 0;        // 0: full vocab; >0: prefix shortlist VO (DMENG_DFLASH_VOCAB / --dflash-vocab)
   bool cpu_only = env_cpu();  // run() on the CPU kernels, not Metal
   bool on_gpu = false;        // the last run() was computed by Metal
 

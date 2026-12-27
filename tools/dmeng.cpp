@@ -52,6 +52,7 @@ static const char* HELP_SHORT = R"(usage: dmeng --model DIR (--prompt TEXT | --p
   --cache-gb G|auto      Expert cache budget in GB (default auto: sized from free memory)
   --drafts 0|1           Speculative draft & verify in exact and fast mode (default: profile's)
   --dflash F             Optional DFlash block-diffusion drafter (.dmdf1.bin)
+  --dflash-vocab N       Prefix shortlist vocab size for DFlash head (0=full)
   --model-opt gpu_decode=0|1   Override hardware-adaptive Metal GPU decode (auto by default)
   --json F               Write structured run statistics JSON to F
   --help-advanced        Show all advanced engine, router, cache, and profiling flags
@@ -258,7 +259,7 @@ struct Args {
   double draft_margin = 0.05;
   double prefill_gpu_frac = 0, prefill_gpu_experts = 0;
   std::string xtok, xtok_bg, skeleton, draft_light, draft_light_dump, dflash_path, sticky_gates;
-  int draft_light_q8 = 1, draft_light_backoff = 1;
+  int draft_light_q8 = 1, draft_light_backoff = 1, dflash_vocab = 0;
   double draft_light_thr = 0;
   int verify_check = 0;
   int verify_bench = 0;  // --verify-bench R: the compute of a pass of n positions against a step, R rounds (see the help)
@@ -522,6 +523,7 @@ int main(int argc, char** argv) {
     else if (k == "--comp-ram") a.comp_ram = std::stoi(v());
     else if (k == "--draft-light") a.draft_light = v();
     else if (k == "--dflash") a.dflash_path = v();
+    else if (k == "--dflash-vocab") a.dflash_vocab = std::stoi(v());
     else if (k == "--draft-light-q8") a.draft_light_q8 = std::stoi(v());
     else if (k == "--draft-light-thr") a.draft_light_thr = std::stod(v());
     else if (k == "--draft-light-dump") a.draft_light_dump = v();
@@ -817,6 +819,7 @@ int main(int argc, char** argv) {
     DraftSessionOpts dso;
     dso.mode = a.draft;
     dso.dflash_path = a.dflash_path;
+    dso.dflash_vocab = a.dflash_vocab;
     dso.ctl.max = a.draft_max;
     dso.max_explicit = a.g.draft_max.has_value();
     dso.ctl.early = a.early;
