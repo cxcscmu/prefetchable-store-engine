@@ -214,7 +214,8 @@ See [BLUEPRINT.md](BLUEPRINT.md) for the full multi-GPU training roadmap across 
      chat, code, math, and agent-tool on-policy sequences + a `top-16k/32k` shortlist draft head (`--dflash-vocab`,
      `6.14×` faster Metal `AFF8` `head_argmax_n` at `VO=32768`). Multi-domain `DFlash v5` achieved `final_tau=4.016/8`
      (`acc0=0.5234`, `acc1=0.4961`, `acc2=0.4609`) on `Qwen/Qwen4-35B-A3B`
-     ([dflash_q4_v5_2026-12-27.json](../results/dflash_q4_v5_2026-12-27.json)) and `final_tau=3.129/8` (`acc0=0.5273`,
+     ([dflash_q4_v5_2026-12-27.json](../results/dflash_q4_v5_2026-12-27.json); union-head variant `final_tau=4.012/8`,
+     `acc0=0.5273`, [dflash_q4_v5_union_2026-12-27.json](../results/dflash_q4_v5_union_2026-12-27.json)) and `final_tau=3.129/8` (`acc0=0.5273`,
      `acc1=0.4062`, `acc2=0.3711`) on `thinkingmachines/Inkling-2-Mini`
      ([dflash_inkling_v5_2026-12-27.json](../results/dflash_inkling_v5_2026-12-27.json)).
      Unlocks `55–65 tok/s` Qwen4 M4, `15–38 tok/s` 180B, and `35–45+ tok/s` DeepSeek 510B (128 GB).

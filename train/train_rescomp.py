@@ -560,7 +560,7 @@ def load_hf(args):
         tok_kw["subfolder"] = "tokenizer-compat"  # the ids the server feeds the model (router_qwen4_moe.py)
     tok = AutoTokenizer.from_pretrained(args.model, **tok_kw)
     n_gpu = torch.cuda.device_count()
-    kw = {"experts_implementation": "grouped_mm" if n_gpu else "eager"}
+    kw = {"experts_implementation": "grouped_mm" if (n_gpu and args.family != "inkling2_loop") else "eager"}
     if n_gpu:  # headroom on every GPU for the logits and the regression
         kw.update(device_map="auto", max_memory={
             **{i: torch.cuda.mem_get_info(i)[0] - int(args.reserve_gb * 2**30) for i in range(n_gpu)}, "cpu": "1000GiB"})
