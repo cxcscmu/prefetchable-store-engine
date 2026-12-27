@@ -331,7 +331,8 @@ enum SelfCheck {
             // caches are warmer for a later arm)
             for (arm, opts) in [("default", nil), ("lever", arg("-selfcheck-lever-opts")), ("default2", nil)] as [(String, String?)] {
                 modeOverride = mode
-                optsOverride = [arg("-selfcheck-opts"), opts].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ";")
+                let docsDir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].path
+                optsOverride = [arg("-selfcheck-opts"), opts].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ";").replacingOccurrences(of: "@docs/", with: docsDir + "/")
                 await d.unload()
                 model.engineState = .idle
                 let tl = Date()

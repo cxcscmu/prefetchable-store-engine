@@ -238,10 +238,11 @@ def build_multidomain_sequences(tok, seq_len: int, n_train_seqs: int, n_eval_seq
     tr_ids, ev_ids = [], []
     wikitext_tr_toks, wikitext_ev_toks = 0, 0
     if use_wikitext:
+        import sysconfig, zlib
         from datasets import load_dataset
         for cfg_name in ("wikitext-103-raw-v1", "wikitext-2-raw-v1"):
             try:
-                for split, dst, cap in (("train", tr_ids, 16_000_000), ("test", ev_ids, 500_000)):
+                for split, dst, cap in (("train", tr_ids, 6_000_000), ("test", ev_ids, 250_000)):
                     ds = load_dataset("Salesforce/wikitext", cfg_name, split=split)
                     txt = "\n\n".join(x for x in ds["text"] if x.strip())
                     dst.extend(tok.encode(txt[:cap], add_special_tokens=False))
@@ -252,6 +253,46 @@ def build_multidomain_sequences(tok, seq_len: int, n_train_seqs: int, n_eval_seq
                 tr_ids.clear(); ev_ids.clear()
         if wikitext_tr_toks == 0:
             raise RuntimeError("WikiText failed to load — refusing to train on tiny fallback snippets")
+        # Add disjoint FineWeb-Edu stream (train vs eval via hash)
+        try:
+            fwe_tr, fwe_ev = [], []
+            for row in load_dataset("HuggingFaceFW/fineweb-edu", split="train", streaming=True):
+                txt = row.get("text") or ""
+                if len(txt) < 300:
+                    continue
+                bucket = zlib.crc32(txt[:128].encode("utf-8", errors="ignore")) % 20
+                if bucket == 0 and len(fwe_ev) < 200_000:
+                    fwe_ev.extend(tok.encode(txt, add_special_tokens=False))
+                elif bucket != 0 and len(fwe_tr) < 4_000_000:
+                    fwe_tr.extend(tok.encode(txt, add_special_tokens=False))
+                if len(fwe_tr) >= 4_000_000 and len(fwe_ev) >= 200_000:
+                    break
+            tr_ids.extend(fwe_tr)
+            ev_ids.extend(fwe_ev)
+            print(f"FineWeb-Edu added: tr_toks={len(fwe_tr)} ev_toks={len(fwe_ev)}", flush=True)
+        except Exception as e:
+            print(f"FineWeb-Edu stream skipped ({type(e).__name__}: {e})", flush=True)
+        # Add disjoint Python stdlib code split
+        root = sysconfig.get_paths()["stdlib"]
+        py_tr, py_ev = [], []
+        for d, _, fs in os.walk(root):
+            rel_d = os.path.relpath(d, root)
+            if {"site-packages", "test", "tests"} & set(rel_d.split(os.sep)):
+                continue
+            for fn in sorted(fs):
+                if not fn.endswith(".py"):
+                    continue
+                rel = os.path.join(rel_d, fn)
+                dst = py_ev if (zlib.crc32(rel.encode()) % 10 == 0) else py_tr
+                if len(dst) > (150_000 if dst is py_ev else 2_500_000):
+                    continue
+                try:
+                    dst.extend(tok.encode(open(os.path.join(root, rel), encoding="utf-8", errors="ignore").read(), add_special_tokens=False))
+                except Exception:
+                    pass
+        tr_ids.extend(py_tr)
+        ev_ids.extend(py_ev)
+        print(f"Stdlib code added: tr_toks={len(py_tr)} ev_toks={len(py_ev)}", flush=True)
     snip_once = []
     for txt in train_snips:
         snip_once.extend(tok.encode(txt, add_special_tokens=False))
@@ -335,10 +376,13 @@ def generate_onpolicy_rollouts(model, tok, prompts: list[list[int]], new_tokens:
     if not prompts:
         return []
     pad_id = tok.pad_token_id if tok.pad_token_id is not None else (tok.eos_token_id if tok.eos_token_id is not None else 0)
+    in_dev = model.get_input_embeddings().weight.device
+    if in_dev.type == "meta":
+        in_dev = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
     out_seqs = []
     with torch.no_grad():
         for i in range(0, len(prompts), batch_size):
-            inp = torch.tensor(prompts[i:i + batch_size], dtype=torch.long, device=model.device)
+            inp = torch.tensor(prompts[i:i + batch_size], dtype=torch.long, device=in_dev)
             gen = model.generate(
                 inp,
                 max_new_tokens=new_tokens,
@@ -387,9 +431,12 @@ def precompute_teacher_seqs(model, seqs, tap_ids, batch_size: int = 2,
     max_tap = max([idx for idx in tap_ids if idx >= 0], default=-1)
     can_hook = (layers_list is not None and final_norm is not None and
                 (use_final_only or n_layers > max_tap))
+    in_dev = model.get_input_embeddings().weight.device
+    if in_dev.type == "meta":
+        in_dev = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
     with torch.no_grad():
         for i in range(0, len(seqs), batch_size):
-            batch = torch.tensor(seqs[i:i + batch_size], dtype=torch.long, device=model.device)
+            batch = torch.tensor(seqs[i:i + batch_size], dtype=torch.long, device=in_dev)
             captured = {}
             handles = []
             if can_hook:
@@ -520,14 +567,45 @@ def train_hf(args):
         sys.modules.setdefault("fla", None)
     from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer
     print(f"Loading {args.model} ({args.family}) for DFlash training...", flush=True)
-    tok = AutoTokenizer.from_pretrained(args.model, trust_remote_code=True)
-    if args.family == "inkling2_loop":
+    if args.family == "qwen4_moe":
+        try:
+            tok = AutoTokenizer.from_pretrained(args.model, subfolder="tokenizer-compat", trust_remote_code=True)
+        except Exception:
+            tok = AutoTokenizer.from_pretrained(args.model, trust_remote_code=True)
+        cfg_full = AutoConfig.from_pretrained(args.model, trust_remote_code=True)
+        tcfg = getattr(cfg_full, "text_config", cfg_full)
+        from transformers.models.qwen4_moe.modeling_qwen4_moe import Qwen4MoeForCausalLM
+        n_gpu = torch.cuda.device_count()
+        if n_gpu > 0:
+            with torch.device("meta"):
+                mm = Qwen4MoeForCausalLM(tcfg)
+            dmap = {"model.embed_tokens": 0, "model.rotary_emb": 0}
+            nl = len(mm.model.layers)
+            for L, layer in enumerate(mm.model.layers):
+                g = min(n_gpu - 1, (L * n_gpu) // nl)
+                if getattr(layer, "ple", None) is not None:
+                    for n, _ in list(layer.named_parameters()) + list(layer.named_buffers()):
+                        if not n.endswith("ngram_embedding.weight"):
+                            dmap[f"model.layers.{L}.{n}"] = g
+                else:
+                    dmap[f"model.layers.{L}"] = g
+            dmap["model.hyper_connection_mixer"] = n_gpu - 1
+            dmap["lm_head"] = n_gpu - 1
+            del mm
+        else:
+            dmap = "cpu"
+        model = Qwen4MoeForCausalLM.from_pretrained(
+            args.model, config=tcfg, dtype=torch.bfloat16, device_map=dmap, trust_remote_code=True, use_kernels=False
+        )
+    elif args.family == "inkling2_loop":
+        tok = AutoTokenizer.from_pretrained(args.model, trust_remote_code=True)
         from transformers.models.inkling2_loop import modeling_inkling2_loop as mik
         cfg_full = AutoConfig.from_pretrained(args.model, trust_remote_code=True)
         model = mik.Inkling2LoopForCausalLM.from_pretrained(
             args.model, config=cfg_full.text_config, dtype=torch.bfloat16, device_map="auto", use_kernels=False
         )
     else:
+        tok = AutoTokenizer.from_pretrained(args.model, trust_remote_code=True)
         if torch.cuda.is_available() and torch.cuda.device_count() > 1:
             ng = torch.cuda.device_count()
             cap = "24GiB" if ng >= 4 else "34GiB"
