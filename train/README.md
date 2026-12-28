@@ -246,7 +246,9 @@ See [BLUEPRINT.md](BLUEPRINT.md) for the full multi-GPU training roadmap across 
      `rank=128`, `shrink=0.5`, [rescomp_inkling_r128_2026-12-27.json](../results/rescomp_inkling_r128_2026-12-27.json)
      improved held-out `fast` KL `0.106924 → 0.094055`, `top-1 0.8681 → 0.8743`; on `Qwen/Qwen4-35B-A3B`, `rank=128`,
      `shrink=1.0`, [rescomp_q4_r128_2026-12-28.json](../results/rescomp_q4_r128_2026-12-28.json) improved held-out
-     `fast` KL `0.360072 → 0.321775`, `ΔNLL +0.1466 → +0.0672`).
+     `fast` KL `0.360072 → 0.321775`, `ΔNLL +0.1466 → +0.0672`; on `Qwen/Qwen3.8-Flash-Next` (`180B`, `rank=128`,
+     `shrink=1.0`, `188.7 MB`, [rescomp_180b_r128_2026-12-28.json](../results/rescomp_180b_r128_2026-12-28.json)) improved
+     held-out `fast` KL `0.263358 → 0.247207`, `top-1 0.8142 → 0.8259`).
 4. **Multi-domain high-recall early prefetch & cross-token routers (`router_*.py`):**
    - Scale `linear_k2`, `mlp_k2_h512`, and `xtok_s47` across diverse agent/code/chat corpora to eliminate urgent
      blocking SSD reads on mobile flash (`phone-small`).
