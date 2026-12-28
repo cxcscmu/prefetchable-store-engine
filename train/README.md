@@ -217,7 +217,8 @@ See [BLUEPRINT.md](BLUEPRINT.md) for the full multi-GPU training roadmap across 
      ([dflash_q4_v5_2026-12-27.json](../results/dflash_q4_v5_2026-12-27.json); union-head variant `final_tau=4.012/8`,
      `acc0=0.5273`, [dflash_q4_v5_union_2026-12-27.json](../results/dflash_q4_v5_union_2026-12-27.json)) and `final_tau=3.129/8` (`acc0=0.5273`,
      `acc1=0.4062`, `acc2=0.3711`) on `thinkingmachines/Inkling-2-Mini`
-     ([dflash_inkling_v5_2026-12-27.json](../results/dflash_inkling_v5_2026-12-27.json)).
+     ([dflash_inkling_v5_2026-12-27.json](../results/dflash_inkling_v5_2026-12-27.json); union-head variant `final_tau=3.113/8`,
+     `acc0=0.4805`, [dflash_inkling_v5_union_2026-12-28.json](../results/dflash_inkling_v5_union_2026-12-28.json)).
      Unlocks `55–65 tok/s` Qwen4 M4, `15–38 tok/s` 180B, and `35–45+ tok/s` DeepSeek 510B (128 GB).
 2. **Cache-sticky router gates (`train_sticky_router.py`, `DMG1` / `DMG2` / `DMG2-SW`):**
    - Freeze 99.98%+ of weights (all experts, attention, embeddings) and train either `DMG1` gate weights (`W_gate`)

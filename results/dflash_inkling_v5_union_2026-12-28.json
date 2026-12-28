@@ -1,0 +1,24 @@
+{
+  "family": "inkling2_loop",
+  "model": "thinkingmachines/Inkling-2-Mini",
+  "hidden": 2304,
+  "heads": 16,
+  "inter": 3072,
+  "layers": 5,
+  "block": 8,
+  "tap_ids": [
+    0,
+    6,
+    12,
+    17,
+    23
+  ],
+  "with_union": true,
+  "n_moe": 24,
+  "n_exp": 128,
+  "final_tau": 3.113,
+  "acc0": 0.4805,
+  "acc1": 0.4023,
+  "acc2": 0.3555,
+  "bytes": 492005437
+}
