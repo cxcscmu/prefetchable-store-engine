@@ -261,9 +261,21 @@ class FastMoE:
     def _forward(self, L, hidden_states, *_, **__):
         B, T, H = hidden_states.shape
         blk, g, x = self.blocks[L], self.gates[L], hidden_states.reshape(-1, hidden_states.shape[-1])
-        if g.weight.device != x.device:
-            g.weight, g.bias = g.weight.to(x.device), None if g.bias is None else g.bias.to(x.device)
-        sc, sel = route_scores(F.linear(x.float(), g.weight) / g.temp, self.rule, bias=g.bias)
+        w_gate = _materialize(blk.gate, "weight").detach().float() if g.weight.is_meta else g.weight
+        if w_gate.device != x.device:
+            w_gate = w_gate.to(x.device)
+            if not g.weight.is_meta:
+                g.weight = w_gate
+        b_gate = g.bias
+        if b_gate is not None:
+            if b_gate.is_meta:
+                b_attr = "e_score_correction_bias" if self.family == "inkling2_loop" else "bias"
+                b_gate = _materialize(blk.gate, b_attr).detach().float()
+            if b_gate.device != x.device:
+                b_gate = b_gate.to(x.device)
+                if not g.bias.is_meta:
+                    g.bias = b_gate
+        sc, sel = route_scores(F.linear(x.float(), w_gate) / g.temp, self.rule, bias=b_gate)
         full = dep = None
         if self.mode == "full" or self.sink is not None:
             idx = sel.topk(g.k, dim=-1).indices
@@ -471,7 +483,8 @@ def run_pipeline(rt, splits, args, meta):
 
     def placed(ml):  # each layer's compensator where its layer runs
         for L, c in enumerate(ml):
-            c.to(rt.gates[L].weight.device)
+            dev = rt.gates[L].weight.device
+            c.to("cpu" if dev.type == "meta" else dev)
         return ml
 
     cand = {a: placed(scaled(a)) for a in SHRINK}
