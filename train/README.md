@@ -238,7 +238,9 @@ See [BLUEPRINT.md](BLUEPRINT.md) for the full multi-GPU training roadmap across 
      ```
 3. **Learned 2-bit progressive coarse codebook + closed-loop KL `ResComp` (`train_rescomp.py`):**
    - Replace naive bit truncation (`MXFP4_MSB2`) with learned 2-bit coarse centroids + closed-loop KL distillation of
-     `DMC1` compensators against the deployed `RoutingPolicy` and hazard cache.
+     `DMC1` compensators against the deployed `RoutingPolicy` and hazard cache (on `thinkingmachines/Inkling-2-Mini`,
+     `rank=128`, `shrink=0.5`, [rescomp_inkling_r128_2026-12-27.json](../results/rescomp_inkling_r128_2026-12-27.json)
+     improved held-out `fast` KL `0.106924 → 0.094055`, `top-1 0.8681 → 0.8743`).
 4. **Multi-domain high-recall early prefetch & cross-token routers (`router_*.py`):**
    - Scale `linear_k2`, `mlp_k2_h512`, and `xtok_s47` across diverse agent/code/chat corpora to eliminate urgent
      blocking SSD reads on mobile flash (`phone-small`).
