@@ -231,6 +231,9 @@ See [BLUEPRINT.md](BLUEPRINT.md) for the full multi-GPU training roadmap across 
        tok/s and `-34.56%` MB/tok @ `6.6 GB`; `-33.25%` to `-48.92%` MB/tok across `2.0–6.6 GB`).
      - **`thinkingmachines/Inkling-2-Mini` (`DMG2-SW`, `lam=4.0`):** `0.029047` full-model KL (`< W3_g64 0.03632`),
        `+0.019853` ΔNLL, `92.27%` top-1, **`-66.03%`** simulated LRU miss@32 ([inkling_dmg2_babel_2026-12-24.json](../results/inkling_dmg2_babel_2026-12-24.json)).
+     - **`Qwen/Qwen3.8-Flash-Next` (`180B`, `DMG2-SW`, `lam=0.65`, `49.2 KB`):** `0.08806` full-model KL
+       (`< W3_g64 0.28951`), `+0.03297` ΔNLL, `91.54%` top-1, **`-58.66%`** simulated LRU miss@64
+       ([q180b_dmg2_babel_2026-12-28.json](../results/q180b_dmg2_babel_2026-12-28.json)).
        `train_sticky_router.py` supports all 4 families (`qwen4_moe`, `inkling2_loop`, `qwen4_exp`, `deepseek_v41` with `sqrt(softplus(x))`).
      - **`DMG1` baselines:** Qwen4 `0.075927` KL / `-6.67%` miss@64 ([q4_sticky_router_babel_2026-12-24.json](../results/q4_sticky_router_babel_2026-12-24.json); live Base M4 [mac_q4_sticky_live_2026-12-24.json](../results/mac_q4_sticky_live_2026-12-24.json)); Inkling `0.028505` KL / `-19.89%` miss@32 ([inkling_sticky_router_babel_2026-12-24.json](../results/inkling_sticky_router_babel_2026-12-24.json)).
      ```bash
