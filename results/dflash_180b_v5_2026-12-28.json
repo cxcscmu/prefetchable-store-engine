@@ -16,9 +16,9 @@
   "with_union": false,
   "n_moe": 0,
   "n_exp": 0,
-  "final_tau": 1.199,
-  "acc0": 0.1641,
-  "acc1": 0.0742,
-  "acc2": 0.0664,
+  "final_tau": 1.418,
+  "acc0": 0.2852,
+  "acc1": 0.1523,
+  "acc2": 0.1211,
   "bytes": 563712061
 }

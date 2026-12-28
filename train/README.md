@@ -218,7 +218,7 @@ See [BLUEPRINT.md](BLUEPRINT.md) for the full multi-GPU training roadmap across 
      `acc0=0.5273`, [dflash_q4_v5_union_2026-12-27.json](../results/dflash_q4_v5_union_2026-12-27.json)) and `final_tau=3.129/8` (`acc0=0.5273`,
      `acc1=0.4062`, `acc2=0.3711`) on `thinkingmachines/Inkling-2-Mini`
      ([dflash_inkling_v5_2026-12-27.json](../results/dflash_inkling_v5_2026-12-27.json); union-head variant `final_tau=3.113/8`,
-     `acc0=0.4805`, [dflash_inkling_v5_union_2026-12-28.json](../results/dflash_inkling_v5_union_2026-12-28.json)), and `final_tau=1.199/8` (`acc0=0.1641`, `acc1=0.0742`, `acc2=0.0664`, `192` offline sequences, `0` rollouts) on `Qwen/Qwen3.8-Flash-Next` ([dflash_180b_v5_2026-12-28.json](../results/dflash_180b_v5_2026-12-28.json)).
+     `acc0=0.4805`, [dflash_inkling_v5_union_2026-12-28.json](../results/dflash_inkling_v5_union_2026-12-28.json)), and `final_tau=1.418/8` (`acc0=0.2852`, `acc1=0.1523`, `acc2=0.1211`, `1,024` offline sequences, `0` rollouts) on `Qwen/Qwen3.8-Flash-Next` ([dflash_180b_v5_2026-12-28.json](../results/dflash_180b_v5_2026-12-28.json)).
      Unlocks `55–65 tok/s` Qwen4 M4, `15–38 tok/s` 180B, and `35–45+ tok/s` DeepSeek 510B (128 GB).
 2. **Cache-sticky router gates (`train_sticky_router.py`, `DMG1` / `DMG2` / `DMG2-SW`):**
    - Freeze 99.98%+ of weights (all experts, attention, embeddings) and train either `DMG1` gate weights (`W_gate`)
