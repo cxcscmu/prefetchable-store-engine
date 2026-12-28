@@ -118,6 +118,20 @@ class StickyEval:
     cache_slots: int
 
 
+def _write_with_quota_fallback(path: str, write_fn) -> str:
+    """Write via write_fn(target), falling back to ~/sbatch/<basename> if EDQUOT/ENOSPC occurs."""
+    try:
+        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+        write_fn(path)
+        return path
+    except OSError as exc:
+        fb = os.path.expanduser(f"~/sbatch/{os.path.basename(path)}")
+        os.makedirs(os.path.dirname(os.path.abspath(fb)), exist_ok=True)
+        write_fn(fb)
+        print(f"[sticky] quota fallback ({exc.strerror or exc}) -> {fb}", flush=True)
+        return fb
+
+
 def write_dmg1(path: str, weights_leh: torch.Tensor, rule: str) -> None:
     """Write DMG1 binary: magic(4) + ver(u32) + L(u32) + E(u32) + H(u32) + rule(u32) + fp16[L,E,H]."""
     assert weights_leh.ndim == 3, f"expected [L, E, H], got {weights_leh.shape}"
@@ -812,8 +826,8 @@ def train_real_hf(args: argparse.Namespace) -> int:
 
     if args.out:
         w_stack = torch.stack(best_weights, dim=0)
-        write_dmg1(args.out, w_stack, rule)
-        print(f"[sticky] wrote DMG1 binary to {args.out} shape={tuple(w_stack.shape)}", flush=True)
+        out_path = _write_with_quota_fallback(args.out, lambda p: write_dmg1(p, w_stack, rule))
+        print(f"[sticky] wrote DMG1 binary to {out_path} shape={tuple(w_stack.shape)}", flush=True)
 
     summary = {
         "model": args.model,
@@ -830,10 +844,11 @@ def train_real_hf(args: argparse.Namespace) -> int:
         "candidates": candidates,
     }
     if args.report:
-        os.makedirs(os.path.dirname(os.path.abspath(args.report)), exist_ok=True)
-        with open(args.report, "w", encoding="utf-8") as f:
-            json.dump(summary, f, indent=2)
-        print(f"[sticky] wrote evaluation report to {args.report}", flush=True)
+        def _dump_rep(p: str) -> None:
+            with open(p, "w", encoding="utf-8") as f:
+                json.dump(summary, f, indent=2)
+        rep_path = _write_with_quota_fallback(args.report, _dump_rep)
+        print(f"[sticky] wrote evaluation report to {rep_path}", flush=True)
     return 0
 
 
@@ -1261,8 +1276,8 @@ def train_real_hf_dmg2(args: argparse.Namespace) -> int:
         best_rec = lowest_kl_rec
 
     if args.out:
-        write_dmg2(args.out, best_bias, rule)
-        print(f"[sticky-dmg2] wrote DMG2 binary to {args.out} shape={tuple(best_bias.shape)} bytes={os.path.getsize(args.out)}", flush=True)
+        out_path = _write_with_quota_fallback(args.out, lambda p: write_dmg2(p, best_bias, rule))
+        print(f"[sticky-dmg2] wrote DMG2 binary to {out_path} shape={tuple(best_bias.shape)} bytes={os.path.getsize(out_path)}", flush=True)
 
     summary = {
         "mode": "dmg2",
@@ -1283,10 +1298,11 @@ def train_real_hf_dmg2(args: argparse.Namespace) -> int:
         "candidates": candidates,
     }
     if args.report:
-        os.makedirs(os.path.dirname(os.path.abspath(args.report)), exist_ok=True)
-        with open(args.report, "w", encoding="utf-8") as f:
-            json.dump(summary, f, indent=2)
-        print(f"[sticky-dmg2] wrote evaluation report to {args.report}", flush=True)
+        def _dump_dmg2_rep(p: str) -> None:
+            with open(p, "w", encoding="utf-8") as f:
+                json.dump(summary, f, indent=2)
+        rep_path = _write_with_quota_fallback(args.report, _dump_dmg2_rep)
+        print(f"[sticky-dmg2] wrote evaluation report to {rep_path}", flush=True)
     return 0
 
 
