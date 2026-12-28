@@ -560,6 +560,53 @@ def eval_cached_tau(drafter, lm_w, emb_w, ev_pairs, C: int, W: int, ev_taps, ev_
     return acc_total / d, pos0_ok / d, pos1_ok / d, pos2_ok / d
 
 
+def _build_qwen4_exp_device_map(tcfg, n_gpu: int):
+    """Place Qwen4Exp layers across n_gpu GPUs (with CPU offload if needed), keeping the 102 GB PLE table on CPU."""
+    if n_gpu <= 0:
+        return "cpu"
+    import itertools
+    from transformers.models.qwen4_exp.modeling_qwen4_exp import Qwen4ExpForCausalLM
+    with torch.device("meta"):
+        mm = Qwen4ExpForCausalLM(tcfg)
+    dm = {"model.embed_tokens": 0, "model.rotary_emb": 0}
+    cap = [torch.cuda.get_device_properties(i).total_memory - (3 << 30) for i in range(n_gpu)]
+    cap[0] -= 8 << 30
+    cap[-1] -= 8 << 30
+    nbytes = lambda mod: sum(
+        t.numel() * (2 if t.is_floating_point() else t.element_size())
+        for n, t in itertools.chain(mod.named_parameters(), mod.named_buffers())
+        if not n.endswith("ngram_embedding.weight")
+    )
+    sizes = [nbytes(layer) for layer in mm.model.layers]
+    offload = (sum(sizes) > sum(cap)) or (os.environ.get("OFFLOAD", "0") == "1")
+    if offload:
+        ple_bytes = sum(s for s, layer in zip(sizes, mm.model.layers) if getattr(layer, "ple", None) is not None)
+        cap[0] = max(0, cap[0] - int(1.25 * max(sizes)) - (1 << 30) - ple_bytes)
+    share = [sum(sizes) * c / max(1, sum(cap)) for c in cap]
+    g, used = 0, 0
+    for L, layer in enumerate(mm.model.layers):
+        if offload and getattr(layer, "ple", None) is not None:
+            dev = 0
+        else:
+            while g < n_gpu - 1 and (used + sizes[L] > cap[g] or used + sizes[L] / 2 > share[g]):
+                g, used = g + 1, 0
+            if offload and used + sizes[L] > cap[g]:
+                dm[f"model.layers.{L}"] = "cpu"
+                continue
+            used += sizes[L]
+            dev = g
+        if getattr(layer, "ple", None) is not None:
+            for n, _ in itertools.chain(layer.named_parameters(), layer.named_buffers()):
+                if not n.endswith("ngram_embedding.weight"):
+                    dm[f"model.layers.{L}.{n}"] = dev
+        else:
+            dm[f"model.layers.{L}"] = dev
+    dm["model.hyper_connection_mixer"] = n_gpu - 1
+    dm["lm_head"] = n_gpu - 1
+    del mm
+    return dm
+
+
 def train_hf(args):
     if args.family == "qwen4_moe":
         import sys
@@ -604,6 +651,28 @@ def train_hf(args):
         model = mik.Inkling2LoopForCausalLM.from_pretrained(
             args.model, config=cfg_full.text_config, dtype=torch.bfloat16, device_map="auto", use_kernels=False
         )
+    elif args.family == "qwen4_exp":
+        tok = AutoTokenizer.from_pretrained(args.model, trust_remote_code=True)
+        cfg_full = AutoConfig.from_pretrained(args.model, trust_remote_code=True)
+        tcfg = getattr(cfg_full, "text_config", cfg_full)
+        from transformers.models.qwen4_exp.modeling_qwen4_exp import Qwen4ExpForCausalLM
+        dmap = _build_qwen4_exp_device_map(tcfg, torch.cuda.device_count())
+        offload = isinstance(dmap, dict) and ("cpu" in dmap.values())
+        if offload:
+            import functools
+            import accelerate
+            import transformers.integrations.accelerate as hf_acc
+            hf_acc.dispatch_model = functools.partial(
+                accelerate.dispatch_model, preload_module_classes=["Qwen4ExpTextDecoderLayer"]
+            )
+        model = Qwen4ExpForCausalLM.from_pretrained(
+            args.model, config=tcfg, dtype=torch.bfloat16, device_map=dmap,
+            experts_implementation="grouped_mm" if torch.cuda.is_available() else "eager",
+            use_kernels=False, trust_remote_code=True,
+        )
+        if offload:
+            import accelerate.utils.modeling as acc_modeling
+            acc_modeling.clear_device_cache = lambda *a, **k: None
     else:
         tok = AutoTokenizer.from_pretrained(args.model, trust_remote_code=True)
         if torch.cuda.is_available() and torch.cuda.device_count() > 1:

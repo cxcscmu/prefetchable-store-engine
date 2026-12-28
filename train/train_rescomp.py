@@ -276,7 +276,10 @@ class FastMoE:
             if self.sink is not None:
                 self.sink(L, x, full.float() - dep.float())
             if self.comps is not None:
-                dep = dep.float() + self.comps[L](x.float())
+                comp_l = self.comps[L]
+                if comp_l.g.weight.device != x.device:
+                    comp_l.to(x.device)
+                dep = dep.float() + comp_l(x.float())
         y = full if self.mode == "full" else dep
         shared = self._shared(blk, x)
         return (y if shared is None else y + shared).to(hidden_states.dtype).view(B, T, H)
@@ -562,6 +565,50 @@ def _build_qwen4_moe_device_map(mod, cfg, n_gpu: int):
     return dm
 
 
+def _build_qwen4_exp_device_map(mod, cfg, n_gpu: int):
+    """Place Qwen4Exp layers across n_gpu GPUs (with CPU offload if needed), keeping the 102 GB PLE table on CPU."""
+    import itertools
+    with torch.device("meta"):
+        mm = mod.Qwen4ExpForCausalLM(cfg)
+    dm = {"model.embed_tokens": 0, "model.rotary_emb": 0}
+    cap = [torch.cuda.get_device_properties(i).total_memory - (3 << 30) for i in range(n_gpu)]
+    cap[0] -= 8 << 30
+    cap[-1] -= 8 << 30
+    nbytes = lambda m_: sum(
+        t.numel() * (2 if t.is_floating_point() else t.element_size())
+        for n, t in itertools.chain(m_.named_parameters(), m_.named_buffers())
+        if not n.endswith("ngram_embedding.weight")
+    )
+    sizes = [nbytes(layer) for layer in mm.model.layers]
+    offload = (sum(sizes) > sum(cap)) or (os.environ.get("OFFLOAD", "0") == "1")
+    if offload:
+        ple_bytes = sum(s for s, layer in zip(sizes, mm.model.layers) if getattr(layer, "ple", None) is not None)
+        cap[0] = max(0, cap[0] - int(1.25 * max(sizes)) - (1 << 30) - ple_bytes)
+    share = [sum(sizes) * c / max(1, sum(cap)) for c in cap]
+    g, used = 0, 0
+    for L, layer in enumerate(mm.model.layers):
+        if offload and getattr(layer, "ple", None) is not None:
+            dev = 0
+        else:
+            while g < n_gpu - 1 and (used + sizes[L] > cap[g] or used + sizes[L] / 2 > share[g]):
+                g, used = g + 1, 0
+            if offload and used + sizes[L] > cap[g]:
+                dm[f"model.layers.{L}"] = "cpu"
+                continue
+            used += sizes[L]
+            dev = g
+        if getattr(layer, "ple", None) is not None:
+            for n, _ in itertools.chain(layer.named_parameters(), layer.named_buffers()):
+                if not n.endswith("ngram_embedding.weight"):
+                    dm[f"model.layers.{L}.{n}"] = dev
+        else:
+            dm[f"model.layers.{L}"] = dev
+    dm["model.hyper_connection_mixer"] = n_gpu - 1
+    dm["lm_head"] = n_gpu - 1
+    del mm
+    return dm
+
+
 # ---------------------------------------------------------------- model loading
 def load_hf(args):
     """qwen4_moe, inkling2_loop, qwen4_exp: the transformers text model"""
@@ -581,13 +628,27 @@ def load_hf(args):
     tok = AutoTokenizer.from_pretrained(args.model, **tok_kw)
     n_gpu = torch.cuda.device_count()
     kw = {"experts_implementation": "grouped_mm" if (n_gpu and args.family != "inkling2_loop") else "eager", "use_kernels": False}
+    offload = False
     if n_gpu and args.family == "qwen4_moe":
         kw["device_map"] = _build_qwen4_moe_device_map(mod, cfg, n_gpu)
+    elif n_gpu and args.family == "qwen4_exp":
+        dmap = _build_qwen4_exp_device_map(mod, cfg, n_gpu)
+        kw["device_map"] = dmap
+        offload = isinstance(dmap, dict) and ("cpu" in dmap.values())
+        if offload:
+            import accelerate
+            import transformers.integrations.accelerate as hf_acc
+            hf_acc.dispatch_model = functools.partial(
+                accelerate.dispatch_model, preload_module_classes=["Qwen4ExpTextDecoderLayer"]
+            )
     elif n_gpu:  # headroom on every GPU for the logits and the regression
         kw.update(device_map="auto", max_memory={
             **{i: torch.cuda.mem_get_info(i)[0] - int(args.reserve_gb * 2**30) for i in range(n_gpu)}, "cpu": "1000GiB"})
     model, info = getattr(mod, FAMILIES[args.family]["cls"]).from_pretrained(
         args.model, config=cfg, dtype=torch.bfloat16, output_loading_info=True, **kw)
+    if offload:
+        import accelerate.utils.modeling as acc_modeling
+        acc_modeling.clear_device_cache = lambda *a, **k: None
     bad = {k: list(v)[:8] for k, v in info.items() if v and k != "unexpected_keys"}
     if bad:
         raise SystemExit(f"load problems: {bad}")
