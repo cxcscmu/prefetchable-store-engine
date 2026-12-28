@@ -1,0 +1,145 @@
+{
+  "family": "qwen4_moe",
+  "model": "Qwen/Qwen4-35B-A3B",
+  "data": "wikitext-103-raw-v1 70%, Python 3.12 standard library 30%",
+  "format": "DMC1",
+  "layers": 40,
+  "hidden": 2048,
+  "inter": 128,
+  "routing": {
+    "w": 0.15,
+    "mass": 2.0,
+    "beta": 0.15,
+    "dynk": 0.8,
+    "slots": 24,
+    "depth": 1,
+    "unbiasw": 1,
+    "cache": "on-demand LRU per layer, no early router"
+  },
+  "train": {
+    "steps": 2000,
+    "lr": 0.001,
+    "reg": 0.01,
+    "batch_tokens": 4096,
+    "seq_len": 512,
+    "n_seqs": 256,
+    "seed": 0
+  },
+  "probe": {
+    "kl": 0.037605,
+    "top1": 0.926758
+  },
+  "explained_val_residual": [
+    0.301,
+    0.1347,
+    0.1048,
+    0.1069,
+    0.1094,
+    0.0524,
+    0.0286,
+    0.045,
+    0.0633,
+    0.0485,
+    0.0398,
+    0.0405,
+    0.0387,
+    0.0427,
+    0.1279,
+    0.0273,
+    0.0234,
+    0.0443,
+    0.1068,
+    0.015,
+    0.0236,
+    0.0255,
+    0.059,
+    0.0464,
+    0.0371,
+    0.0252,
+    0.0858,
+    0.0169,
+    0.0253,
+    0.0438,
+    0.0226,
+    0.006,
+    0.0071,
+    0.0088,
+    0.0209,
+    0.088,
+    0.0315,
+    0.0737,
+    0.099,
+    0.2106
+  ],
+  "shrink": 1.0,
+  "val": {
+    "n_seqs": 32,
+    "before": {
+      "kl": 0.364244,
+      "top1": 0.788635,
+      "nll": 1.916722,
+      "dnll": 0.166978,
+      "experts_per_token": 4.512,
+      "dropped_mass": 0.3379,
+      "reads_per_token": 0.319
+    },
+    "after_by_shrink": {
+      "1.0": {
+        "kl": 0.320539,
+        "top1": 0.797729,
+        "nll": 1.827908,
+        "dnll": 0.078164,
+        "experts_per_token": 4.514,
+        "dropped_mass": 0.3352,
+        "reads_per_token": 0.313
+      },
+      "0.5": {
+        "kl": 0.320625,
+        "top1": 0.800903,
+        "nll": 1.856319,
+        "dnll": 0.106575,
+        "experts_per_token": 4.515,
+        "dropped_mass": 0.3363,
+        "reads_per_token": 0.316
+      },
+      "0.25": {
+        "kl": 0.33291,
+        "top1": 0.797119,
+        "nll": 1.88187,
+        "dnll": 0.132126,
+        "experts_per_token": 4.516,
+        "dropped_mass": 0.3369,
+        "reads_per_token": 0.317
+      }
+    }
+  },
+  "test": {
+    "n_seqs": 32,
+    "before": {
+      "kl": 0.360072,
+      "top1": 0.780823,
+      "nll": 2.1268,
+      "dnll": 0.146556,
+      "experts_per_token": 4.538,
+      "dropped_mass": 0.3382,
+      "reads_per_token": 0.325
+    },
+    "after": {
+      "kl": 0.321775,
+      "top1": 0.787048,
+      "nll": 2.047461,
+      "dnll": 0.067216,
+      "experts_per_token": 4.541,
+      "dropped_mass": 0.3356,
+      "reads_per_token": 0.318
+    },
+    "kl_delta": -0.038297,
+    "kl_delta_se": 0.00641
+  },
+  "improved_kl": true,
+  "exported": true,
+  "reason": "held-out KL improved on validation and test",
+  "out": "/data/user_data/jalenl/paper2_unified/rescomp_q4_r128.dmc1.bin",
+  "bytes": 125829136,
+  "seconds": 744.5
+}
