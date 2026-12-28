@@ -542,6 +542,26 @@ def build_splits(tok, seq_len, n_train, n_held, code_share=0.3):
     return out
 
 
+def _build_qwen4_moe_device_map(mod, cfg, n_gpu: int):
+    """Place all transformer layers across n_gpu GPUs while keeping the 41GB PLE n-gram table on CPU."""
+    with torch.device("meta"):
+        mm = mod.Qwen4MoeForCausalLM(cfg)
+    dm = {"model.embed_tokens": 0, "model.rotary_emb": 0}
+    nl = len(mm.model.layers)
+    for L, layer in enumerate(mm.model.layers):
+        g = min(n_gpu - 1, (L * n_gpu) // nl)
+        if getattr(layer, "ple", None) is not None:
+            for n, _ in list(layer.named_parameters()) + list(layer.named_buffers()):
+                if not n.endswith("ngram_embedding.weight"):
+                    dm[f"model.layers.{L}.{n}"] = g
+        else:
+            dm[f"model.layers.{L}"] = g
+    dm["model.hyper_connection_mixer"] = n_gpu - 1
+    dm["lm_head"] = n_gpu - 1
+    del mm
+    return dm
+
+
 # ---------------------------------------------------------------- model loading
 def load_hf(args):
     """qwen4_moe, inkling2_loop, qwen4_exp: the transformers text model"""
@@ -561,7 +581,9 @@ def load_hf(args):
     tok = AutoTokenizer.from_pretrained(args.model, **tok_kw)
     n_gpu = torch.cuda.device_count()
     kw = {"experts_implementation": "grouped_mm" if (n_gpu and args.family != "inkling2_loop") else "eager", "use_kernels": False}
-    if n_gpu:  # headroom on every GPU for the logits and the regression
+    if n_gpu and args.family == "qwen4_moe":
+        kw["device_map"] = _build_qwen4_moe_device_map(mod, cfg, n_gpu)
+    elif n_gpu:  # headroom on every GPU for the logits and the regression
         kw.update(device_map="auto", max_memory={
             **{i: torch.cuda.mem_get_info(i)[0] - int(args.reserve_gb * 2**30) for i in range(n_gpu)}, "cpu": "1000GiB"})
     model, info = getattr(mod, FAMILIES[args.family]["cls"]).from_pretrained(
