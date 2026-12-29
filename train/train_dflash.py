@@ -568,14 +568,60 @@ def eval_cached_tau(drafter, lm_w, emb_w, ev_pairs, C: int, W: int, ev_taps, ev_
     return acc_total / d, pos0_ok / d, pos1_ok / d, pos2_ok / d
 
 
+class _DeepSeekDFlashTeacher(nn.Module):
+    """Adapts DeepSeekV41Bundle to the HF teacher interface used by train_dflash.py."""
+
+    def __init__(self, bundle):
+        super().__init__()
+        self._bundle = bundle
+        self.layers = bundle.model.layers
+        self.norm = bundle.model.norm
+        raw = bundle.raw_cfg
+        self.config = type(
+            "DSCfg",
+            (),
+            {
+                "hidden_size": int(raw["dim"]),
+                "num_attention_heads": int(raw.get("n_heads", 32)),
+                "num_hidden_layers": int(raw["n_layers"]),
+                "num_experts": int(raw.get("n_routed_experts", 384)),
+                "num_experts_per_tok": int(raw.get("n_activated_experts", 6)),
+            },
+        )()
+
+    def get_input_embeddings(self):
+        return self._bundle.model.embed
+
+    def get_output_embeddings(self):
+        return self._bundle.model.head
+
+    def forward(self, input_ids: torch.Tensor, **kwargs):
+        h = self._bundle.forward_backbone(input_ids, return_logits=True)
+        logits = F.linear(h.float(), self._bundle.model.head.weight.float())
+        return type("DSOut", (), {"logits": logits, "hidden_states": None, "router_logits": None})()
+
+    @torch.no_grad()
+    def generate(self, input_ids: torch.Tensor, max_new_tokens: int = 192, **kwargs):
+        cur = input_ids
+        for _ in range(max_new_tokens):
+            nxt = self.forward(cur).logits[:, -1, :].argmax(dim=-1, keepdim=True).to(cur.device)
+            cur = torch.cat([cur, nxt], dim=1)
+        return cur
+
+
 def train_hf(args):
-    if args.family == "deepseek_v41":
-        raise SystemExit(
-            "train_dflash.py: deepseek_v41 uses DeepSeek's custom FP4/FP8 inference loader "
-            "(not HF AutoModelForCausalLM); Phase 3 Sprint B adds the staged DeepSeek teacher hook."
-        )
     print(f"Loading {args.model} ({args.family}) for DFlash training...", flush=True)
-    tok, model = chf.load_hf_model_and_tok(args.family, args.model, use_kernels=False)
+    if args.family == "deepseek_v41":
+        bundle = chf.load_deepseek_v41(
+            args.model,
+            batch_size=max(args.precompute_batch_size, args.gen_batch, 1),
+            seq_len=512,
+            return_bundle=True,
+        )
+        tok = bundle.tok
+        model = _DeepSeekDFlashTeacher(bundle)
+    else:
+        tok, model = chf.load_hf_model_and_tok(args.family, args.model, use_kernels=False)
     cfg = model.config.text_config if hasattr(model.config, "text_config") else model.config
     H = cfg.hidden_size
     NH = min(16, cfg.num_attention_heads)
