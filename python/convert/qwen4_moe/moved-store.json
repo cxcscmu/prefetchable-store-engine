@@ -1,2725 +1,2405 @@
 {
-  "format": "moved-store",
-  "format_version": "1.0",
-  "family": "qwen4_moe",
-  "name": "Qwen4-35B-A3B-prefetchable-store",
-  "source": {
-    "repo": "Qwen/Qwen4-35B-A3B",
-    "revision": null,
-    "license": "apache-2.0",
-    "license_file": "LICENSE"
+ "format": "moved-store",
+ "format_version": "1.0",
+ "family": "qwen4_moe",
+ "name": "Qwen4-35B-A3B-prefetchable-store",
+ "source": {
+  "repo": "Qwen/Qwen4-35B-A3B",
+  "revision": null,
+  "license": "apache-2.0",
+  "license_file": "LICENSE"
+ },
+ "converter": {
+  "code": "python/convert/qwen4_exp/convert.py (the store, the n-gram parts and resident.safetensors)",
+  "commit": null,
+  "sha256": "bac9e79762b595f3d8391c474d0ddc21d14dd911c24c12e349fe9824a13b0752",
+  "date": null,
+  "expert_bits": 4
+ },
+ "complete": true,
+ "parts": [
+  {
+   "path": "LICENSE",
+   "bytes": 11544,
+   "sha256": "bbedc3fda3305820b977265f01b8619d87570a6739de3a5582c3464840f1e57a",
+   "role": "license",
+   "precision": "text"
   },
-  "converter": {
-    "code": "python/convert/qwen4_exp/convert.py (the store, the n-gram parts and resident.safetensors)",
-    "commit": null,
-    "sha256": null,
-    "date": null,
-    "expert_bits": 4
+  {
+   "path": "chat_template.jinja",
+   "bytes": 11897,
+   "sha256": "33d8fe1cbc49b3320af4afe54b00b9cb14dbf26745e2284fa601bbf46eb958e0",
+   "role": "chat_template",
+   "precision": "text"
   },
-  "complete": false,
-  "parts": [
-    {
-      "path": "LICENSE",
-      "bytes": null,
-      "sha256": null,
-      "role": "license",
-      "precision": "text"
-    },
-    {
-      "path": "README.md",
-      "bytes": null,
-      "sha256": null,
-      "role": "card",
-      "precision": "text"
-    },
-    {
-      "path": "chat_template.jinja",
-      "bytes": null,
-      "sha256": null,
-      "role": "chat_template",
-      "precision": "text"
-    },
-    {
-      "path": "config.json",
-      "bytes": 3831,
-      "sha256": "14f1a7430d1af641c545ad54bff3c0541994dc5a8061cd58245ff6f484a0b1ba",
-      "role": "config",
-      "precision": "text"
-    },
-    {
-      "path": "generation_config.json",
-      "bytes": null,
-      "sha256": null,
-      "role": "config",
-      "precision": "text"
-    },
-    {
-      "path": "merges.txt",
-      "bytes": null,
-      "sha256": null,
-      "role": "tokenizer",
-      "precision": "text"
-    },
-    {
-      "path": "tokenizer.json",
-      "bytes": null,
-      "sha256": null,
-      "role": "tokenizer",
-      "precision": "text"
-    },
-    {
-      "path": "tokenizer_config.json",
-      "bytes": null,
-      "sha256": null,
-      "role": "tokenizer",
-      "precision": "text"
-    },
-    {
-      "path": "vocab.json",
-      "bytes": null,
-      "sha256": null,
-      "role": "tokenizer",
-      "precision": "text"
-    },
-    {
-      "path": "README-tokenizer.md",
-      "bytes": null,
-      "sha256": null,
-      "role": "card",
-      "precision": "text"
-    },
-    {
-      "path": "tiktoken.model",
-      "bytes": null,
-      "sha256": null,
-      "role": "tokenizer",
-      "precision": "text"
-    },
-    {
-      "path": "tokenization_qwen4.py",
-      "bytes": null,
-      "sha256": null,
-      "role": "tokenizer",
-      "precision": "text"
-    },
-    {
-      "path": "encoding_qwen4.py",
-      "bytes": null,
-      "sha256": null,
-      "role": "tokenizer",
-      "precision": "text"
-    },
-    {
-      "path": "tokenizer-compat/tokenizer.json",
-      "bytes": null,
-      "sha256": null,
-      "role": "tokenizer",
-      "precision": "text"
-    },
-    {
-      "path": "tokenizer-compat/tokenizer_config.json",
-      "bytes": null,
-      "sha256": null,
-      "role": "tokenizer",
-      "precision": "text"
-    },
-    {
-      "path": "tokenizer-compat/vocab.json",
-      "bytes": null,
-      "sha256": null,
-      "role": "tokenizer",
-      "precision": "text"
-    },
-    {
-      "path": "tokenizer-compat/merges.txt",
-      "bytes": null,
-      "sha256": null,
-      "role": "tokenizer",
-      "precision": "text"
-    },
-    {
-      "path": "tokenizer-compat/chat_template.jinja",
-      "bytes": null,
-      "sha256": null,
-      "role": "chat_template",
-      "precision": "text"
-    },
-    {
-      "path": "store/meta.json",
-      "bytes": null,
-      "sha256": null,
-      "role": "meta",
-      "precision": "text"
-    },
-    {
-      "path": "ngram/meta.json",
-      "bytes": null,
-      "sha256": null,
-      "role": "meta",
-      "precision": "text"
-    },
-    {
-      "path": "resident.safetensors",
-      "bytes": null,
-      "sha256": null,
-      "role": "resident",
-      "precision": "bf16"
-    },
-    {
-      "path": "store/layer_00.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64"
-    },
-    {
-      "path": "store/layer_01.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64"
-    },
-    {
-      "path": "store/layer_02.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64"
-    },
-    {
-      "path": "store/layer_03.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64"
-    },
-    {
-      "path": "store/layer_04.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64"
-    },
-    {
-      "path": "store/layer_05.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64"
-    },
-    {
-      "path": "store/layer_06.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64"
-    },
-    {
-      "path": "store/layer_07.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64"
-    },
-    {
-      "path": "store/layer_08.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64"
-    },
-    {
-      "path": "store/layer_09.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64"
-    },
-    {
-      "path": "store/layer_10.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64"
-    },
-    {
-      "path": "store/layer_11.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64"
-    },
-    {
-      "path": "store/layer_12.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64"
-    },
-    {
-      "path": "store/layer_13.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64"
-    },
-    {
-      "path": "store/layer_14.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64"
-    },
-    {
-      "path": "store/layer_15.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64"
-    },
-    {
-      "path": "store/layer_16.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64"
-    },
-    {
-      "path": "store/layer_17.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64"
-    },
-    {
-      "path": "store/layer_18.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64"
-    },
-    {
-      "path": "store/layer_19.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64"
-    },
-    {
-      "path": "store/layer_20.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64"
-    },
-    {
-      "path": "store/layer_21.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64"
-    },
-    {
-      "path": "store/layer_22.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64"
-    },
-    {
-      "path": "store/layer_23.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64"
-    },
-    {
-      "path": "store/layer_24.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64"
-    },
-    {
-      "path": "store/layer_25.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64"
-    },
-    {
-      "path": "store/layer_26.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64"
-    },
-    {
-      "path": "store/layer_27.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64"
-    },
-    {
-      "path": "store/layer_28.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64"
-    },
-    {
-      "path": "store/layer_29.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64"
-    },
-    {
-      "path": "store/layer_30.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64"
-    },
-    {
-      "path": "store/layer_31.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64"
-    },
-    {
-      "path": "store/layer_32.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64"
-    },
-    {
-      "path": "store/layer_33.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64"
-    },
-    {
-      "path": "store/layer_34.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64"
-    },
-    {
-      "path": "store/layer_35.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64"
-    },
-    {
-      "path": "store/layer_36.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64"
-    },
-    {
-      "path": "store/layer_37.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64"
-    },
-    {
-      "path": "store/layer_38.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64"
-    },
-    {
-      "path": "store/layer_39.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64"
-    },
-    {
-      "path": "ngram/part_00.bin",
-      "bytes": 1300029120,
-      "sha256": null,
-      "role": "extra",
-      "precision": "int8_row_ngram"
-    },
-    {
-      "path": "ngram/part_01.bin",
-      "bytes": 1300029120,
-      "sha256": null,
-      "role": "extra",
-      "precision": "int8_row_ngram"
-    },
-    {
-      "path": "ngram/part_02.bin",
-      "bytes": 1300029120,
-      "sha256": null,
-      "role": "extra",
-      "precision": "int8_row_ngram"
-    },
-    {
-      "path": "ngram/part_03.bin",
-      "bytes": 1300029120,
-      "sha256": null,
-      "role": "extra",
-      "precision": "int8_row_ngram"
-    },
-    {
-      "path": "ngram/part_04.bin",
-      "bytes": 1300029120,
-      "sha256": null,
-      "role": "extra",
-      "precision": "int8_row_ngram"
-    },
-    {
-      "path": "ngram/part_05.bin",
-      "bytes": 1300029120,
-      "sha256": null,
-      "role": "extra",
-      "precision": "int8_row_ngram"
-    },
-    {
-      "path": "ngram/part_06.bin",
-      "bytes": 1300029120,
-      "sha256": null,
-      "role": "extra",
-      "precision": "int8_row_ngram"
-    },
-    {
-      "path": "ngram/part_07.bin",
-      "bytes": 1300029120,
-      "sha256": null,
-      "role": "extra",
-      "precision": "int8_row_ngram"
-    },
-    {
-      "path": "ngram/part_08.bin",
-      "bytes": 1300029120,
-      "sha256": null,
-      "role": "extra",
-      "precision": "int8_row_ngram"
-    },
-    {
-      "path": "ngram/part_09.bin",
-      "bytes": 1300029120,
-      "sha256": null,
-      "role": "extra",
-      "precision": "int8_row_ngram"
-    },
-    {
-      "path": "ngram/part_10.bin",
-      "bytes": 1300029120,
-      "sha256": null,
-      "role": "extra",
-      "precision": "int8_row_ngram"
-    },
-    {
-      "path": "ngram/part_11.bin",
-      "bytes": 1300029120,
-      "sha256": null,
-      "role": "extra",
-      "precision": "int8_row_ngram"
-    },
-    {
-      "path": "ngram/part_12.bin",
-      "bytes": 1300029120,
-      "sha256": null,
-      "role": "extra",
-      "precision": "int8_row_ngram"
-    },
-    {
-      "path": "ngram/part_13.bin",
-      "bytes": 1300029120,
-      "sha256": null,
-      "role": "extra",
-      "precision": "int8_row_ngram"
-    },
-    {
-      "path": "ngram/part_14.bin",
-      "bytes": 1300029120,
-      "sha256": null,
-      "role": "extra",
-      "precision": "int8_row_ngram"
-    },
-    {
-      "path": "ngram/part_15.bin",
-      "bytes": 1300029120,
-      "sha256": null,
-      "role": "extra",
-      "precision": "int8_row_ngram"
-    },
-    {
-      "path": "store_c3/meta.json",
-      "bytes": null,
-      "sha256": null,
-      "role": "meta",
-      "precision": "text",
-      "optional": true
-    },
-    {
-      "path": "store_c3/layer_00.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64",
-      "optional": true
-    },
-    {
-      "path": "store_c3/layer_01.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64",
-      "optional": true
-    },
-    {
-      "path": "store_c3/layer_02.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64",
-      "optional": true
-    },
-    {
-      "path": "store_c3/layer_03.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64",
-      "optional": true
-    },
-    {
-      "path": "store_c3/layer_04.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64",
-      "optional": true
-    },
-    {
-      "path": "store_c3/layer_05.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64",
-      "optional": true
-    },
-    {
-      "path": "store_c3/layer_06.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64",
-      "optional": true
-    },
-    {
-      "path": "store_c3/layer_07.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64",
-      "optional": true
-    },
-    {
-      "path": "store_c3/layer_08.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64",
-      "optional": true
-    },
-    {
-      "path": "store_c3/layer_09.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64",
-      "optional": true
-    },
-    {
-      "path": "store_c3/layer_10.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64",
-      "optional": true
-    },
-    {
-      "path": "store_c3/layer_11.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64",
-      "optional": true
-    },
-    {
-      "path": "store_c3/layer_12.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64",
-      "optional": true
-    },
-    {
-      "path": "store_c3/layer_13.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64",
-      "optional": true
-    },
-    {
-      "path": "store_c3/layer_14.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64",
-      "optional": true
-    },
-    {
-      "path": "store_c3/layer_15.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64",
-      "optional": true
-    },
-    {
-      "path": "store_c3/layer_16.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64",
-      "optional": true
-    },
-    {
-      "path": "store_c3/layer_17.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64",
-      "optional": true
-    },
-    {
-      "path": "store_c3/layer_18.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64",
-      "optional": true
-    },
-    {
-      "path": "store_c3/layer_19.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64",
-      "optional": true
-    },
-    {
-      "path": "store_c3/layer_20.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64",
-      "optional": true
-    },
-    {
-      "path": "store_c3/layer_21.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64",
-      "optional": true
-    },
-    {
-      "path": "store_c3/layer_22.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64",
-      "optional": true
-    },
-    {
-      "path": "store_c3/layer_23.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64",
-      "optional": true
-    },
-    {
-      "path": "store_c3/layer_24.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64",
-      "optional": true
-    },
-    {
-      "path": "store_c3/layer_25.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64",
-      "optional": true
-    },
-    {
-      "path": "store_c3/layer_26.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64",
-      "optional": true
-    },
-    {
-      "path": "store_c3/layer_27.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64",
-      "optional": true
-    },
-    {
-      "path": "store_c3/layer_28.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64",
-      "optional": true
-    },
-    {
-      "path": "store_c3/layer_29.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64",
-      "optional": true
-    },
-    {
-      "path": "store_c3/layer_30.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64",
-      "optional": true
-    },
-    {
-      "path": "store_c3/layer_31.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64",
-      "optional": true
-    },
-    {
-      "path": "store_c3/layer_32.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64",
-      "optional": true
-    },
-    {
-      "path": "store_c3/layer_33.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64",
-      "optional": true
-    },
-    {
-      "path": "store_c3/layer_34.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64",
-      "optional": true
-    },
-    {
-      "path": "store_c3/layer_35.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64",
-      "optional": true
-    },
-    {
-      "path": "store_c3/layer_36.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64",
-      "optional": true
-    },
-    {
-      "path": "store_c3/layer_37.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64",
-      "optional": true
-    },
-    {
-      "path": "store_c3/layer_38.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64",
-      "optional": true
-    },
-    {
-      "path": "store_c3/layer_39.bin",
-      "bytes": 452984832,
-      "sha256": null,
-      "role": "experts",
-      "precision": "aff4_g64",
-      "optional": true
-    },
-    {
-      "path": "ngram4/meta.json",
-      "bytes": null,
-      "sha256": null,
-      "role": "meta",
-      "precision": "text",
-      "optional": true
-    },
-    {
-      "path": "ngram4/part_00.bin",
-      "bytes": 680015232,
-      "sha256": null,
-      "role": "extra",
-      "precision": "aff4_row_ngram",
-      "optional": true
-    },
-    {
-      "path": "ngram4/part_01.bin",
-      "bytes": 680015232,
-      "sha256": null,
-      "role": "extra",
-      "precision": "aff4_row_ngram",
-      "optional": true
-    },
-    {
-      "path": "ngram4/part_02.bin",
-      "bytes": 680015232,
-      "sha256": null,
-      "role": "extra",
-      "precision": "aff4_row_ngram",
-      "optional": true
-    },
-    {
-      "path": "ngram4/part_03.bin",
-      "bytes": 680015232,
-      "sha256": null,
-      "role": "extra",
-      "precision": "aff4_row_ngram",
-      "optional": true
-    },
-    {
-      "path": "ngram4/part_04.bin",
-      "bytes": 680015232,
-      "sha256": null,
-      "role": "extra",
-      "precision": "aff4_row_ngram",
-      "optional": true
-    },
-    {
-      "path": "ngram4/part_05.bin",
-      "bytes": 680015232,
-      "sha256": null,
-      "role": "extra",
-      "precision": "aff4_row_ngram",
-      "optional": true
-    },
-    {
-      "path": "ngram4/part_06.bin",
-      "bytes": 680015232,
-      "sha256": null,
-      "role": "extra",
-      "precision": "aff4_row_ngram",
-      "optional": true
-    },
-    {
-      "path": "ngram4/part_07.bin",
-      "bytes": 680015232,
-      "sha256": null,
-      "role": "extra",
-      "precision": "aff4_row_ngram",
-      "optional": true
-    },
-    {
-      "path": "ngram4/part_08.bin",
-      "bytes": 680015232,
-      "sha256": null,
-      "role": "extra",
-      "precision": "aff4_row_ngram",
-      "optional": true
-    },
-    {
-      "path": "ngram4/part_09.bin",
-      "bytes": 680015232,
-      "sha256": null,
-      "role": "extra",
-      "precision": "aff4_row_ngram",
-      "optional": true
-    },
-    {
-      "path": "ngram4/part_10.bin",
-      "bytes": 680015232,
-      "sha256": null,
-      "role": "extra",
-      "precision": "aff4_row_ngram",
-      "optional": true
-    },
-    {
-      "path": "ngram4/part_11.bin",
-      "bytes": 680015232,
-      "sha256": null,
-      "role": "extra",
-      "precision": "aff4_row_ngram",
-      "optional": true
-    },
-    {
-      "path": "ngram4/part_12.bin",
-      "bytes": 680015232,
-      "sha256": null,
-      "role": "extra",
-      "precision": "aff4_row_ngram",
-      "optional": true
-    },
-    {
-      "path": "ngram4/part_13.bin",
-      "bytes": 680015232,
-      "sha256": null,
-      "role": "extra",
-      "precision": "aff4_row_ngram",
-      "optional": true
-    },
-    {
-      "path": "ngram4/part_14.bin",
-      "bytes": 680015232,
-      "sha256": null,
-      "role": "extra",
-      "precision": "aff4_row_ngram",
-      "optional": true
-    },
-    {
-      "path": "ngram4/part_15.bin",
-      "bytes": 680015232,
-      "sha256": null,
-      "role": "extra",
-      "precision": "aff4_row_ngram",
-      "optional": true
-    },
-    {
-      "path": "mtp.safetensors",
-      "bytes": null,
-      "sha256": null,
-      "role": "draft_head",
-      "precision": "bf16"
-    },
-    {
-      "path": "embeddings.safetensors",
-      "bytes": null,
-      "sha256": null,
-      "role": "embedding",
-      "precision": "bf16",
-      "optional": true,
-      "tensor": "model.language_model.embed_tokens.weight",
-      "check": "its data region equals the bytes of model.language_model.embed_tokens.weight in resident.safetensors"
+  {
+   "path": "config.json",
+   "bytes": 3831,
+   "sha256": "14f1a7430d1af641c545ad54bff3c0541994dc5a8061cd58245ff6f484a0b1ba",
+   "role": "config",
+   "precision": "text"
+  },
+  {
+   "path": "generation_config.json",
+   "bytes": 201,
+   "sha256": "fd7aeda4b1c5c23c80381ab32a06bde66a1da9a0266a3ae75eff7395c83a09fc",
+   "role": "config",
+   "precision": "text"
+  },
+  {
+   "path": "merges.txt",
+   "bytes": 3600846,
+   "sha256": "c816d8f77053cf52c4e3f7eca130460b3f6cc72c1eac31bb0251db38a86a75dd",
+   "role": "tokenizer",
+   "precision": "text"
+  },
+  {
+   "path": "tokenizer.json",
+   "bytes": 13305274,
+   "sha256": "acfb8b5f1aefe5b6705cb33f4bd82e0525efcd6c26658f26a15397696983262e",
+   "role": "tokenizer",
+   "precision": "text"
+  },
+  {
+   "path": "tokenizer_config.json",
+   "bytes": 7334,
+   "sha256": "905ca410d792e6ac350c8b3047f49ea51ab5e9a2e83f054226a68cf458112d15",
+   "role": "tokenizer",
+   "precision": "text"
+  },
+  {
+   "path": "vocab.json",
+   "bytes": 6970804,
+   "sha256": "af00aa80af1c7596b813f6f4123ffc70791aeafcf903f66dc5506cf8d93b7b42",
+   "role": "tokenizer",
+   "precision": "text"
+  },
+  {
+   "path": "README-tokenizer.md",
+   "bytes": 7431,
+   "sha256": "2470b1f6cfb53ba6315270c97cf290e8cd5458a491cc5cd5a47c64709428df75",
+   "role": "card",
+   "precision": "text"
+  },
+  {
+   "path": "tiktoken.model",
+   "bytes": 4827458,
+   "sha256": "0962a705e31bbe4a227efd28017240ad97378a5aeb16ea0fa0b818048dda7315",
+   "role": "tokenizer",
+   "precision": "text"
+  },
+  {
+   "path": "tokenization_qwen4.py",
+   "bytes": 14766,
+   "sha256": "ce4252e2cbc736892abbb28b20270c3aa72246c42699367d926de1128e6eaa18",
+   "role": "tokenizer",
+   "precision": "text"
+  },
+  {
+   "path": "encoding_qwen4.py",
+   "bytes": 32745,
+   "sha256": "65b904c1196040fce39387469b9c94a80d005a031eef441fdcdc282f2ee50ad7",
+   "role": "tokenizer",
+   "precision": "text"
+  },
+  {
+   "path": "tokenizer-compat/tokenizer.json",
+   "bytes": 13305274,
+   "sha256": "acfb8b5f1aefe5b6705cb33f4bd82e0525efcd6c26658f26a15397696983262e",
+   "role": "tokenizer",
+   "precision": "text"
+  },
+  {
+   "path": "tokenizer-compat/tokenizer_config.json",
+   "bytes": 8645,
+   "sha256": "316eca8075beddb07a7b31357de252d0a208b9e550d44ec723459e46c8dafda9",
+   "role": "tokenizer",
+   "precision": "text"
+  },
+  {
+   "path": "tokenizer-compat/vocab.json",
+   "bytes": 6970804,
+   "sha256": "af00aa80af1c7596b813f6f4123ffc70791aeafcf903f66dc5506cf8d93b7b42",
+   "role": "tokenizer",
+   "precision": "text"
+  },
+  {
+   "path": "tokenizer-compat/merges.txt",
+   "bytes": 3600846,
+   "sha256": "c816d8f77053cf52c4e3f7eca130460b3f6cc72c1eac31bb0251db38a86a75dd",
+   "role": "tokenizer",
+   "precision": "text"
+  },
+  {
+   "path": "tokenizer-compat/chat_template.jinja",
+   "bytes": 11897,
+   "sha256": "33d8fe1cbc49b3320af4afe54b00b9cb14dbf26745e2284fa601bbf46eb958e0",
+   "role": "chat_template",
+   "precision": "text"
+  },
+  {
+   "path": "store/meta.json",
+   "bytes": 889,
+   "sha256": "1c343de808977b6d07cb94591e01e4117863645d91a9a2bb929a7aa2e4192727",
+   "role": "meta",
+   "precision": "text"
+  },
+  {
+   "path": "ngram/meta.json",
+   "bytes": 1052,
+   "sha256": "f93736d65ba5ea43af5d893b1dfdf187371de9677d30e947171f46b794064450",
+   "role": "meta",
+   "precision": "text"
+  },
+  {
+   "path": "resident.safetensors",
+   "bytes": 5650830600,
+   "sha256": "c9be9beaf295fcdeb3cf97a75c25ea82df0acc32c54906e21b55cee1014109f9",
+   "role": "resident",
+   "precision": "bf16"
+  },
+  {
+   "path": "store/layer_00.bin",
+   "bytes": 452984832,
+   "sha256": "4cadbe5e872e13adf6eaa4895f1a4ab4ba09435eb3d394f34385dc92ac6f0429",
+   "role": "experts",
+   "precision": "aff4_g64"
+  },
+  {
+   "path": "store/layer_01.bin",
+   "bytes": 452984832,
+   "sha256": "c266b1b80f4ccbd9678af7a683eb012f65de669dae9ee7b264f69a9da79281f2",
+   "role": "experts",
+   "precision": "aff4_g64"
+  },
+  {
+   "path": "store/layer_02.bin",
+   "bytes": 452984832,
+   "sha256": "15b838b72b7d2507e32695e469633af3a5c920df0f08d18916b68beb4bdf3007",
+   "role": "experts",
+   "precision": "aff4_g64"
+  },
+  {
+   "path": "store/layer_03.bin",
+   "bytes": 452984832,
+   "sha256": "be7adbbd1078b2c5a33669b275688636b27d2ddaed38eec65ecc13e2ff69e89b",
+   "role": "experts",
+   "precision": "aff4_g64"
+  },
+  {
+   "path": "store/layer_04.bin",
+   "bytes": 452984832,
+   "sha256": "d6f3ca20d319e0d4614c4d0a002b67737b600f64b2be78bd68ee05c5b080e98f",
+   "role": "experts",
+   "precision": "aff4_g64"
+  },
+  {
+   "path": "store/layer_05.bin",
+   "bytes": 452984832,
+   "sha256": "1d107032395c0eac4b47266e8eab2c608229c82c7b3139e3848cc83e3ed84b80",
+   "role": "experts",
+   "precision": "aff4_g64"
+  },
+  {
+   "path": "store/layer_06.bin",
+   "bytes": 452984832,
+   "sha256": "43fea9708b697865a51215a387465a6883a8b3a35e538a6586194bfd503c60bc",
+   "role": "experts",
+   "precision": "aff4_g64"
+  },
+  {
+   "path": "store/layer_07.bin",
+   "bytes": 452984832,
+   "sha256": "f9ec6ae50ccf01fadfae6f901b938c42f496c7da09d10f728f3f1e0b88c20c48",
+   "role": "experts",
+   "precision": "aff4_g64"
+  },
+  {
+   "path": "store/layer_08.bin",
+   "bytes": 452984832,
+   "sha256": "1b6b9803fd5e9872896d8a889a3a47ae823b407ab455d1b186ae37b6a80bf276",
+   "role": "experts",
+   "precision": "aff4_g64"
+  },
+  {
+   "path": "store/layer_09.bin",
+   "bytes": 452984832,
+   "sha256": "affaee65b1f373b0a83e2b3aef579e04e0e8f83bf39d4f73b4a3151c8eed774a",
+   "role": "experts",
+   "precision": "aff4_g64"
+  },
+  {
+   "path": "store/layer_10.bin",
+   "bytes": 452984832,
+   "sha256": "506d661850aefb94e08a19470ae37fc07f93e485b34aaabe4680e36442a9b6b7",
+   "role": "experts",
+   "precision": "aff4_g64"
+  },
+  {
+   "path": "store/layer_11.bin",
+   "bytes": 452984832,
+   "sha256": "a64c69b667d9d22663119f1658dbfeaf490432722f9787eae6481e8e9e67af45",
+   "role": "experts",
+   "precision": "aff4_g64"
+  },
+  {
+   "path": "store/layer_12.bin",
+   "bytes": 452984832,
+   "sha256": "ac688db3a5f0a4677e31efd95edd80d96889f59c725861d788321469ebaea53e",
+   "role": "experts",
+   "precision": "aff4_g64"
+  },
+  {
+   "path": "store/layer_13.bin",
+   "bytes": 452984832,
+   "sha256": "9062b5b5289b3a52ba714133750bf41fea6fe4bd7d92e199036393079541a6da",
+   "role": "experts",
+   "precision": "aff4_g64"
+  },
+  {
+   "path": "store/layer_14.bin",
+   "bytes": 452984832,
+   "sha256": "2791608a5b1d321a74677955e99fca614f5ccfa587532b418d3057d2dd8fb718",
+   "role": "experts",
+   "precision": "aff4_g64"
+  },
+  {
+   "path": "store/layer_15.bin",
+   "bytes": 452984832,
+   "sha256": "4481759be452029284bbaaadc2dd12ac7f6a85430ce19dde464d0ec3c0980a36",
+   "role": "experts",
+   "precision": "aff4_g64"
+  },
+  {
+   "path": "store/layer_16.bin",
+   "bytes": 452984832,
+   "sha256": "d10f8d4ea8aa03ff5a6fa1455ad401196022fbac718a8b96fea177a218d28035",
+   "role": "experts",
+   "precision": "aff4_g64"
+  },
+  {
+   "path": "store/layer_17.bin",
+   "bytes": 452984832,
+   "sha256": "4db5235251efb601d09a64642abd1a8ef384562a2661bb29390e511ffcd9c2bd",
+   "role": "experts",
+   "precision": "aff4_g64"
+  },
+  {
+   "path": "store/layer_18.bin",
+   "bytes": 452984832,
+   "sha256": "4ccc5091d0262dbe79cc306cac5f4b633032b35cb342435cd928d5ffa2f6a91e",
+   "role": "experts",
+   "precision": "aff4_g64"
+  },
+  {
+   "path": "store/layer_19.bin",
+   "bytes": 452984832,
+   "sha256": "410c0334ca13c3dbf9d171fbd1258eb247975ac37e4baab5347ae9e594faef67",
+   "role": "experts",
+   "precision": "aff4_g64"
+  },
+  {
+   "path": "store/layer_20.bin",
+   "bytes": 452984832,
+   "sha256": "0e5c32464b9282d47e92c1bffc142dcdeee4b349d02f635af69f7813febe463b",
+   "role": "experts",
+   "precision": "aff4_g64"
+  },
+  {
+   "path": "store/layer_21.bin",
+   "bytes": 452984832,
+   "sha256": "f789df6af0ed11a182b15f1e4a9c2fd7b1b54b0595da40a636287320eb305f54",
+   "role": "experts",
+   "precision": "aff4_g64"
+  },
+  {
+   "path": "store/layer_22.bin",
+   "bytes": 452984832,
+   "sha256": "3936a30e8d7fb38e69a51b5325738b34ef6f44f6e9c3fad8a158b70236a1f898",
+   "role": "experts",
+   "precision": "aff4_g64"
+  },
+  {
+   "path": "store/layer_23.bin",
+   "bytes": 452984832,
+   "sha256": "27e3d2ad2b8f54c966daacdb78c9ecf16ea311ee8a824250b92895b8ecb28bad",
+   "role": "experts",
+   "precision": "aff4_g64"
+  },
+  {
+   "path": "store/layer_24.bin",
+   "bytes": 452984832,
+   "sha256": "3ffcf8dd4c98f12c5f04fa91c5ad77fd56efb7f3904051713f040d752bcd085d",
+   "role": "experts",
+   "precision": "aff4_g64"
+  },
+  {
+   "path": "store/layer_25.bin",
+   "bytes": 452984832,
+   "sha256": "f4af1e7de0d0974ca7f49f8471692816a3f79b70f3184f24589825379ff8df98",
+   "role": "experts",
+   "precision": "aff4_g64"
+  },
+  {
+   "path": "store/layer_26.bin",
+   "bytes": 452984832,
+   "sha256": "b95725c085eafe2fea2a206a7afc4b2b9100052aadbaa2ba5ac2c6a824c86460",
+   "role": "experts",
+   "precision": "aff4_g64"
+  },
+  {
+   "path": "store/layer_27.bin",
+   "bytes": 452984832,
+   "sha256": "e9f35f1247fe2a5ddcb6fde5e689f3b8dafc729360f062b129922a4d2ba25235",
+   "role": "experts",
+   "precision": "aff4_g64"
+  },
+  {
+   "path": "store/layer_28.bin",
+   "bytes": 452984832,
+   "sha256": "ce220932558d168cd93a49a08b4e49dcdd1f98d2763b2b9f49d5b411596eb89d",
+   "role": "experts",
+   "precision": "aff4_g64"
+  },
+  {
+   "path": "store/layer_29.bin",
+   "bytes": 452984832,
+   "sha256": "34d4d300cca49eba2bc3945a8a9bab065582486798e1e8d4b7147627ee604023",
+   "role": "experts",
+   "precision": "aff4_g64"
+  },
+  {
+   "path": "store/layer_30.bin",
+   "bytes": 452984832,
+   "sha256": "eb03357e9822c9cde43095bf5b426c2e83addeb6ef205a82f8419dbeba79d86b",
+   "role": "experts",
+   "precision": "aff4_g64"
+  },
+  {
+   "path": "store/layer_31.bin",
+   "bytes": 452984832,
+   "sha256": "0596b1dd57eab1a7d6f9e5ebc8f4e60a91de30011be5e0f222e0223e92d12fe7",
+   "role": "experts",
+   "precision": "aff4_g64"
+  },
+  {
+   "path": "store/layer_32.bin",
+   "bytes": 452984832,
+   "sha256": "30dfbd7f278f3e509004c58e280e9c2cb2b0fa6ddcd13b994599563bceb04277",
+   "role": "experts",
+   "precision": "aff4_g64"
+  },
+  {
+   "path": "store/layer_33.bin",
+   "bytes": 452984832,
+   "sha256": "70f9630568000759aae540fba7edab718052d41f142636efc1607de4a1d6016c",
+   "role": "experts",
+   "precision": "aff4_g64"
+  },
+  {
+   "path": "store/layer_34.bin",
+   "bytes": 452984832,
+   "sha256": "5ad75d9cb2278ff8e092deb303e30939b9f3641caa5c03526b17441766161298",
+   "role": "experts",
+   "precision": "aff4_g64"
+  },
+  {
+   "path": "store/layer_35.bin",
+   "bytes": 452984832,
+   "sha256": "ef74eab4cdc68b957f4b42ec71602a1267a41b2c8b4127f11bb55969016a430b",
+   "role": "experts",
+   "precision": "aff4_g64"
+  },
+  {
+   "path": "store/layer_36.bin",
+   "bytes": 452984832,
+   "sha256": "0bee17114e97520cfd9ca2ba00f25d8895927676f8d65033eb490f8ae126e2b7",
+   "role": "experts",
+   "precision": "aff4_g64"
+  },
+  {
+   "path": "store/layer_37.bin",
+   "bytes": 452984832,
+   "sha256": "39efcbfd3e4bf0deda2b95664e330af92e5a4e075946a28f1fbfa21429714b60",
+   "role": "experts",
+   "precision": "aff4_g64"
+  },
+  {
+   "path": "store/layer_38.bin",
+   "bytes": 452984832,
+   "sha256": "9ad23f89c5c4d9e99ffa89ed28afa79d5dd79207f6bea57c65da6fc7f5372df7",
+   "role": "experts",
+   "precision": "aff4_g64"
+  },
+  {
+   "path": "store/layer_39.bin",
+   "bytes": 452984832,
+   "sha256": "1f4e219db8e3a8a0c6626fbc66d2d18154277dd1bf7f012480db6d0635d11dd5",
+   "role": "experts",
+   "precision": "aff4_g64"
+  },
+  {
+   "path": "ngram/part_00.bin",
+   "bytes": 1300029120,
+   "sha256": "fd8a78f017582bade76f3e5c182e49b43f40ec3b5794aca339bd0b76bfaccc44",
+   "role": "extra",
+   "precision": "int8_row_ngram"
+  },
+  {
+   "path": "ngram/part_01.bin",
+   "bytes": 1300029120,
+   "sha256": "ac186473f2fc6b44747c22669b2be6147783e769af5f94bd7dfe76c5e445245e",
+   "role": "extra",
+   "precision": "int8_row_ngram"
+  },
+  {
+   "path": "ngram/part_02.bin",
+   "bytes": 1300029120,
+   "sha256": "546c8e9dd4fd72bf782f6a2d636d6d0ffcdb2155237608c6fb3dd2c0b2bc9841",
+   "role": "extra",
+   "precision": "int8_row_ngram"
+  },
+  {
+   "path": "ngram/part_03.bin",
+   "bytes": 1300029120,
+   "sha256": "991281e7a9f3aec1614ed7c77044b501a255e02df8e57a255f31a1dc2a8d93c5",
+   "role": "extra",
+   "precision": "int8_row_ngram"
+  },
+  {
+   "path": "ngram/part_04.bin",
+   "bytes": 1300029120,
+   "sha256": "65ceb01212bf992728cfbc25b47dd374f5879a657ee4459eb58f6d52d93d16e8",
+   "role": "extra",
+   "precision": "int8_row_ngram"
+  },
+  {
+   "path": "ngram/part_05.bin",
+   "bytes": 1300029120,
+   "sha256": "47d291c4ee3a6b87d97110268f848f8ef4ce353a960f668f1ffd0908897b2189",
+   "role": "extra",
+   "precision": "int8_row_ngram"
+  },
+  {
+   "path": "ngram/part_06.bin",
+   "bytes": 1300029120,
+   "sha256": "d2fa7a7c803c67d35ff23a5e017cc0dda9a190f0c746112593289756dcaab72d",
+   "role": "extra",
+   "precision": "int8_row_ngram"
+  },
+  {
+   "path": "ngram/part_07.bin",
+   "bytes": 1300029120,
+   "sha256": "79c724097bbad4edc62c13fccdfd3ee2d3b6256fac3e79bf3bb21d6f84313218",
+   "role": "extra",
+   "precision": "int8_row_ngram"
+  },
+  {
+   "path": "ngram/part_08.bin",
+   "bytes": 1300029120,
+   "sha256": "a8b3f1a3ef6e5bb2e40b95c13b090e924b34132a964240e0d81dcdf245b5fd1b",
+   "role": "extra",
+   "precision": "int8_row_ngram"
+  },
+  {
+   "path": "ngram/part_09.bin",
+   "bytes": 1300029120,
+   "sha256": "b6533df2fc139f881918b989bc2c5cd840fee54cda07a4b4b63fbb60cb02a716",
+   "role": "extra",
+   "precision": "int8_row_ngram"
+  },
+  {
+   "path": "ngram/part_10.bin",
+   "bytes": 1300029120,
+   "sha256": "ff4a607a7e7018a627a36036b377030341abacd10c22e4db18de16c8b1a80de2",
+   "role": "extra",
+   "precision": "int8_row_ngram"
+  },
+  {
+   "path": "ngram/part_11.bin",
+   "bytes": 1300029120,
+   "sha256": "8d862768a9e2172bd002071e8bfa828923cd746c455a51adfb53d2b0267ca6f4",
+   "role": "extra",
+   "precision": "int8_row_ngram"
+  },
+  {
+   "path": "ngram/part_12.bin",
+   "bytes": 1300029120,
+   "sha256": "bdbb9faa387b9f1be5986046d89cd9f065052388d268f44d590990c6eec25ca9",
+   "role": "extra",
+   "precision": "int8_row_ngram"
+  },
+  {
+   "path": "ngram/part_13.bin",
+   "bytes": 1300029120,
+   "sha256": "550b12bb35b9bca12ff2627f2a96943b17d45cce8abb5ac9e849b61355a12a43",
+   "role": "extra",
+   "precision": "int8_row_ngram"
+  },
+  {
+   "path": "ngram/part_14.bin",
+   "bytes": 1300029120,
+   "sha256": "92148ddbdfc81e02b5e6db074f736c71aedcf8560a5be51ba8c8efa64a21e793",
+   "role": "extra",
+   "precision": "int8_row_ngram"
+  },
+  {
+   "path": "ngram/part_15.bin",
+   "bytes": 1300029120,
+   "sha256": "34245e3b7efdb50457382ca1d19b4c467a716eb7a394f5c13ad2cfaca223b687",
+   "role": "extra",
+   "precision": "int8_row_ngram"
+  },
+  {
+   "path": "mtp.safetensors",
+   "bytes": 1717253280,
+   "sha256": "20d5865f53dcc88d0f7f8eeff401bd7ed332e560420a0b02cfbc19e3aa8cf046",
+   "role": "draft_head",
+   "precision": "bf16",
+   "optional": true
+  },
+  {
+   "path": "convert.py",
+   "bytes": 30753,
+   "sha256": "bac9e79762b595f3d8391c474d0ddc21d14dd911c24c12e349fe9824a13b0752",
+   "role": "legacy",
+   "precision": "text",
+   "optional": true
+  },
+  {
+   "path": "check.py",
+   "bytes": 9687,
+   "sha256": "08dff177bff81b148646515cf263ece018592a079ce98f10dd55738acc250b9c",
+   "role": "legacy",
+   "precision": "text",
+   "optional": true
+  },
+  {
+   "path": "check_output.txt",
+   "bytes": 1611,
+   "sha256": "3ee69ab63bc61fd07ff68b5d852739284d1ab59b322cd57c6d0f6edae62faaf5",
+   "role": "legacy",
+   "precision": "text",
+   "optional": true
+  },
+  {
+   "path": "derived/resident_q8.dmres1.c9be9beaf295.bin",
+   "bytes": 2496348160,
+   "sha256": "cc821463d125a7d443154a9d2e303edcbacb12df5405556da45cd45dbcc9618a",
+   "role": "derived",
+   "precision": "dmres1",
+   "optional": true,
+   "derived_id": "resident_q8"
+  },
+  {
+   "path": "derived/resident_q4.dmres1.c9be9beaf295.bin",
+   "bytes": 1352613888,
+   "sha256": "dc2cd129df2b98e226e74a78a9b938e38fdc37b746041b09d728d17b4d5b608a",
+   "role": "derived",
+   "precision": "dmres1",
+   "optional": true,
+   "derived_id": "resident_q4"
+  },
+  {
+   "path": "embeddings.safetensors",
+   "bytes": 1017119224,
+   "sha256": "ad07b1ef2d088290d963e403256ce13f367d221b0e42683aa3d0851c284f8e57",
+   "role": "embedding",
+   "precision": "bf16",
+   "optional": true,
+   "tensor": "model.language_model.embed_tokens.weight",
+   "check": "its data region equals the bytes of model.language_model.embed_tokens.weight in resident.safetensors"
+  },
+  {
+   "path": "routers/linear_k2.safetensors",
+   "bytes": 124111856,
+   "sha256": "84e96a118679b3159ce8551d89c9f3d910d6427dedb08c93da3bcf31f2ec63e3",
+   "role": "router",
+   "precision": "f16",
+   "optional": true
+  },
+  {
+   "path": "routers/xtok_s39_h512.safetensors",
+   "bytes": 39350304,
+   "sha256": "cd28b6d3ba3238bae62d6a8117d882d19dfd80518595588386f2b5ab4cb05dde",
+   "role": "router",
+   "precision": "f16",
+   "optional": true
+  },
+  {
+   "path": "derived/router.linear_k2.q8.dmr1.bin",
+   "bytes": 68091904,
+   "sha256": "67ef94c51f18e234e7c402c5f15798fb0148d829d6dc2710ca89f5ea5f2fb3c9",
+   "role": "derived",
+   "precision": "dmr1",
+   "optional": true
+  },
+  {
+   "path": "derived/resident_q4m.dmres1.c9be9beaf295.bin",
+   "bytes": 1688158208,
+   "sha256": "d5e0f1bb1ec762c499041199adf6ef265547007817274310ddec55b235881622",
+   "role": "derived",
+   "precision": "dmres1",
+   "optional": true
+  },
+  {
+   "path": "derived/mtp_q8.dmres1.20d5865f53dc.bin",
+   "bytes": 511442944,
+   "sha256": "5bbb864a740ba5eb46389c8e9d737b163fff932b0f736397f8952d8f087c3923",
+   "role": "derived",
+   "precision": "dmres1",
+   "optional": true
+  },
+  {
+   "path": "derived/sticky.dmg2.bin",
+   "bytes": 20508,
+   "sha256": "7224a2829c4af7cb75f0d48e68136a08cc9d8b108fc20a3bad0f556d8bba0043",
+   "role": "sticky_gates",
+   "precision": "dmg2",
+   "optional": true
+  }
+ ],
+ "model": {
+  "hidden": 2048,
+  "vocab": 248320,
+  "physical_layers": 40,
+  "steps": 40,
+  "step_layer": null,
+  "step_pass": null,
+  "layer_types": "LLLQLLLQLLLQLLLQLLLQLLLQLLLQLLLQLLLQLLLQ",
+  "layer_type_letters": {
+   "L": "Gated DeltaNet (linear attention)",
+   "Q": "sparse attention (QSA: dense up to the indexer budget, then the indexer's blocks)"
+  },
+  "hyper_connections": 4,
+  "embedding": {
+   "file": "resident.safetensors",
+   "tensor": "model.language_model.embed_tokens.weight",
+   "dtype": "bf16"
+  }
+ },
+ "experts": {
+  "layer_file": "store/layer_{L:02d}.bin",
+  "experts_per_layer": 256,
+  "top_k": 8,
+  "router": "softmax_topk_renorm",
+  "route_scale": 1.0,
+  "shared_expert": true,
+  "activation": "swiglu",
+  "page": 16384,
+  "layer_format": "aff4_g64",
+  "formats": {
+   "aff4_g64": {
+    "kind": "affine",
+    "bits": 4,
+    "group": 64,
+    "record_bytes": 1769472,
+    "record_bytes_used": 1769472,
+    "matrices": [
+     {
+      "name": "gate",
+      "shape": [
+       512,
+       2048
+      ],
+      "codes": 0,
+      "scales": 524288,
+      "biases": 557056
+     },
+     {
+      "name": "up",
+      "shape": [
+       512,
+       2048
+      ],
+      "codes": 589824,
+      "scales": 1114112,
+      "biases": 1146880
+     },
+     {
+      "name": "down",
+      "shape": [
+       2048,
+       512
+      ],
+      "codes": 1179648,
+      "scales": 1703936,
+      "biases": 1736704
+     }
+    ],
+    "code_packing": "two per byte, element 2j in the low nibble of byte j",
+    "scale_dtype": "f16",
+    "bias_dtype": "f16",
+    "dequant": "w = code * scale + bias per group of 64 along the input"
+   }
+  }
+ },
+ "resident": {
+  "file": "resident.safetensors",
+  "precision": "bf16",
+  "q8_rule": {
+   "matrices": "every 2-D linear with >= 64 outputs and inputs % 64 == 0, except the released router",
+   "quantiser": "mlx_affine",
+   "bits": 8,
+   "group": 64,
+   "input_cast": "f16",
+   "scale_dtype": "f16",
+   "keep_exact": [
+    "mlp.gate",
+    "mlp.shared_expert_gate",
+    "block_inject_weight",
+    "linear_attn.in_proj_a",
+    "linear_attn.in_proj_b"
+   ],
+   "embedding": "not copied: one bf16 row per token is read from resident.safetensors (or embeddings.safetensors)"
+  }
+ },
+ "routers": [
+  {
+   "id": "linear_k2",
+   "path": "routers/linear_k2.safetensors",
+   "bytes": 124111856,
+   "sha256": "84e96a118679b3159ce8551d89c9f3d910d6427dedb08c93da3bcf31f2ec63e3",
+   "default": true,
+   "form": "linear",
+   "lag": 2,
+   "steps": 40
+  }
+ ],
+ "extras": {
+  "ngram": {
+   "required": true,
+   "files": "ngram/part_{P:02d}.bin",
+   "parts": 16,
+   "rows": 160003584,
+   "rows_per_part": 10000224,
+   "dim": 128,
+   "bytes_per_row": 130,
+   "precision": "int8_row_ngram",
+   "layout": "per row: f16 scale (2 B) | int8 codes [dim]; x = code * scale",
+   "row_of": "the n-gram hash of the token and its two predecessors (transformers Qwen4ExpTextNGramEmbedding): shard-concatenated row id (ngram/meta.json source)",
+   "rows_per_token": 16,
+   "layer": 1,
+   "read": "by token id at the start of each step, ahead of the PLE layer (the rows depend on the ids only)",
+   "hash_constants": "in resident.safetensors (.ple.ple_embedding. tensors); the engine recomputes them and compares",
+   "meta": "ngram/meta.json"
+  },
+  "draft_head": {
+   "file": "mtp.safetensors",
+   "kind": "mtp",
+   "layers": 1,
+   "layout": "the release's mtp.* tensors as released (bf16): fc_embedding, fc_hidden, pre_fc_norm_embedding [H], pre_fc_norm_hidden [HC H], one QSA decoder layer with hyper-connections and its own MoE (256 experts, fused as the main layers'), the final hyper-connection mixer; the output head is the model's",
+   "engine": "not read by this engine yet: no profile declares drafts.head"
+  },
+  "vision": null
+ },
+ "derived": [
+  {
+   "id": "resident_q8",
+   "from": [
+    "resident.safetensors"
+   ],
+   "engine_format": "dmres1",
+   "sha256": "cc821463d125a7d443154a9d2e303edcbacb12df5405556da45cd45dbcc9618a",
+   "path": "derived/resident_q8.dmres1.c9be9beaf295.bin",
+   "bytes": 2496348160
+  },
+  {
+   "id": "resident_q4",
+   "from": [
+    "resident.safetensors"
+   ],
+   "engine_format": "dmres1",
+   "bits": 4,
+   "sha256": "dc2cd129df2b98e226e74a78a9b938e38fdc37b746041b09d728d17b4d5b608a",
+   "variant_of": "resident_q8",
+   "optional": true,
+   "for": "memory-limited iPhones (the phone-small profile) only; tokens differ from the 8-bit set",
+   "made_by": "ms_derive resident DIR --bits 4 --from-calibrated FILE (a calibrated 4-bit export: not made yet); until then ms_derive resident DIR --bits 4 (the plain 4-bit set, the same tensors, size and layout)",
+   "path": "derived/resident_q4.dmres1.c9be9beaf295.bin",
+   "bytes": 1352613888
+  },
+  {
+   "id": "embeddings",
+   "from": [
+    "resident.safetensors"
+   ],
+   "engine_format": "safetensors",
+   "path": "embeddings.safetensors",
+   "bytes": 1017119224,
+   "sha256": "ad07b1ef2d088290d963e403256ce13f367d221b0e42683aa3d0851c284f8e57",
+   "made_by": "the embed_tokens table of resident.safetensors as its own safetensors file (ms_derive embeddings DIR --out FILE)"
+  },
+  {
+   "id": "resident_q4m",
+   "from": [
+    "resident.safetensors"
+   ],
+   "engine_format": "dmres1",
+   "bits": 4,
+   "rule": "resident.mixed_rule",
+   "optional": true,
+   "path": "derived/resident_q4m.dmres1.c9be9beaf295.bin",
+   "bytes": 1688158208,
+   "sha256": "d5e0f1bb1ec762c499041199adf6ef265547007817274310ddec55b235881622"
+  },
+  {
+   "id": "mtp_q8",
+   "from": [
+    "mtp.safetensors"
+   ],
+   "engine_format": "dmres1",
+   "optional": true,
+   "path": "derived/mtp_q8.dmres1.20d5865f53dc.bin",
+   "bytes": 511442944,
+   "sha256": "5bbb864a740ba5eb46389c8e9d737b163fff932b0f736397f8952d8f087c3923"
+  },
+  {
+   "id": "router.linear_k2.q8",
+   "from": [
+    "routers/linear_k2.safetensors"
+   ],
+   "engine_format": "dmr1",
+   "optional": true,
+   "path": "derived/router.linear_k2.q8.dmr1.bin",
+   "bytes": 68091904,
+   "sha256": "67ef94c51f18e234e7c402c5f15798fb0148d829d6dc2710ca89f5ea5f2fb3c9"
+  },
+  {
+   "id": "sticky_gates",
+   "engine_format": "dmg2",
+   "optional": true,
+   "path": "derived/sticky.dmg2.bin",
+   "bytes": 20508,
+   "sha256": "7224a2829c4af7cb75f0d48e68136a08cc9d8b108fc20a3bad0f556d8bba0043"
+  }
+ ],
+ "legacy": [
+  "convert.py",
+  "check.py",
+  "check_output.txt"
+ ],
+ "pending": [
+  {
+   "id": "mlp_k1_h512",
+   "path": "routers/mlp_k1_h512.safetensors",
+   "default": false,
+   "form": "mlp",
+   "lag": 1,
+   "hidden": 512,
+   "index": "layer",
+   "targets": 40,
+   "features": {
+    "inputs": [
+     "emb",
+     "h_prev",
+     "h_lag"
+    ],
+    "layout": "x = [rmsnorm(emb) * emb_norm.weight, h_prev, h_lag]; h_lag absent for targets t < lag",
+    "emb": "the embed_tokens row of the token (bf16 widened to f32)",
+    "h": "the MLP hyper-connection's mixed output (the MoE block input); h_prev at target t for the previous token (zero at position 0), h_lag at target t - lag for this token",
+    "rms_eps": 1.1920929e-07,
+    "activation": "gelu_erf",
+    "output": "z = lin.weight @ x + lin.bias [+ mlp.2.weight @ gelu(mlp.0.weight @ x + mlp.0.bias) + mlp.2.bias]; the top m of z name the experts of target t"
+   },
+   "dtypes": "matrices f16, vectors (emb_norm, biases) f32",
+   "status": "to be trained (train/README.md, A router for a new model); train/export_routers.py container qwen4_moe writes the file"
+  },
+  {
+   "id": "mlp_k2_h512",
+   "path": "routers/mlp_k2_h512.safetensors",
+   "default": false,
+   "form": "mlp",
+   "lag": 2,
+   "hidden": 512,
+   "index": "layer",
+   "targets": 40,
+   "features": {
+    "inputs": [
+     "emb",
+     "h_prev",
+     "h_lag"
+    ],
+    "layout": "x = [rmsnorm(emb) * emb_norm.weight, h_prev, h_lag]; h_lag absent for targets t < lag",
+    "emb": "the embed_tokens row of the token (bf16 widened to f32)",
+    "h": "the MLP hyper-connection's mixed output (the MoE block input); h_prev at target t for the previous token (zero at position 0), h_lag at target t - lag for this token",
+    "rms_eps": 1.1920929e-07,
+    "activation": "gelu_erf",
+    "output": "z = lin.weight @ x + lin.bias [+ mlp.2.weight @ gelu(mlp.0.weight @ x + mlp.0.bias) + mlp.2.bias]; the top m of z name the experts of target t"
+   },
+   "dtypes": "matrices f16, vectors (emb_norm, biases) f32",
+   "status": "to be trained (train/README.md, A router for a new model); train/export_routers.py container qwen4_moe writes the file"
+  },
+  {
+   "id": "mlp_k3_h512",
+   "path": "routers/mlp_k3_h512.safetensors",
+   "default": false,
+   "form": "mlp",
+   "lag": 3,
+   "hidden": 512,
+   "index": "layer",
+   "targets": 40,
+   "features": {
+    "inputs": [
+     "emb",
+     "h_prev",
+     "h_lag"
+    ],
+    "layout": "x = [rmsnorm(emb) * emb_norm.weight, h_prev, h_lag]; h_lag absent for targets t < lag",
+    "emb": "the embed_tokens row of the token (bf16 widened to f32)",
+    "h": "the MLP hyper-connection's mixed output (the MoE block input); h_prev at target t for the previous token (zero at position 0), h_lag at target t - lag for this token",
+    "rms_eps": 1.1920929e-07,
+    "activation": "gelu_erf",
+    "output": "z = lin.weight @ x + lin.bias [+ mlp.2.weight @ gelu(mlp.0.weight @ x + mlp.0.bias) + mlp.2.bias]; the top m of z name the experts of target t"
+   },
+   "dtypes": "matrices f16, vectors (emb_norm, biases) f32",
+   "status": "to be trained (train/README.md, A router for a new model); train/export_routers.py container qwen4_moe writes the file"
+  },
+  {
+   "id": "mlp_k4_h512",
+   "path": "routers/mlp_k4_h512.safetensors",
+   "default": false,
+   "form": "mlp",
+   "lag": 4,
+   "hidden": 512,
+   "index": "layer",
+   "targets": 40,
+   "features": {
+    "inputs": [
+     "emb",
+     "h_prev",
+     "h_lag"
+    ],
+    "layout": "x = [rmsnorm(emb) * emb_norm.weight, h_prev, h_lag]; h_lag absent for targets t < lag",
+    "emb": "the embed_tokens row of the token (bf16 widened to f32)",
+    "h": "the MLP hyper-connection's mixed output (the MoE block input); h_prev at target t for the previous token (zero at position 0), h_lag at target t - lag for this token",
+    "rms_eps": 1.1920929e-07,
+    "activation": "gelu_erf",
+    "output": "z = lin.weight @ x + lin.bias [+ mlp.2.weight @ gelu(mlp.0.weight @ x + mlp.0.bias) + mlp.2.bias]; the top m of z name the experts of target t"
+   },
+   "dtypes": "matrices f16, vectors (emb_norm, biases) f32",
+   "status": "to be trained (train/README.md, A router for a new model); train/export_routers.py container qwen4_moe writes the file"
+  },
+  {
+   "id": "linear_k1",
+   "path": "routers/linear_k1.safetensors",
+   "default": false,
+   "form": "linear",
+   "lag": 1,
+   "hidden": 0,
+   "index": "layer",
+   "targets": 40,
+   "features": {
+    "inputs": [
+     "emb",
+     "h_prev",
+     "h_lag"
+    ],
+    "layout": "x = [rmsnorm(emb) * emb_norm.weight, h_prev, h_lag]; h_lag absent for targets t < lag",
+    "emb": "the embed_tokens row of the token (bf16 widened to f32)",
+    "h": "the MLP hyper-connection's mixed output (the MoE block input); h_prev at target t for the previous token (zero at position 0), h_lag at target t - lag for this token",
+    "rms_eps": 1.1920929e-07,
+    "activation": "gelu_erf",
+    "output": "z = lin.weight @ x + lin.bias [+ mlp.2.weight @ gelu(mlp.0.weight @ x + mlp.0.bias) + mlp.2.bias]; the top m of z name the experts of target t"
+   },
+   "dtypes": "matrices f16, vectors (emb_norm, biases) f32",
+   "status": "to be trained (train/README.md, A router for a new model); train/export_routers.py container qwen4_moe writes the file"
+  },
+  {
+   "id": "linear_k2",
+   "path": "routers/linear_k2.safetensors",
+   "default": true,
+   "form": "linear",
+   "lag": 2,
+   "hidden": 0,
+   "index": "layer",
+   "targets": 40,
+   "features": {
+    "inputs": [
+     "emb",
+     "h_prev",
+     "h_lag"
+    ],
+    "layout": "x = [rmsnorm(emb) * emb_norm.weight, h_prev, h_lag]; h_lag absent for targets t < lag",
+    "emb": "the embed_tokens row of the token (bf16 widened to f32)",
+    "h": "the MLP hyper-connection's mixed output (the MoE block input); h_prev at target t for the previous token (zero at position 0), h_lag at target t - lag for this token",
+    "rms_eps": 1.1920929e-07,
+    "activation": "gelu_erf",
+    "output": "z = lin.weight @ x + lin.bias [+ mlp.2.weight @ gelu(mlp.0.weight @ x + mlp.0.bias) + mlp.2.bias]; the top m of z name the experts of target t"
+   },
+   "dtypes": "matrices f16, vectors (emb_norm, biases) f32",
+   "status": "to be trained (train/README.md, A router for a new model); train/export_routers.py container qwen4_moe writes the file"
+  },
+  {
+   "id": "linear_k3",
+   "path": "routers/linear_k3.safetensors",
+   "default": false,
+   "form": "linear",
+   "lag": 3,
+   "hidden": 0,
+   "index": "layer",
+   "targets": 40,
+   "features": {
+    "inputs": [
+     "emb",
+     "h_prev",
+     "h_lag"
+    ],
+    "layout": "x = [rmsnorm(emb) * emb_norm.weight, h_prev, h_lag]; h_lag absent for targets t < lag",
+    "emb": "the embed_tokens row of the token (bf16 widened to f32)",
+    "h": "the MLP hyper-connection's mixed output (the MoE block input); h_prev at target t for the previous token (zero at position 0), h_lag at target t - lag for this token",
+    "rms_eps": 1.1920929e-07,
+    "activation": "gelu_erf",
+    "output": "z = lin.weight @ x + lin.bias [+ mlp.2.weight @ gelu(mlp.0.weight @ x + mlp.0.bias) + mlp.2.bias]; the top m of z name the experts of target t"
+   },
+   "dtypes": "matrices f16, vectors (emb_norm, biases) f32",
+   "status": "to be trained (train/README.md, A router for a new model); train/export_routers.py container qwen4_moe writes the file"
+  },
+  {
+   "id": "linear_k4",
+   "path": "routers/linear_k4.safetensors",
+   "default": false,
+   "form": "linear",
+   "lag": 4,
+   "hidden": 0,
+   "index": "layer",
+   "targets": 40,
+   "features": {
+    "inputs": [
+     "emb",
+     "h_prev",
+     "h_lag"
+    ],
+    "layout": "x = [rmsnorm(emb) * emb_norm.weight, h_prev, h_lag]; h_lag absent for targets t < lag",
+    "emb": "the embed_tokens row of the token (bf16 widened to f32)",
+    "h": "the MLP hyper-connection's mixed output (the MoE block input); h_prev at target t for the previous token (zero at position 0), h_lag at target t - lag for this token",
+    "rms_eps": 1.1920929e-07,
+    "activation": "gelu_erf",
+    "output": "z = lin.weight @ x + lin.bias [+ mlp.2.weight @ gelu(mlp.0.weight @ x + mlp.0.bias) + mlp.2.bias]; the top m of z name the experts of target t"
+   },
+   "dtypes": "matrices f16, vectors (emb_norm, biases) f32",
+   "status": "to be trained (train/README.md, A router for a new model); train/export_routers.py container qwen4_moe writes the file"
+  }
+ ],
+ "unknown": [],
+ "prefill": {
+  "chunk": 512,
+  "span": 8192,
+  "whole_from": 1000,
+  "short_names": "router",
+  "join": 0,
+  "gpu_min": 64,
+  "waves": true,
+  "gpu_min_wave": 128,
+  "pack_min": 1,
+  "dn_rows": 64,
+  "scratch_mb": 768,
+  "lend": 1,
+  "apart": 1,
+  "drop_upto": 64,
+  "notes": "carried from Qwen3.6-35B-A3B's published manifest (python/convert/qwen3_5_moe/moved-store.json, where its measurements are); not measured on this model; the batched prompt pass is the qwen4_exp family's (src/models/qwen4_exp/prefill.cpp)"
+ },
+ "drafting": {
+  "cost_prior": null,
+  "note": "no measured pass costs declared: the draft controller starts from the neutral prior (a pass of n positions costs n steps) until a session's measured costs (DIR/.dmeng/draft_cost.txt) replace it",
+  "default_note": "profiles.<p>.drafts = {lookup, head}: off on every profile until measured on this model; the family has a multi-position verify pass, so --draft lookup / fixed run"
+ },
+ "modes": {
+  "exact": {
+   "definition": "Generated tokens never depend on the cache, the routers or timing: the model's own router picks 8 experts per layer and the engine waits for every one.",
+   "engine": "lossless"
+  },
+  "fast": {
+   "definition": "Cache-aware fast preset: sticky reuse, dynamic expert selection (dynk), and two-plane execution where configured; measured loss strictly below W3_g64 on the evaluation workload. Profile overrides still apply; this is not lossless.",
+   "engine": "approx:drop:w=0.15:beta=0.15:depth=1:unbiasw=1:dynk=0.80",
+   "wait_if": {
+    "routing_weight_over": 0.15,
+    "read_in_flight": true
+   },
+   "otherwise": "left out",
+   "substitute": false,
+   "renormalise": false
+  }
+ },
+ "profiles": {
+  "mac": {
+   "when": "macOS",
+   "mode": "exact",
+   "drafts": {
+    "lookup": false,
+    "head": false
+   },
+   "resident": "resident_q8",
+   "precision": "8-bit",
+   "precision_detail": "8-bit affine, groups of 64",
+   "names": {
+    "rule": "confidence",
+    "tau": 0.5,
+    "candidates": 16
+   },
+   "cache": "auto",
+   "cache_rule": "locked; size chosen from free memory at start (ceiling = physical memory - 5.5 GB - the process's other memory); shrinks 1 GB per check under memory pressure and grows back",
+   "prefill_gpu": {
+    "projections": 0.4,
+    "experts": 0.4
+   },
+   "prefill": {
+    "apart": 0
+   },
+   "run_ahead": {
+    "picks": 8,
+    "depth": 1
+   },
+   "carried": "carried from Qwen3.6-35B-A3B's published manifest (python/convert/qwen3_5_moe/moved-store.json, where its measurements are); not measured on this model",
+   "parts": [
+    {
+     "path": "LICENSE",
+     "bytes": 11544,
+     "sha256": "bbedc3fda3305820b977265f01b8619d87570a6739de3a5582c3464840f1e57a"
+    },
+    {
+     "path": "chat_template.jinja",
+     "bytes": 11897,
+     "sha256": "33d8fe1cbc49b3320af4afe54b00b9cb14dbf26745e2284fa601bbf46eb958e0"
+    },
+    {
+     "path": "config.json",
+     "bytes": 3831,
+     "sha256": "14f1a7430d1af641c545ad54bff3c0541994dc5a8061cd58245ff6f484a0b1ba"
+    },
+    {
+     "path": "generation_config.json",
+     "bytes": 201,
+     "sha256": "fd7aeda4b1c5c23c80381ab32a06bde66a1da9a0266a3ae75eff7395c83a09fc"
+    },
+    {
+     "path": "tokenizer.json",
+     "bytes": 13305274,
+     "sha256": "acfb8b5f1aefe5b6705cb33f4bd82e0525efcd6c26658f26a15397696983262e"
+    },
+    {
+     "path": "tokenizer_config.json",
+     "bytes": 7334,
+     "sha256": "905ca410d792e6ac350c8b3047f49ea51ab5e9a2e83f054226a68cf458112d15"
+    },
+    {
+     "path": "tiktoken.model",
+     "bytes": 4827458,
+     "sha256": "0962a705e31bbe4a227efd28017240ad97378a5aeb16ea0fa0b818048dda7315"
+    },
+    {
+     "path": "tokenization_qwen4.py",
+     "bytes": 14766,
+     "sha256": "ce4252e2cbc736892abbb28b20270c3aa72246c42699367d926de1128e6eaa18"
+    },
+    {
+     "path": "encoding_qwen4.py",
+     "bytes": 32745,
+     "sha256": "65b904c1196040fce39387469b9c94a80d005a031eef441fdcdc282f2ee50ad7"
+    },
+    {
+     "path": "store/meta.json",
+     "bytes": 889,
+     "sha256": "1c343de808977b6d07cb94591e01e4117863645d91a9a2bb929a7aa2e4192727"
+    },
+    {
+     "path": "ngram/meta.json",
+     "bytes": 1052,
+     "sha256": "f93736d65ba5ea43af5d893b1dfdf187371de9677d30e947171f46b794064450"
+    },
+    {
+     "path": "store/layer_00.bin",
+     "bytes": 452984832,
+     "sha256": "4cadbe5e872e13adf6eaa4895f1a4ab4ba09435eb3d394f34385dc92ac6f0429"
+    },
+    {
+     "path": "store/layer_01.bin",
+     "bytes": 452984832,
+     "sha256": "c266b1b80f4ccbd9678af7a683eb012f65de669dae9ee7b264f69a9da79281f2"
+    },
+    {
+     "path": "store/layer_02.bin",
+     "bytes": 452984832,
+     "sha256": "15b838b72b7d2507e32695e469633af3a5c920df0f08d18916b68beb4bdf3007"
+    },
+    {
+     "path": "store/layer_03.bin",
+     "bytes": 452984832,
+     "sha256": "be7adbbd1078b2c5a33669b275688636b27d2ddaed38eec65ecc13e2ff69e89b"
+    },
+    {
+     "path": "store/layer_04.bin",
+     "bytes": 452984832,
+     "sha256": "d6f3ca20d319e0d4614c4d0a002b67737b600f64b2be78bd68ee05c5b080e98f"
+    },
+    {
+     "path": "store/layer_05.bin",
+     "bytes": 452984832,
+     "sha256": "1d107032395c0eac4b47266e8eab2c608229c82c7b3139e3848cc83e3ed84b80"
+    },
+    {
+     "path": "store/layer_06.bin",
+     "bytes": 452984832,
+     "sha256": "43fea9708b697865a51215a387465a6883a8b3a35e538a6586194bfd503c60bc"
+    },
+    {
+     "path": "store/layer_07.bin",
+     "bytes": 452984832,
+     "sha256": "f9ec6ae50ccf01fadfae6f901b938c42f496c7da09d10f728f3f1e0b88c20c48"
+    },
+    {
+     "path": "store/layer_08.bin",
+     "bytes": 452984832,
+     "sha256": "1b6b9803fd5e9872896d8a889a3a47ae823b407ab455d1b186ae37b6a80bf276"
+    },
+    {
+     "path": "store/layer_09.bin",
+     "bytes": 452984832,
+     "sha256": "affaee65b1f373b0a83e2b3aef579e04e0e8f83bf39d4f73b4a3151c8eed774a"
+    },
+    {
+     "path": "store/layer_10.bin",
+     "bytes": 452984832,
+     "sha256": "506d661850aefb94e08a19470ae37fc07f93e485b34aaabe4680e36442a9b6b7"
+    },
+    {
+     "path": "store/layer_11.bin",
+     "bytes": 452984832,
+     "sha256": "a64c69b667d9d22663119f1658dbfeaf490432722f9787eae6481e8e9e67af45"
+    },
+    {
+     "path": "store/layer_12.bin",
+     "bytes": 452984832,
+     "sha256": "ac688db3a5f0a4677e31efd95edd80d96889f59c725861d788321469ebaea53e"
+    },
+    {
+     "path": "store/layer_13.bin",
+     "bytes": 452984832,
+     "sha256": "9062b5b5289b3a52ba714133750bf41fea6fe4bd7d92e199036393079541a6da"
+    },
+    {
+     "path": "store/layer_14.bin",
+     "bytes": 452984832,
+     "sha256": "2791608a5b1d321a74677955e99fca614f5ccfa587532b418d3057d2dd8fb718"
+    },
+    {
+     "path": "store/layer_15.bin",
+     "bytes": 452984832,
+     "sha256": "4481759be452029284bbaaadc2dd12ac7f6a85430ce19dde464d0ec3c0980a36"
+    },
+    {
+     "path": "store/layer_16.bin",
+     "bytes": 452984832,
+     "sha256": "d10f8d4ea8aa03ff5a6fa1455ad401196022fbac718a8b96fea177a218d28035"
+    },
+    {
+     "path": "store/layer_17.bin",
+     "bytes": 452984832,
+     "sha256": "4db5235251efb601d09a64642abd1a8ef384562a2661bb29390e511ffcd9c2bd"
+    },
+    {
+     "path": "store/layer_18.bin",
+     "bytes": 452984832,
+     "sha256": "4ccc5091d0262dbe79cc306cac5f4b633032b35cb342435cd928d5ffa2f6a91e"
+    },
+    {
+     "path": "store/layer_19.bin",
+     "bytes": 452984832,
+     "sha256": "410c0334ca13c3dbf9d171fbd1258eb247975ac37e4baab5347ae9e594faef67"
+    },
+    {
+     "path": "store/layer_20.bin",
+     "bytes": 452984832,
+     "sha256": "0e5c32464b9282d47e92c1bffc142dcdeee4b349d02f635af69f7813febe463b"
+    },
+    {
+     "path": "store/layer_21.bin",
+     "bytes": 452984832,
+     "sha256": "f789df6af0ed11a182b15f1e4a9c2fd7b1b54b0595da40a636287320eb305f54"
+    },
+    {
+     "path": "store/layer_22.bin",
+     "bytes": 452984832,
+     "sha256": "3936a30e8d7fb38e69a51b5325738b34ef6f44f6e9c3fad8a158b70236a1f898"
+    },
+    {
+     "path": "store/layer_23.bin",
+     "bytes": 452984832,
+     "sha256": "27e3d2ad2b8f54c966daacdb78c9ecf16ea311ee8a824250b92895b8ecb28bad"
+    },
+    {
+     "path": "store/layer_24.bin",
+     "bytes": 452984832,
+     "sha256": "3ffcf8dd4c98f12c5f04fa91c5ad77fd56efb7f3904051713f040d752bcd085d"
+    },
+    {
+     "path": "store/layer_25.bin",
+     "bytes": 452984832,
+     "sha256": "f4af1e7de0d0974ca7f49f8471692816a3f79b70f3184f24589825379ff8df98"
+    },
+    {
+     "path": "store/layer_26.bin",
+     "bytes": 452984832,
+     "sha256": "b95725c085eafe2fea2a206a7afc4b2b9100052aadbaa2ba5ac2c6a824c86460"
+    },
+    {
+     "path": "store/layer_27.bin",
+     "bytes": 452984832,
+     "sha256": "e9f35f1247fe2a5ddcb6fde5e689f3b8dafc729360f062b129922a4d2ba25235"
+    },
+    {
+     "path": "store/layer_28.bin",
+     "bytes": 452984832,
+     "sha256": "ce220932558d168cd93a49a08b4e49dcdd1f98d2763b2b9f49d5b411596eb89d"
+    },
+    {
+     "path": "store/layer_29.bin",
+     "bytes": 452984832,
+     "sha256": "34d4d300cca49eba2bc3945a8a9bab065582486798e1e8d4b7147627ee604023"
+    },
+    {
+     "path": "store/layer_30.bin",
+     "bytes": 452984832,
+     "sha256": "eb03357e9822c9cde43095bf5b426c2e83addeb6ef205a82f8419dbeba79d86b"
+    },
+    {
+     "path": "store/layer_31.bin",
+     "bytes": 452984832,
+     "sha256": "0596b1dd57eab1a7d6f9e5ebc8f4e60a91de30011be5e0f222e0223e92d12fe7"
+    },
+    {
+     "path": "store/layer_32.bin",
+     "bytes": 452984832,
+     "sha256": "30dfbd7f278f3e509004c58e280e9c2cb2b0fa6ddcd13b994599563bceb04277"
+    },
+    {
+     "path": "store/layer_33.bin",
+     "bytes": 452984832,
+     "sha256": "70f9630568000759aae540fba7edab718052d41f142636efc1607de4a1d6016c"
+    },
+    {
+     "path": "store/layer_34.bin",
+     "bytes": 452984832,
+     "sha256": "5ad75d9cb2278ff8e092deb303e30939b9f3641caa5c03526b17441766161298"
+    },
+    {
+     "path": "store/layer_35.bin",
+     "bytes": 452984832,
+     "sha256": "ef74eab4cdc68b957f4b42ec71602a1267a41b2c8b4127f11bb55969016a430b"
+    },
+    {
+     "path": "store/layer_36.bin",
+     "bytes": 452984832,
+     "sha256": "0bee17114e97520cfd9ca2ba00f25d8895927676f8d65033eb490f8ae126e2b7"
+    },
+    {
+     "path": "store/layer_37.bin",
+     "bytes": 452984832,
+     "sha256": "39efcbfd3e4bf0deda2b95664e330af92e5a4e075946a28f1fbfa21429714b60"
+    },
+    {
+     "path": "store/layer_38.bin",
+     "bytes": 452984832,
+     "sha256": "9ad23f89c5c4d9e99ffa89ed28afa79d5dd79207f6bea57c65da6fc7f5372df7"
+    },
+    {
+     "path": "store/layer_39.bin",
+     "bytes": 452984832,
+     "sha256": "1f4e219db8e3a8a0c6626fbc66d2d18154277dd1bf7f012480db6d0635d11dd5"
+    },
+    {
+     "path": "ngram/part_00.bin",
+     "bytes": 1300029120,
+     "sha256": "fd8a78f017582bade76f3e5c182e49b43f40ec3b5794aca339bd0b76bfaccc44"
+    },
+    {
+     "path": "ngram/part_01.bin",
+     "bytes": 1300029120,
+     "sha256": "ac186473f2fc6b44747c22669b2be6147783e769af5f94bd7dfe76c5e445245e"
+    },
+    {
+     "path": "ngram/part_02.bin",
+     "bytes": 1300029120,
+     "sha256": "546c8e9dd4fd72bf782f6a2d636d6d0ffcdb2155237608c6fb3dd2c0b2bc9841"
+    },
+    {
+     "path": "ngram/part_03.bin",
+     "bytes": 1300029120,
+     "sha256": "991281e7a9f3aec1614ed7c77044b501a255e02df8e57a255f31a1dc2a8d93c5"
+    },
+    {
+     "path": "ngram/part_04.bin",
+     "bytes": 1300029120,
+     "sha256": "65ceb01212bf992728cfbc25b47dd374f5879a657ee4459eb58f6d52d93d16e8"
+    },
+    {
+     "path": "ngram/part_05.bin",
+     "bytes": 1300029120,
+     "sha256": "47d291c4ee3a6b87d97110268f848f8ef4ce353a960f668f1ffd0908897b2189"
+    },
+    {
+     "path": "ngram/part_06.bin",
+     "bytes": 1300029120,
+     "sha256": "d2fa7a7c803c67d35ff23a5e017cc0dda9a190f0c746112593289756dcaab72d"
+    },
+    {
+     "path": "ngram/part_07.bin",
+     "bytes": 1300029120,
+     "sha256": "79c724097bbad4edc62c13fccdfd3ee2d3b6256fac3e79bf3bb21d6f84313218"
+    },
+    {
+     "path": "ngram/part_08.bin",
+     "bytes": 1300029120,
+     "sha256": "a8b3f1a3ef6e5bb2e40b95c13b090e924b34132a964240e0d81dcdf245b5fd1b"
+    },
+    {
+     "path": "ngram/part_09.bin",
+     "bytes": 1300029120,
+     "sha256": "b6533df2fc139f881918b989bc2c5cd840fee54cda07a4b4b63fbb60cb02a716"
+    },
+    {
+     "path": "ngram/part_10.bin",
+     "bytes": 1300029120,
+     "sha256": "ff4a607a7e7018a627a36036b377030341abacd10c22e4db18de16c8b1a80de2"
+    },
+    {
+     "path": "ngram/part_11.bin",
+     "bytes": 1300029120,
+     "sha256": "8d862768a9e2172bd002071e8bfa828923cd746c455a51adfb53d2b0267ca6f4"
+    },
+    {
+     "path": "ngram/part_12.bin",
+     "bytes": 1300029120,
+     "sha256": "bdbb9faa387b9f1be5986046d89cd9f065052388d268f44d590990c6eec25ca9"
+    },
+    {
+     "path": "ngram/part_13.bin",
+     "bytes": 1300029120,
+     "sha256": "550b12bb35b9bca12ff2627f2a96943b17d45cce8abb5ac9e849b61355a12a43"
+    },
+    {
+     "path": "ngram/part_14.bin",
+     "bytes": 1300029120,
+     "sha256": "92148ddbdfc81e02b5e6db074f736c71aedcf8560a5be51ba8c8efa64a21e793"
+    },
+    {
+     "path": "ngram/part_15.bin",
+     "bytes": 1300029120,
+     "sha256": "34245e3b7efdb50457382ca1d19b4c467a716eb7a394f5c13ad2cfaca223b687"
+    },
+    {
+     "path": "derived/resident_q8.dmres1.c9be9beaf295.bin",
+     "bytes": 2496348160,
+     "sha256": "cc821463d125a7d443154a9d2e303edcbacb12df5405556da45cd45dbcc9618a"
+    },
+    {
+     "path": "embeddings.safetensors",
+     "bytes": 1017119224,
+     "sha256": "ad07b1ef2d088290d963e403256ce13f367d221b0e42683aa3d0851c284f8e57"
+    },
+    {
+     "path": "derived/router.linear_k2.q8.dmr1.bin",
+     "bytes": 68091904,
+     "sha256": "67ef94c51f18e234e7c402c5f15798fb0148d829d6dc2710ca89f5ea5f2fb3c9",
+     "optional": true
+    },
+    {
+     "path": "derived/resident_q4m.dmres1.c9be9beaf295.bin",
+     "bytes": 1688158208,
+     "sha256": "d5e0f1bb1ec762c499041199adf6ef265547007817274310ddec55b235881622",
+     "optional": true
+    },
+    {
+     "path": "derived/mtp_q8.dmres1.20d5865f53dc.bin",
+     "bytes": 511442944,
+     "sha256": "5bbb864a740ba5eb46389c8e9d737b163fff932b0f736397f8952d8f087c3923",
+     "optional": true
+    },
+    {
+     "path": "derived/sticky.dmg2.bin",
+     "bytes": 20508,
+     "sha256": "7224a2829c4af7cb75f0d48e68136a08cc9d8b108fc20a3bad0f556d8bba0043",
+     "optional": true
     }
-  ],
-  "model": {
-    "hidden": 2048,
-    "vocab": 248320,
-    "physical_layers": 40,
-    "steps": 40,
-    "step_layer": null,
-    "step_pass": null,
-    "layer_types": "LLLQLLLQLLLQLLLQLLLQLLLQLLLQLLLQLLLQLLLQ",
-    "layer_type_letters": {
-      "L": "Gated DeltaNet (linear attention)",
-      "Q": "sparse attention (QSA: dense up to the indexer budget, then the indexer's blocks)"
-    },
-    "hyper_connections": 4,
-    "embedding": {
-      "file": "resident.safetensors",
-      "tensor": "model.language_model.embed_tokens.weight",
-      "dtype": "bf16"
+   ],
+   "bytes": 44719257139,
+   "bytes_rule": "sum of the listed parts' bytes; moved-store.json is fetched first and is not listed",
+   "modes": {
+    "fast": {
+     "resident": "resident_q4m",
+     "precision": "mixed: 4-bit, the matrices of resident.mixed_rule 8-bit",
+     "note": "fast mode reads the mixed in-memory file when the folder holds it, else this profile's resident (resident_q8); exact mode always reads resident_q8"
     }
+   }
   },
-  "experts": {
-    "layer_file": "store/layer_{L:02d}.bin",
-    "experts_per_layer": 256,
-    "top_k": 8,
-    "router": "softmax_topk_renorm",
-    "route_scale": 1.0,
-    "shared_expert": true,
-    "activation": "swiglu",
-    "page": 16384,
-    "layer_format": "aff4_g64",
-    "formats": {
-      "aff4_g64": {
-        "kind": "affine",
-        "bits": 4,
-        "group": 64,
-        "record_bytes": 1769472,
-        "record_bytes_used": 1769472,
-        "matrices": [
-          {
-            "name": "gate",
-            "shape": [
-              512,
-              2048
-            ],
-            "codes": 0,
-            "scales": 524288,
-            "biases": 557056
-          },
-          {
-            "name": "up",
-            "shape": [
-              512,
-              2048
-            ],
-            "codes": 589824,
-            "scales": 1114112,
-            "biases": 1146880
-          },
-          {
-            "name": "down",
-            "shape": [
-              2048,
-              512
-            ],
-            "codes": 1179648,
-            "scales": 1703936,
-            "biases": 1736704
-          }
-        ],
-        "code_packing": "two per byte, element 2j in the low nibble of byte j",
-        "scale_dtype": "f16",
-        "bias_dtype": "f16",
-        "dequant": "w = code * scale + bias per group of 64 along the input"
-      }
+  "phone": {
+   "when": "iOS with at least 5.0 GB available at open",
+   "mode": "fast",
+   "drafts": {
+    "lookup": false,
+    "head": false
+   },
+   "resident": "resident_q8",
+   "precision": "8-bit",
+   "precision_detail": "8-bit affine, groups of 64",
+   "names": {
+    "rule": "confidence",
+    "tau": 0.5,
+    "candidates": 16
+   },
+   "cache": "slab",
+   "cache_rule": "locked slab sized at open: available - in-memory weights - router - 0.3 GB - 0.9 GB margin, clamped to 0.6-8 GB",
+   "min_available_gb": 5.0,
+   "readers": 8,
+   "prefill_gpu": {
+    "projections": 0.65,
+    "experts": 0.65
+   },
+   "run_ahead": {
+    "picks": 8,
+    "depth": 1,
+    "budget": 0.2,
+    "sat_skip": true,
+    "modes": [
+     "exact"
+    ]
+   },
+   "carried": "carried from Qwen3.6-35B-A3B's published manifest (python/convert/qwen3_5_moe/moved-store.json, where its measurements are); not measured on this model",
+   "parts": [
+    {
+     "path": "LICENSE",
+     "bytes": 11544,
+     "sha256": "bbedc3fda3305820b977265f01b8619d87570a6739de3a5582c3464840f1e57a"
     },
-    "quantizer": "minmax",
-    "variants": {
-      "c3": {
-        "layer_file": "store_c3/layer_{L:02d}.bin",
-        "format": "aff4_g64",
-        "quantizer": "c3",
-        "meta": "store_c3/meta.json",
-        "check": "python/convert/qwen4_exp/check.py --out DIR --store store_c3 --quantizer c3 --release RELEASE (structural)"
-      }
+    {
+     "path": "chat_template.jinja",
+     "bytes": 11897,
+     "sha256": "33d8fe1cbc49b3320af4afe54b00b9cb14dbf26745e2284fa601bbf46eb958e0"
+    },
+    {
+     "path": "config.json",
+     "bytes": 3831,
+     "sha256": "14f1a7430d1af641c545ad54bff3c0541994dc5a8061cd58245ff6f484a0b1ba"
+    },
+    {
+     "path": "generation_config.json",
+     "bytes": 201,
+     "sha256": "fd7aeda4b1c5c23c80381ab32a06bde66a1da9a0266a3ae75eff7395c83a09fc"
+    },
+    {
+     "path": "tokenizer.json",
+     "bytes": 13305274,
+     "sha256": "acfb8b5f1aefe5b6705cb33f4bd82e0525efcd6c26658f26a15397696983262e"
+    },
+    {
+     "path": "tokenizer_config.json",
+     "bytes": 7334,
+     "sha256": "905ca410d792e6ac350c8b3047f49ea51ab5e9a2e83f054226a68cf458112d15"
+    },
+    {
+     "path": "tiktoken.model",
+     "bytes": 4827458,
+     "sha256": "0962a705e31bbe4a227efd28017240ad97378a5aeb16ea0fa0b818048dda7315"
+    },
+    {
+     "path": "tokenization_qwen4.py",
+     "bytes": 14766,
+     "sha256": "ce4252e2cbc736892abbb28b20270c3aa72246c42699367d926de1128e6eaa18"
+    },
+    {
+     "path": "encoding_qwen4.py",
+     "bytes": 32745,
+     "sha256": "65b904c1196040fce39387469b9c94a80d005a031eef441fdcdc282f2ee50ad7"
+    },
+    {
+     "path": "store/meta.json",
+     "bytes": 889,
+     "sha256": "1c343de808977b6d07cb94591e01e4117863645d91a9a2bb929a7aa2e4192727"
+    },
+    {
+     "path": "ngram/meta.json",
+     "bytes": 1052,
+     "sha256": "f93736d65ba5ea43af5d893b1dfdf187371de9677d30e947171f46b794064450"
+    },
+    {
+     "path": "store/layer_00.bin",
+     "bytes": 452984832,
+     "sha256": "4cadbe5e872e13adf6eaa4895f1a4ab4ba09435eb3d394f34385dc92ac6f0429"
+    },
+    {
+     "path": "store/layer_01.bin",
+     "bytes": 452984832,
+     "sha256": "c266b1b80f4ccbd9678af7a683eb012f65de669dae9ee7b264f69a9da79281f2"
+    },
+    {
+     "path": "store/layer_02.bin",
+     "bytes": 452984832,
+     "sha256": "15b838b72b7d2507e32695e469633af3a5c920df0f08d18916b68beb4bdf3007"
+    },
+    {
+     "path": "store/layer_03.bin",
+     "bytes": 452984832,
+     "sha256": "be7adbbd1078b2c5a33669b275688636b27d2ddaed38eec65ecc13e2ff69e89b"
+    },
+    {
+     "path": "store/layer_04.bin",
+     "bytes": 452984832,
+     "sha256": "d6f3ca20d319e0d4614c4d0a002b67737b600f64b2be78bd68ee05c5b080e98f"
+    },
+    {
+     "path": "store/layer_05.bin",
+     "bytes": 452984832,
+     "sha256": "1d107032395c0eac4b47266e8eab2c608229c82c7b3139e3848cc83e3ed84b80"
+    },
+    {
+     "path": "store/layer_06.bin",
+     "bytes": 452984832,
+     "sha256": "43fea9708b697865a51215a387465a6883a8b3a35e538a6586194bfd503c60bc"
+    },
+    {
+     "path": "store/layer_07.bin",
+     "bytes": 452984832,
+     "sha256": "f9ec6ae50ccf01fadfae6f901b938c42f496c7da09d10f728f3f1e0b88c20c48"
+    },
+    {
+     "path": "store/layer_08.bin",
+     "bytes": 452984832,
+     "sha256": "1b6b9803fd5e9872896d8a889a3a47ae823b407ab455d1b186ae37b6a80bf276"
+    },
+    {
+     "path": "store/layer_09.bin",
+     "bytes": 452984832,
+     "sha256": "affaee65b1f373b0a83e2b3aef579e04e0e8f83bf39d4f73b4a3151c8eed774a"
+    },
+    {
+     "path": "store/layer_10.bin",
+     "bytes": 452984832,
+     "sha256": "506d661850aefb94e08a19470ae37fc07f93e485b34aaabe4680e36442a9b6b7"
+    },
+    {
+     "path": "store/layer_11.bin",
+     "bytes": 452984832,
+     "sha256": "a64c69b667d9d22663119f1658dbfeaf490432722f9787eae6481e8e9e67af45"
+    },
+    {
+     "path": "store/layer_12.bin",
+     "bytes": 452984832,
+     "sha256": "ac688db3a5f0a4677e31efd95edd80d96889f59c725861d788321469ebaea53e"
+    },
+    {
+     "path": "store/layer_13.bin",
+     "bytes": 452984832,
+     "sha256": "9062b5b5289b3a52ba714133750bf41fea6fe4bd7d92e199036393079541a6da"
+    },
+    {
+     "path": "store/layer_14.bin",
+     "bytes": 452984832,
+     "sha256": "2791608a5b1d321a74677955e99fca614f5ccfa587532b418d3057d2dd8fb718"
+    },
+    {
+     "path": "store/layer_15.bin",
+     "bytes": 452984832,
+     "sha256": "4481759be452029284bbaaadc2dd12ac7f6a85430ce19dde464d0ec3c0980a36"
+    },
+    {
+     "path": "store/layer_16.bin",
+     "bytes": 452984832,
+     "sha256": "d10f8d4ea8aa03ff5a6fa1455ad401196022fbac718a8b96fea177a218d28035"
+    },
+    {
+     "path": "store/layer_17.bin",
+     "bytes": 452984832,
+     "sha256": "4db5235251efb601d09a64642abd1a8ef384562a2661bb29390e511ffcd9c2bd"
+    },
+    {
+     "path": "store/layer_18.bin",
+     "bytes": 452984832,
+     "sha256": "4ccc5091d0262dbe79cc306cac5f4b633032b35cb342435cd928d5ffa2f6a91e"
+    },
+    {
+     "path": "store/layer_19.bin",
+     "bytes": 452984832,
+     "sha256": "410c0334ca13c3dbf9d171fbd1258eb247975ac37e4baab5347ae9e594faef67"
+    },
+    {
+     "path": "store/layer_20.bin",
+     "bytes": 452984832,
+     "sha256": "0e5c32464b9282d47e92c1bffc142dcdeee4b349d02f635af69f7813febe463b"
+    },
+    {
+     "path": "store/layer_21.bin",
+     "bytes": 452984832,
+     "sha256": "f789df6af0ed11a182b15f1e4a9c2fd7b1b54b0595da40a636287320eb305f54"
+    },
+    {
+     "path": "store/layer_22.bin",
+     "bytes": 452984832,
+     "sha256": "3936a30e8d7fb38e69a51b5325738b34ef6f44f6e9c3fad8a158b70236a1f898"
+    },
+    {
+     "path": "store/layer_23.bin",
+     "bytes": 452984832,
+     "sha256": "27e3d2ad2b8f54c966daacdb78c9ecf16ea311ee8a824250b92895b8ecb28bad"
+    },
+    {
+     "path": "store/layer_24.bin",
+     "bytes": 452984832,
+     "sha256": "3ffcf8dd4c98f12c5f04fa91c5ad77fd56efb7f3904051713f040d752bcd085d"
+    },
+    {
+     "path": "store/layer_25.bin",
+     "bytes": 452984832,
+     "sha256": "f4af1e7de0d0974ca7f49f8471692816a3f79b70f3184f24589825379ff8df98"
+    },
+    {
+     "path": "store/layer_26.bin",
+     "bytes": 452984832,
+     "sha256": "b95725c085eafe2fea2a206a7afc4b2b9100052aadbaa2ba5ac2c6a824c86460"
+    },
+    {
+     "path": "store/layer_27.bin",
+     "bytes": 452984832,
+     "sha256": "e9f35f1247fe2a5ddcb6fde5e689f3b8dafc729360f062b129922a4d2ba25235"
+    },
+    {
+     "path": "store/layer_28.bin",
+     "bytes": 452984832,
+     "sha256": "ce220932558d168cd93a49a08b4e49dcdd1f98d2763b2b9f49d5b411596eb89d"
+    },
+    {
+     "path": "store/layer_29.bin",
+     "bytes": 452984832,
+     "sha256": "34d4d300cca49eba2bc3945a8a9bab065582486798e1e8d4b7147627ee604023"
+    },
+    {
+     "path": "store/layer_30.bin",
+     "bytes": 452984832,
+     "sha256": "eb03357e9822c9cde43095bf5b426c2e83addeb6ef205a82f8419dbeba79d86b"
+    },
+    {
+     "path": "store/layer_31.bin",
+     "bytes": 452984832,
+     "sha256": "0596b1dd57eab1a7d6f9e5ebc8f4e60a91de30011be5e0f222e0223e92d12fe7"
+    },
+    {
+     "path": "store/layer_32.bin",
+     "bytes": 452984832,
+     "sha256": "30dfbd7f278f3e509004c58e280e9c2cb2b0fa6ddcd13b994599563bceb04277"
+    },
+    {
+     "path": "store/layer_33.bin",
+     "bytes": 452984832,
+     "sha256": "70f9630568000759aae540fba7edab718052d41f142636efc1607de4a1d6016c"
+    },
+    {
+     "path": "store/layer_34.bin",
+     "bytes": 452984832,
+     "sha256": "5ad75d9cb2278ff8e092deb303e30939b9f3641caa5c03526b17441766161298"
+    },
+    {
+     "path": "store/layer_35.bin",
+     "bytes": 452984832,
+     "sha256": "ef74eab4cdc68b957f4b42ec71602a1267a41b2c8b4127f11bb55969016a430b"
+    },
+    {
+     "path": "store/layer_36.bin",
+     "bytes": 452984832,
+     "sha256": "0bee17114e97520cfd9ca2ba00f25d8895927676f8d65033eb490f8ae126e2b7"
+    },
+    {
+     "path": "store/layer_37.bin",
+     "bytes": 452984832,
+     "sha256": "39efcbfd3e4bf0deda2b95664e330af92e5a4e075946a28f1fbfa21429714b60"
+    },
+    {
+     "path": "store/layer_38.bin",
+     "bytes": 452984832,
+     "sha256": "9ad23f89c5c4d9e99ffa89ed28afa79d5dd79207f6bea57c65da6fc7f5372df7"
+    },
+    {
+     "path": "store/layer_39.bin",
+     "bytes": 452984832,
+     "sha256": "1f4e219db8e3a8a0c6626fbc66d2d18154277dd1bf7f012480db6d0635d11dd5"
+    },
+    {
+     "path": "ngram/part_00.bin",
+     "bytes": 1300029120,
+     "sha256": "fd8a78f017582bade76f3e5c182e49b43f40ec3b5794aca339bd0b76bfaccc44"
+    },
+    {
+     "path": "ngram/part_01.bin",
+     "bytes": 1300029120,
+     "sha256": "ac186473f2fc6b44747c22669b2be6147783e769af5f94bd7dfe76c5e445245e"
+    },
+    {
+     "path": "ngram/part_02.bin",
+     "bytes": 1300029120,
+     "sha256": "546c8e9dd4fd72bf782f6a2d636d6d0ffcdb2155237608c6fb3dd2c0b2bc9841"
+    },
+    {
+     "path": "ngram/part_03.bin",
+     "bytes": 1300029120,
+     "sha256": "991281e7a9f3aec1614ed7c77044b501a255e02df8e57a255f31a1dc2a8d93c5"
+    },
+    {
+     "path": "ngram/part_04.bin",
+     "bytes": 1300029120,
+     "sha256": "65ceb01212bf992728cfbc25b47dd374f5879a657ee4459eb58f6d52d93d16e8"
+    },
+    {
+     "path": "ngram/part_05.bin",
+     "bytes": 1300029120,
+     "sha256": "47d291c4ee3a6b87d97110268f848f8ef4ce353a960f668f1ffd0908897b2189"
+    },
+    {
+     "path": "ngram/part_06.bin",
+     "bytes": 1300029120,
+     "sha256": "d2fa7a7c803c67d35ff23a5e017cc0dda9a190f0c746112593289756dcaab72d"
+    },
+    {
+     "path": "ngram/part_07.bin",
+     "bytes": 1300029120,
+     "sha256": "79c724097bbad4edc62c13fccdfd3ee2d3b6256fac3e79bf3bb21d6f84313218"
+    },
+    {
+     "path": "ngram/part_08.bin",
+     "bytes": 1300029120,
+     "sha256": "a8b3f1a3ef6e5bb2e40b95c13b090e924b34132a964240e0d81dcdf245b5fd1b"
+    },
+    {
+     "path": "ngram/part_09.bin",
+     "bytes": 1300029120,
+     "sha256": "b6533df2fc139f881918b989bc2c5cd840fee54cda07a4b4b63fbb60cb02a716"
+    },
+    {
+     "path": "ngram/part_10.bin",
+     "bytes": 1300029120,
+     "sha256": "ff4a607a7e7018a627a36036b377030341abacd10c22e4db18de16c8b1a80de2"
+    },
+    {
+     "path": "ngram/part_11.bin",
+     "bytes": 1300029120,
+     "sha256": "8d862768a9e2172bd002071e8bfa828923cd746c455a51adfb53d2b0267ca6f4"
+    },
+    {
+     "path": "ngram/part_12.bin",
+     "bytes": 1300029120,
+     "sha256": "bdbb9faa387b9f1be5986046d89cd9f065052388d268f44d590990c6eec25ca9"
+    },
+    {
+     "path": "ngram/part_13.bin",
+     "bytes": 1300029120,
+     "sha256": "550b12bb35b9bca12ff2627f2a96943b17d45cce8abb5ac9e849b61355a12a43"
+    },
+    {
+     "path": "ngram/part_14.bin",
+     "bytes": 1300029120,
+     "sha256": "92148ddbdfc81e02b5e6db074f736c71aedcf8560a5be51ba8c8efa64a21e793"
+    },
+    {
+     "path": "ngram/part_15.bin",
+     "bytes": 1300029120,
+     "sha256": "34245e3b7efdb50457382ca1d19b4c467a716eb7a394f5c13ad2cfaca223b687"
+    },
+    {
+     "path": "derived/resident_q8.dmres1.c9be9beaf295.bin",
+     "bytes": 2496348160,
+     "sha256": "cc821463d125a7d443154a9d2e303edcbacb12df5405556da45cd45dbcc9618a"
+    },
+    {
+     "path": "embeddings.safetensors",
+     "bytes": 1017119224,
+     "sha256": "ad07b1ef2d088290d963e403256ce13f367d221b0e42683aa3d0851c284f8e57"
+    },
+    {
+     "path": "derived/router.linear_k2.q8.dmr1.bin",
+     "bytes": 68091904,
+     "sha256": "67ef94c51f18e234e7c402c5f15798fb0148d829d6dc2710ca89f5ea5f2fb3c9",
+     "optional": true
+    },
+    {
+     "path": "derived/sticky.dmg2.bin",
+     "bytes": 20508,
+     "sha256": "7224a2829c4af7cb75f0d48e68136a08cc9d8b108fc20a3bad0f556d8bba0043",
+     "optional": true
     }
+   ],
+   "bytes": 42519655987,
+   "bytes_rule": "sum of the listed parts' bytes; moved-store.json is fetched first and is not listed"
   },
-  "resident": {
-    "file": "resident.safetensors",
-    "precision": "bf16",
-    "q8_rule": {
-      "matrices": "every 2-D linear with >= 64 outputs and inputs % 64 == 0, except the released router",
-      "quantiser": "mlx_affine",
-      "bits": 8,
-      "group": 64,
-      "input_cast": "f16",
-      "scale_dtype": "f16",
-      "keep_exact": [
-        "mlp.gate",
-        "mlp.shared_expert_gate",
-        "block_inject_weight",
-        "linear_attn.in_proj_a",
-        "linear_attn.in_proj_b"
-      ],
-      "embedding": "not copied: one bf16 row per token is read from resident.safetensors (or embeddings.safetensors)"
-    },
-    "mixed_rule": {
-      "bits": 4,
-      "keep_8bit": [
-        "ahc_d",
-        "ahc_u",
-        "mhc_d",
-        "mhc_u",
-        "fhc_d",
-        "fhc_u",
-        "o",
-        "head"
-      ],
-      "match": "a matrix of the in-memory file (its name without .q / .q4, such as 12.ahc_d or 3.o) whose name equals an entry or ends with '.' and an entry",
-      "definition": "resident_q4m: every matrix of q8_rule at 4 bits (as resident_q4: plain, or a calibrated export's codes) except those keep_8bit names: the hyper-connection mixers' down and up matrices (each layer's two and the final one), attention out and the output head, kept at 8 bits exactly as in resident_q8",
-      "calibration": {
-        "measured": "base M4 MacBook Pro 16 GB, the cross-token router on. Quality, teacher-forced on the 8-bit engine's own 1,100-token continuations of a prose and a code prompt, loss change against all-8-bit exact: fast on the 8-bit file 0.00; every matrix at 4 bits (resident_q4) +0.16 / +0.17 exact, +0.16 / +0.22 fast; one group at 4 bits, the rest at 8: the mixers (ahc_d, ahc_u, mhc_d, mhc_u) +0.14 / +0.10 nats, attention out +0.015 / +0.015, the head +0.008 / +0.007, every other group 0.00 to 0.02; this rule: +0.022 / +0.008 exact, +0.008 / +0.006 fast (top choice equal to exact's on 0.945 / 0.975 of positions). Speed, fast mode, 300 generated tokens, 6.6 GB expert cache, drafting on, median of three runs, prose / code / chat: 34.6 / 35.8 / 33.2 tokens/s on this file against 28.5 / 32.6 / 32.5 on the 8-bit file. The head stays at 8 bits because a verify pass of two positions spends 10.1 ms in a 4-bit head against 4.4 ms in the 8-bit one, and a plain step saves only 0.6 ms with it (the screened head)",
-        "status": "the published file's 4-bit matrices carry calibrated codes (per matrix: error feedback over blocks of 128 columns with an importance-weighted affine fit per group of 64, from 200 calibration windows of 1,024 tokens collected on the bf16 model; same layout as the plain 4-bit set). Against the bf16 release on 320 held-out windows, top-1 agreement changes by -1.07 points from the all-8-bit file's 91.4% with calibrated codes and by -2.38 points with plain ones; on the base M4, fast mode with the calibrated file equals exact's top choice on 0.949 / 0.974 of positions (prose / code), loss change +0.007 / -0.001 nats, at the plain file's speed"
-      }
-    }
-  },
-  "routers": [],
-  "extras": {
-    "ngram": {
-      "required": true,
-      "files": "ngram/part_{P:02d}.bin",
-      "parts": 16,
-      "rows": 160003584,
-      "rows_per_part": 10000224,
-      "dim": 128,
-      "bytes_per_row": 130,
-      "precision": "int8_row_ngram",
-      "layout": "per row: f16 scale (2 B) | int8 codes [dim]; x = code * scale",
-      "row_of": "the n-gram hash of the token and its two predecessors (transformers Qwen4ExpTextNGramEmbedding): shard-concatenated row id (ngram/meta.json source)",
-      "rows_per_token": 16,
-      "layer": 1,
-      "read": "by token id at the start of each step, ahead of the PLE layer (the rows depend on the ids only)",
-      "hash_constants": "in resident.safetensors (.ple.ple_embedding. tensors); the engine recomputes them and compares",
-      "meta": "ngram/meta.json",
-      "variants": {
-        "aff4": {
-          "files": "ngram4/part_{P:02d}.bin",
-          "precision": "aff4_row_ngram",
-          "parts": 16,
-          "rows": 160003584,
-          "rows_per_part": 10000224,
-          "dim": 128,
-          "bytes_per_row": 68,
-          "meta": "ngram4/meta.json",
-          "layout": "per row: fp16 scale (2 B) | fp16 bias (2 B) | 64 B codes, element 2j in the low nibble of byte j; x = code * scale + bias"
-        }
-      }
-    },
-    "draft_head": {
-      "file": "mtp.safetensors",
-      "kind": "mtp",
-      "layers": 1,
-      "layout": "the release's mtp.* tensors as released (bf16): fc_embedding, fc_hidden, pre_fc_norm_embedding [H], pre_fc_norm_hidden [HC H], one QSA decoder layer with hyper-connections and its own MoE (256 experts, fused as the main layers'), the final hyper-connection mixer; the output head is the model's",
-      "engine": "the draft head (--draft head, profiles.<p>.drafts.head): src/models/qwen4_exp/mtp.cpp, its engine file mtp_q8 (dense matrices by q8_rule, the layer's experts 4-bit affine in memory, about 0.5 GB)",
-      "derived": "mtp_q8"
-    },
-    "vision": null
-  },
-  "derived": [
-    {
-      "id": "resident_q8",
-      "from": [
-        "resident.safetensors"
-      ],
-      "engine_format": "dmres1",
-      "sha256": null,
-      "note": "made by the engine (or ms_derive resident DIR) from resident.safetensors on first use"
-    },
-    {
-      "id": "resident_q4",
-      "from": [
-        "resident.safetensors"
-      ],
-      "engine_format": "dmres1",
-      "bits": 4,
-      "sha256": null,
-      "variant_of": "resident_q8",
-      "optional": true,
-      "for": "memory-limited iPhones (the phone-small profile) only; tokens differ from the 8-bit set",
-      "made_by": "ms_derive resident DIR --bits 4 --from-calibrated FILE (a calibrated 4-bit export: not made yet); until then ms_derive resident DIR --bits 4 (the plain 4-bit set, the same tensors, size and layout)"
-    },
-    {
-      "id": "resident_q4m",
-      "from": [
-        "resident.safetensors"
-      ],
-      "engine_format": "dmres1",
-      "bits": 4,
-      "rule": "resident.mixed_rule",
-      "sha256": null,
-      "variant_of": "resident_q4",
-      "optional": true,
-      "for": "fast mode on the Mac (profiles.mac.modes.fast.resident): the matrices resident.mixed_rule names at 8 bits as in resident_q8, every other one at 4 bits as in resident_q4; tokens differ from the 8-bit set",
-      "made_by": "ms_derive resident DIR --mixed (from resident.safetensors; with --from-calibrated FILE --out FILE, the 4-bit matrices from a calibrated export), or ms_derive resident-mixed DIR (from the folder's resident_q8 and resident_q4 files, where resident.safetensors is absent: the same bytes when resident_q4 was made by the same quantiser)"
-    },
-    {
-      "id": "mtp_q8",
-      "from": [
-        "mtp.safetensors"
-      ],
-      "engine_format": "dmres1",
-      "sha256": null,
-      "note": "the MTP layer: dense matrices by q8_rule, its experts 4-bit affine in memory (derive.cpp derive_mtp)"
-    },
-    {
-      "id": "embeddings",
-      "from": [
-        "resident.safetensors"
-      ],
-      "engine_format": "safetensors",
-      "path": "embeddings.safetensors",
-      "bytes": null,
-      "sha256": null,
-      "made_by": "the embed_tokens table of resident.safetensors as its own safetensors file (ms_derive embeddings DIR --out FILE)"
-    }
-  ],
-  "legacy": [],
-  "pending": [
-    {
-      "id": "mlp_k1_h512",
-      "path": "routers/mlp_k1_h512.safetensors",
-      "default": false,
-      "form": "mlp",
-      "lag": 1,
-      "hidden": 512,
-      "index": "layer",
-      "targets": 40,
-      "features": {
-        "inputs": [
-          "emb",
-          "h_prev",
-          "h_lag"
-        ],
-        "layout": "x = [rmsnorm(emb) * emb_norm.weight, h_prev, h_lag]; h_lag absent for targets t < lag",
-        "emb": "the embed_tokens row of the token (bf16 widened to f32)",
-        "h": "the MLP hyper-connection's mixed output (the MoE block input); h_prev at target t for the previous token (zero at position 0), h_lag at target t - lag for this token",
-        "rms_eps": 1.1920929e-07,
-        "activation": "gelu_erf",
-        "output": "z = lin.weight @ x + lin.bias [+ mlp.2.weight @ gelu(mlp.0.weight @ x + mlp.0.bias) + mlp.2.bias]; the top m of z name the experts of target t"
-      },
-      "dtypes": "matrices f16, vectors (emb_norm, biases) f32",
-      "status": "to be trained (train/README.md, A router for a new model); train/export_routers.py container qwen4_moe writes the file"
-    },
-    {
-      "id": "mlp_k2_h512",
-      "path": "routers/mlp_k2_h512.safetensors",
-      "default": false,
-      "form": "mlp",
-      "lag": 2,
-      "hidden": 512,
-      "index": "layer",
-      "targets": 40,
-      "features": {
-        "inputs": [
-          "emb",
-          "h_prev",
-          "h_lag"
-        ],
-        "layout": "x = [rmsnorm(emb) * emb_norm.weight, h_prev, h_lag]; h_lag absent for targets t < lag",
-        "emb": "the embed_tokens row of the token (bf16 widened to f32)",
-        "h": "the MLP hyper-connection's mixed output (the MoE block input); h_prev at target t for the previous token (zero at position 0), h_lag at target t - lag for this token",
-        "rms_eps": 1.1920929e-07,
-        "activation": "gelu_erf",
-        "output": "z = lin.weight @ x + lin.bias [+ mlp.2.weight @ gelu(mlp.0.weight @ x + mlp.0.bias) + mlp.2.bias]; the top m of z name the experts of target t"
-      },
-      "dtypes": "matrices f16, vectors (emb_norm, biases) f32",
-      "status": "to be trained (train/README.md, A router for a new model); train/export_routers.py container qwen4_moe writes the file"
-    },
-    {
-      "id": "mlp_k3_h512",
-      "path": "routers/mlp_k3_h512.safetensors",
-      "default": false,
-      "form": "mlp",
-      "lag": 3,
-      "hidden": 512,
-      "index": "layer",
-      "targets": 40,
-      "features": {
-        "inputs": [
-          "emb",
-          "h_prev",
-          "h_lag"
-        ],
-        "layout": "x = [rmsnorm(emb) * emb_norm.weight, h_prev, h_lag]; h_lag absent for targets t < lag",
-        "emb": "the embed_tokens row of the token (bf16 widened to f32)",
-        "h": "the MLP hyper-connection's mixed output (the MoE block input); h_prev at target t for the previous token (zero at position 0), h_lag at target t - lag for this token",
-        "rms_eps": 1.1920929e-07,
-        "activation": "gelu_erf",
-        "output": "z = lin.weight @ x + lin.bias [+ mlp.2.weight @ gelu(mlp.0.weight @ x + mlp.0.bias) + mlp.2.bias]; the top m of z name the experts of target t"
-      },
-      "dtypes": "matrices f16, vectors (emb_norm, biases) f32",
-      "status": "to be trained (train/README.md, A router for a new model); train/export_routers.py container qwen4_moe writes the file"
-    },
-    {
-      "id": "mlp_k4_h512",
-      "path": "routers/mlp_k4_h512.safetensors",
-      "default": false,
-      "form": "mlp",
-      "lag": 4,
-      "hidden": 512,
-      "index": "layer",
-      "targets": 40,
-      "features": {
-        "inputs": [
-          "emb",
-          "h_prev",
-          "h_lag"
-        ],
-        "layout": "x = [rmsnorm(emb) * emb_norm.weight, h_prev, h_lag]; h_lag absent for targets t < lag",
-        "emb": "the embed_tokens row of the token (bf16 widened to f32)",
-        "h": "the MLP hyper-connection's mixed output (the MoE block input); h_prev at target t for the previous token (zero at position 0), h_lag at target t - lag for this token",
-        "rms_eps": 1.1920929e-07,
-        "activation": "gelu_erf",
-        "output": "z = lin.weight @ x + lin.bias [+ mlp.2.weight @ gelu(mlp.0.weight @ x + mlp.0.bias) + mlp.2.bias]; the top m of z name the experts of target t"
-      },
-      "dtypes": "matrices f16, vectors (emb_norm, biases) f32",
-      "status": "to be trained (train/README.md, A router for a new model); train/export_routers.py container qwen4_moe writes the file"
-    },
-    {
-      "id": "linear_k1",
-      "path": "routers/linear_k1.safetensors",
-      "default": false,
-      "form": "linear",
-      "lag": 1,
-      "hidden": 0,
-      "index": "layer",
-      "targets": 40,
-      "features": {
-        "inputs": [
-          "emb",
-          "h_prev",
-          "h_lag"
-        ],
-        "layout": "x = [rmsnorm(emb) * emb_norm.weight, h_prev, h_lag]; h_lag absent for targets t < lag",
-        "emb": "the embed_tokens row of the token (bf16 widened to f32)",
-        "h": "the MLP hyper-connection's mixed output (the MoE block input); h_prev at target t for the previous token (zero at position 0), h_lag at target t - lag for this token",
-        "rms_eps": 1.1920929e-07,
-        "activation": "gelu_erf",
-        "output": "z = lin.weight @ x + lin.bias [+ mlp.2.weight @ gelu(mlp.0.weight @ x + mlp.0.bias) + mlp.2.bias]; the top m of z name the experts of target t"
-      },
-      "dtypes": "matrices f16, vectors (emb_norm, biases) f32",
-      "status": "to be trained (train/README.md, A router for a new model); train/export_routers.py container qwen4_moe writes the file"
-    },
-    {
-      "id": "linear_k2",
-      "path": "routers/linear_k2.safetensors",
-      "default": true,
-      "form": "linear",
-      "lag": 2,
-      "hidden": 0,
-      "index": "layer",
-      "targets": 40,
-      "features": {
-        "inputs": [
-          "emb",
-          "h_prev",
-          "h_lag"
-        ],
-        "layout": "x = [rmsnorm(emb) * emb_norm.weight, h_prev, h_lag]; h_lag absent for targets t < lag",
-        "emb": "the embed_tokens row of the token (bf16 widened to f32)",
-        "h": "the MLP hyper-connection's mixed output (the MoE block input); h_prev at target t for the previous token (zero at position 0), h_lag at target t - lag for this token",
-        "rms_eps": 1.1920929e-07,
-        "activation": "gelu_erf",
-        "output": "z = lin.weight @ x + lin.bias [+ mlp.2.weight @ gelu(mlp.0.weight @ x + mlp.0.bias) + mlp.2.bias]; the top m of z name the experts of target t"
-      },
-      "dtypes": "matrices f16, vectors (emb_norm, biases) f32",
-      "status": "to be trained (train/README.md, A router for a new model); train/export_routers.py container qwen4_moe writes the file"
-    },
-    {
-      "id": "linear_k3",
-      "path": "routers/linear_k3.safetensors",
-      "default": false,
-      "form": "linear",
-      "lag": 3,
-      "hidden": 0,
-      "index": "layer",
-      "targets": 40,
-      "features": {
-        "inputs": [
-          "emb",
-          "h_prev",
-          "h_lag"
-        ],
-        "layout": "x = [rmsnorm(emb) * emb_norm.weight, h_prev, h_lag]; h_lag absent for targets t < lag",
-        "emb": "the embed_tokens row of the token (bf16 widened to f32)",
-        "h": "the MLP hyper-connection's mixed output (the MoE block input); h_prev at target t for the previous token (zero at position 0), h_lag at target t - lag for this token",
-        "rms_eps": 1.1920929e-07,
-        "activation": "gelu_erf",
-        "output": "z = lin.weight @ x + lin.bias [+ mlp.2.weight @ gelu(mlp.0.weight @ x + mlp.0.bias) + mlp.2.bias]; the top m of z name the experts of target t"
-      },
-      "dtypes": "matrices f16, vectors (emb_norm, biases) f32",
-      "status": "to be trained (train/README.md, A router for a new model); train/export_routers.py container qwen4_moe writes the file"
-    },
-    {
-      "id": "linear_k4",
-      "path": "routers/linear_k4.safetensors",
-      "default": false,
-      "form": "linear",
-      "lag": 4,
-      "hidden": 0,
-      "index": "layer",
-      "targets": 40,
-      "features": {
-        "inputs": [
-          "emb",
-          "h_prev",
-          "h_lag"
-        ],
-        "layout": "x = [rmsnorm(emb) * emb_norm.weight, h_prev, h_lag]; h_lag absent for targets t < lag",
-        "emb": "the embed_tokens row of the token (bf16 widened to f32)",
-        "h": "the MLP hyper-connection's mixed output (the MoE block input); h_prev at target t for the previous token (zero at position 0), h_lag at target t - lag for this token",
-        "rms_eps": 1.1920929e-07,
-        "activation": "gelu_erf",
-        "output": "z = lin.weight @ x + lin.bias [+ mlp.2.weight @ gelu(mlp.0.weight @ x + mlp.0.bias) + mlp.2.bias]; the top m of z name the experts of target t"
-      },
-      "dtypes": "matrices f16, vectors (emb_norm, biases) f32",
-      "status": "to be trained (train/README.md, A router for a new model); train/export_routers.py container qwen4_moe writes the file"
-    }
-  ],
-  "unknown": [],
-  "prefill": {
-    "chunk": 512,
-    "span": 8192,
-    "whole_from": 1000,
-    "short_names": "router",
-    "join": 0,
-    "gpu_min": 64,
-    "waves": true,
-    "gpu_min_wave": 128,
-    "pack_min": 1,
-    "dn_rows": 64,
-    "scratch_mb": 768,
-    "lend": 1,
-    "apart": 1,
-    "drop_upto": 64,
-    "fast": 1,
-    "notes": "fast=1 verified on Base M4 16 GB (32/32 exact greedy agreement on 512-tok code prompt; 124.5 tok/s at 512, 153.9 tok/s at 1024); the batched prompt pass is the qwen4_exp family's (src/models/qwen4_exp/prefill.cpp)"
-  },
-  "drafting": {
-    "cost_prior": {
-      "pass_ms_over_step_ms": [
-        0,
-        1.0,
-        1.27,
-        1.61,
-        1.84,
-        2.16,
-        2.48,
-        2.79,
-        3.09
-      ],
-      "wait_over_step_wait": [
-        0,
-        1.0,
-        1.6,
-        2.1,
-        2.5,
-        3.0,
-        3.4,
-        3.8,
-        4.2
-      ],
-      "measured": "Base M4 16GB Prec::I8 verify-bench (results/mac_q4_verify_v4_2026-12-16.json & mac_q4_unified_v6_2026-12-20.json)"
-    },
-    "head_rule": "cost",
-    "note": "head_rule cost: the MTP head's chain ends where the next draft would not pay for its position and run, on the controller's pass costs and the head's calibrated probabilities (draft.h HeadSource::cost_rule); the head's top-1 probability is close to calibrated on this model (match rate at depth 1: 0.78 prose, 0.89 code, 0.65 chat, mean probability 0.74, 0.84, 0.69)",
-    "default_note": "profiles.<p>.drafts = {lookup, head, max}: the mac profile drafts with the head (the MTP layer), at most 3 drafts a pass; the phones leave it off. Measured on the base M4 under the cost rule (exact, 6.6 GB cache, the confidence router arm on both sides, 200 tokens, two alternating off/on pairs per prompt in each of two sessions, the ids identical): prose +14% and +21% tokens/s, code +12% and +12%, chat -1.3% and -0.1% (where drafting does not pay, the head backs off to about plain decoding); at 3.5 GB one chat pair, the head backed off throughout. The head's file is one of the mac profile's parts (the engine refuses a declared head it cannot load)"
-  },
-  "modes": {
+  "phone-small": {
+   "when": "iOS with less than 5.0 GB available at open (the 6 GB class)",
+   "mode": "fast",
+   "drafts": {
+    "lookup": false,
+    "head": false
+   },
+   "resident": "resident_q4",
+   "precision": "4-bit",
+   "precision_detail": "4-bit affine, groups of 64 (calibrated when the export exists, else plain)",
+   "names": {
     "exact": {
-      "definition": "Generated tokens never depend on the cache, the routers or timing: the model's own router picks 8 experts per layer and the engine waits for every one.",
-      "engine": "lossless"
+     "rule": "confidence",
+     "tau": 0.5,
+     "candidates": 16
     },
     "fast": {
-      "definition": "Cache-aware fast preset: sticky reuse, dynamic expert selection (dynk), and two-plane execution where configured; measured loss strictly below W3_g64 on the evaluation workload. Profile overrides still apply; this is not lossless.",
-      "engine": "approx:drop:w=0.15:beta=0.15:depth=1:unbiasw=1:dynk=0.80",
-      "wait_if": {
-        "routing_weight_over": 0.15,
-        "read_in_flight": true
-      },
-      "otherwise": "left out",
-      "substitute": false,
-      "renormalise": false
+     "rule": "top",
+     "m": 3
     }
-  },
-  "profiles": {
-    "mac": {
-      "when": "macOS",
-      "mode": "exact",
-      "drafts": {
-        "lookup": false,
-        "head": true,
-        "max": 3
-      },
-      "resident": "resident_q8",
-      "precision": "8-bit",
-      "precision_detail": "8-bit affine, groups of 64",
-      "names": {
-        "rule": "confidence",
-        "tau": 0.5,
-        "candidates": 16
-      },
-      "cache": "auto",
-      "cache_rule": "locked; size chosen from free memory at start (ceiling = physical memory - 5.5 GB - the process's other memory); shrinks 1 GB per check under memory pressure and grows back",
-      "prefill_gpu": {
-        "projections": 0.4,
-        "experts": 0.4
-      },
-      "prefill": {
-        "apart": 0
-      },
-      "run_ahead": {
-        "picks": 8,
-        "depth": 1
-      },
-      "modes": {
-        "fast": {
-          "resident": "resident_q4m",
-          "precision": "mixed: 4-bit, the matrices of resident.mixed_rule 8-bit",
-          "note": "fast mode reads the mixed in-memory file when the folder holds it, else this profile's resident (resident_q8); exact mode always reads resident_q8"
-        }
-      },
-      "parts": [
-        {
-          "path": "LICENSE",
-          "bytes": null,
-          "sha256": null
-        },
-        {
-          "path": "chat_template.jinja",
-          "bytes": null,
-          "sha256": null
-        },
-        {
-          "path": "config.json",
-          "bytes": 3831,
-          "sha256": "14f1a7430d1af641c545ad54bff3c0541994dc5a8061cd58245ff6f484a0b1ba"
-        },
-        {
-          "path": "generation_config.json",
-          "bytes": null,
-          "sha256": null
-        },
-        {
-          "path": "tokenizer.json",
-          "bytes": null,
-          "sha256": null
-        },
-        {
-          "path": "tokenizer_config.json",
-          "bytes": null,
-          "sha256": null
-        },
-        {
-          "path": "tiktoken.model",
-          "bytes": null,
-          "sha256": null
-        },
-        {
-          "path": "tokenization_qwen4.py",
-          "bytes": null,
-          "sha256": null
-        },
-        {
-          "path": "encoding_qwen4.py",
-          "bytes": null,
-          "sha256": null
-        },
-        {
-          "path": "store/meta.json",
-          "bytes": null,
-          "sha256": null
-        },
-        {
-          "path": "ngram/meta.json",
-          "bytes": null,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_00.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_01.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_02.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_03.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_04.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_05.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_06.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_07.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_08.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_09.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_10.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_11.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_12.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_13.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_14.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_15.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_16.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_17.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_18.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_19.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_20.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_21.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_22.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_23.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_24.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_25.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_26.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_27.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_28.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_29.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_30.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_31.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_32.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_33.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_34.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_35.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_36.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_37.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_38.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_39.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "ngram/part_00.bin",
-          "bytes": 1300029120,
-          "sha256": null
-        },
-        {
-          "path": "ngram/part_01.bin",
-          "bytes": 1300029120,
-          "sha256": null
-        },
-        {
-          "path": "ngram/part_02.bin",
-          "bytes": 1300029120,
-          "sha256": null
-        },
-        {
-          "path": "ngram/part_03.bin",
-          "bytes": 1300029120,
-          "sha256": null
-        },
-        {
-          "path": "ngram/part_04.bin",
-          "bytes": 1300029120,
-          "sha256": null
-        },
-        {
-          "path": "ngram/part_05.bin",
-          "bytes": 1300029120,
-          "sha256": null
-        },
-        {
-          "path": "ngram/part_06.bin",
-          "bytes": 1300029120,
-          "sha256": null
-        },
-        {
-          "path": "ngram/part_07.bin",
-          "bytes": 1300029120,
-          "sha256": null
-        },
-        {
-          "path": "ngram/part_08.bin",
-          "bytes": 1300029120,
-          "sha256": null
-        },
-        {
-          "path": "ngram/part_09.bin",
-          "bytes": 1300029120,
-          "sha256": null
-        },
-        {
-          "path": "ngram/part_10.bin",
-          "bytes": 1300029120,
-          "sha256": null
-        },
-        {
-          "path": "ngram/part_11.bin",
-          "bytes": 1300029120,
-          "sha256": null
-        },
-        {
-          "path": "ngram/part_12.bin",
-          "bytes": 1300029120,
-          "sha256": null
-        },
-        {
-          "path": "ngram/part_13.bin",
-          "bytes": 1300029120,
-          "sha256": null
-        },
-        {
-          "path": "ngram/part_14.bin",
-          "bytes": 1300029120,
-          "sha256": null
-        },
-        {
-          "path": "ngram/part_15.bin",
-          "bytes": 1300029120,
-          "sha256": null
-        },
-        {
-          "path": "resident.safetensors",
-          "bytes": null,
-          "sha256": null
-        },
-        {
-          "path": "mtp.safetensors",
-          "bytes": null,
-          "sha256": null
-        }
-      ],
-      "bytes": null,
-      "bytes_rule": "sum of the listed parts' bytes; moved-store.json is fetched first and is not listed"
-    },
-    "phone": {
-      "when": "iOS with at least 5.0 GB available at open",
-      "mode": "fast",
-      "drafts": {
-        "lookup": false,
-        "head": false
-      },
-      "resident": "resident_q8",
-      "precision": "8-bit",
-      "precision_detail": "8-bit affine, groups of 64",
-      "names": {
-        "rule": "confidence",
-        "tau": 0.5,
-        "candidates": 16
-      },
-      "cache": "slab",
-      "cache_rule": "locked slab sized at open: available - in-memory weights - router - 0.3 GB - 0.9 GB margin, clamped to 0.6-8 GB",
-      "min_available_gb": 5.0,
-      "readers": 8,
-      "prefill_gpu": {
-        "projections": 0.65,
-        "experts": 0.65
-      },
-      "run_ahead": {
-        "picks": 8,
-        "depth": 1,
-        "budget": 0.2,
-        "sat_skip": true,
-        "modes": [
-          "exact"
-        ]
-      },
-      "parts": [
-        {
-          "path": "LICENSE",
-          "bytes": null,
-          "sha256": null
-        },
-        {
-          "path": "chat_template.jinja",
-          "bytes": null,
-          "sha256": null
-        },
-        {
-          "path": "config.json",
-          "bytes": 3831,
-          "sha256": "14f1a7430d1af641c545ad54bff3c0541994dc5a8061cd58245ff6f484a0b1ba"
-        },
-        {
-          "path": "generation_config.json",
-          "bytes": null,
-          "sha256": null
-        },
-        {
-          "path": "tokenizer.json",
-          "bytes": null,
-          "sha256": null
-        },
-        {
-          "path": "tokenizer_config.json",
-          "bytes": null,
-          "sha256": null
-        },
-        {
-          "path": "tiktoken.model",
-          "bytes": null,
-          "sha256": null
-        },
-        {
-          "path": "tokenization_qwen4.py",
-          "bytes": null,
-          "sha256": null
-        },
-        {
-          "path": "encoding_qwen4.py",
-          "bytes": null,
-          "sha256": null
-        },
-        {
-          "path": "store/meta.json",
-          "bytes": null,
-          "sha256": null
-        },
-        {
-          "path": "ngram/meta.json",
-          "bytes": null,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_00.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_01.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_02.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_03.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_04.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_05.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_06.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_07.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_08.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_09.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_10.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_11.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_12.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_13.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_14.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_15.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_16.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_17.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_18.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_19.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_20.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_21.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_22.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_23.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_24.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_25.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_26.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_27.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_28.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_29.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_30.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_31.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_32.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_33.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_34.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_35.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_36.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_37.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_38.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_39.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "ngram/part_00.bin",
-          "bytes": 1300029120,
-          "sha256": null
-        },
-        {
-          "path": "ngram/part_01.bin",
-          "bytes": 1300029120,
-          "sha256": null
-        },
-        {
-          "path": "ngram/part_02.bin",
-          "bytes": 1300029120,
-          "sha256": null
-        },
-        {
-          "path": "ngram/part_03.bin",
-          "bytes": 1300029120,
-          "sha256": null
-        },
-        {
-          "path": "ngram/part_04.bin",
-          "bytes": 1300029120,
-          "sha256": null
-        },
-        {
-          "path": "ngram/part_05.bin",
-          "bytes": 1300029120,
-          "sha256": null
-        },
-        {
-          "path": "ngram/part_06.bin",
-          "bytes": 1300029120,
-          "sha256": null
-        },
-        {
-          "path": "ngram/part_07.bin",
-          "bytes": 1300029120,
-          "sha256": null
-        },
-        {
-          "path": "ngram/part_08.bin",
-          "bytes": 1300029120,
-          "sha256": null
-        },
-        {
-          "path": "ngram/part_09.bin",
-          "bytes": 1300029120,
-          "sha256": null
-        },
-        {
-          "path": "ngram/part_10.bin",
-          "bytes": 1300029120,
-          "sha256": null
-        },
-        {
-          "path": "ngram/part_11.bin",
-          "bytes": 1300029120,
-          "sha256": null
-        },
-        {
-          "path": "ngram/part_12.bin",
-          "bytes": 1300029120,
-          "sha256": null
-        },
-        {
-          "path": "ngram/part_13.bin",
-          "bytes": 1300029120,
-          "sha256": null
-        },
-        {
-          "path": "ngram/part_14.bin",
-          "bytes": 1300029120,
-          "sha256": null
-        },
-        {
-          "path": "ngram/part_15.bin",
-          "bytes": 1300029120,
-          "sha256": null
-        },
-        {
-          "path": "resident.safetensors",
-          "bytes": null,
-          "sha256": null
-        }
-      ],
-      "bytes": null,
-      "bytes_rule": "sum of the listed parts' bytes; moved-store.json is fetched first and is not listed"
-    },
-    "phone-small": {
-      "when": "iOS with less than 5.0 GB available at open (the 6 GB class)",
-      "mode": "fast",
-      "drafts": {
-        "lookup": false,
-        "head": false
-      },
-      "resident": "resident_q4",
-      "precision": "4-bit",
-      "precision_detail": "4-bit affine, groups of 64 (calibrated when the export exists, else plain)",
-      "names": {
-        "exact": {
-          "rule": "confidence",
-          "tau": 0.5,
-          "candidates": 16
-        },
-        "fast": {
-          "rule": "top",
-          "m": 3
-        }
-      },
-      "modes": {
-        "fast": {
-          "definition": "the model-level fast mode with this profile's leave-out threshold: sticky, depth-weighted selection that favors experts already in memory (beta 0.15; the routing weights stay unbiased), a dynamic expert count by cumulative routing weight (dynk 0.80), and a picked expert that is not in memory is read and waited for if its routing weight is over 0.10, and waited for if its read is already in flight; otherwise it is left out. Not lossless",
-          "engine": "approx:drop:w=0.10:beta=0.15:depth=1:unbiasw=1:dynk=0.80"
-        }
-      },
-      "cache": "slab",
-      "cache_rule": "locked slab sized at open by the built-in rule (available - in-memory weights - router - 0.3 GB - 0.9 GB margin, clamped to 0.6-8 GB) until this model's footprint beside the cache is measured on the device (the 35B declares a footprint target)",
-      "readers": 8,
-      "prefill_gpu": {
-        "projections": 0.65,
-        "experts": 0.65
-      },
-      "prefill": {
-        "apart": 1
-      },
-      "ctx": {
-        "positions": 16384
-      },
-      "run_ahead": {
-        "picks": 8,
-        "depth": 1,
-        "budget": 0.2,
-        "sat_skip": true,
-        "modes": [
-          "exact"
-        ]
-      },
-      "parts": [
-        {
-          "path": "LICENSE",
-          "bytes": null,
-          "sha256": null
-        },
-        {
-          "path": "chat_template.jinja",
-          "bytes": null,
-          "sha256": null
-        },
-        {
-          "path": "config.json",
-          "bytes": 3831,
-          "sha256": "14f1a7430d1af641c545ad54bff3c0541994dc5a8061cd58245ff6f484a0b1ba"
-        },
-        {
-          "path": "generation_config.json",
-          "bytes": null,
-          "sha256": null
-        },
-        {
-          "path": "tokenizer.json",
-          "bytes": null,
-          "sha256": null
-        },
-        {
-          "path": "tokenizer_config.json",
-          "bytes": null,
-          "sha256": null
-        },
-        {
-          "path": "tiktoken.model",
-          "bytes": null,
-          "sha256": null
-        },
-        {
-          "path": "tokenization_qwen4.py",
-          "bytes": null,
-          "sha256": null
-        },
-        {
-          "path": "encoding_qwen4.py",
-          "bytes": null,
-          "sha256": null
-        },
-        {
-          "path": "store/meta.json",
-          "bytes": null,
-          "sha256": null
-        },
-        {
-          "path": "ngram/meta.json",
-          "bytes": null,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_00.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_01.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_02.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_03.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_04.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_05.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_06.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_07.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_08.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_09.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_10.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_11.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_12.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_13.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_14.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_15.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_16.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_17.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_18.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_19.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_20.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_21.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_22.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_23.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_24.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_25.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_26.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_27.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_28.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_29.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_30.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_31.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_32.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_33.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_34.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_35.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_36.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_37.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_38.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "store/layer_39.bin",
-          "bytes": 452984832,
-          "sha256": null
-        },
-        {
-          "path": "ngram4/part_00.bin",
-          "bytes": 680015232,
-          "sha256": null
-        },
-        {
-          "path": "ngram4/part_01.bin",
-          "bytes": 680015232,
-          "sha256": null
-        },
-        {
-          "path": "ngram4/part_02.bin",
-          "bytes": 680015232,
-          "sha256": null
-        },
-        {
-          "path": "ngram4/part_03.bin",
-          "bytes": 680015232,
-          "sha256": null
-        },
-        {
-          "path": "ngram4/part_04.bin",
-          "bytes": 680015232,
-          "sha256": null
-        },
-        {
-          "path": "ngram4/part_05.bin",
-          "bytes": 680015232,
-          "sha256": null
-        },
-        {
-          "path": "ngram4/part_06.bin",
-          "bytes": 680015232,
-          "sha256": null
-        },
-        {
-          "path": "ngram4/part_07.bin",
-          "bytes": 680015232,
-          "sha256": null
-        },
-        {
-          "path": "ngram4/part_08.bin",
-          "bytes": 680015232,
-          "sha256": null
-        },
-        {
-          "path": "ngram4/part_09.bin",
-          "bytes": 680015232,
-          "sha256": null
-        },
-        {
-          "path": "ngram4/part_10.bin",
-          "bytes": 680015232,
-          "sha256": null
-        },
-        {
-          "path": "ngram4/part_11.bin",
-          "bytes": 680015232,
-          "sha256": null
-        },
-        {
-          "path": "ngram4/part_12.bin",
-          "bytes": 680015232,
-          "sha256": null
-        },
-        {
-          "path": "ngram4/part_13.bin",
-          "bytes": 680015232,
-          "sha256": null
-        },
-        {
-          "path": "ngram4/part_14.bin",
-          "bytes": 680015232,
-          "sha256": null
-        },
-        {
-          "path": "ngram4/part_15.bin",
-          "bytes": 680015232,
-          "sha256": null
-        },
-        {
-          "path": "resident.safetensors",
-          "bytes": null,
-          "sha256": null
-        },
-        {
-          "path": "ngram4/meta.json",
-          "bytes": null,
-          "sha256": null
-        }
-      ],
-      "bytes": null,
-      "bytes_rule": "sum of the listed parts' bytes; moved-store.json is fetched first and is not listed",
-      "ngram": "aff4"
+   },
+   "modes": {
+    "fast": {
+     "definition": "the model-level fast mode with this profile's leave-out threshold: sticky, depth-weighted selection that favors experts already in memory (beta 0.15; the routing weights stay unbiased), a dynamic expert count by cumulative routing weight (dynk 0.80), and a picked expert that is not in memory is read and waited for if its routing weight is over 0.10, and waited for if its read is already in flight; otherwise it is left out. Not lossless",
+     "engine": "approx:drop:w=0.10:beta=0.15:depth=1:unbiasw=1:dynk=0.80"
     }
-  },
-  "defaults": {
-    "routers": [
-      "linear_k2",
-      "mlp_k2_h512"
-    ],
-    "names": {
-      "rule": "confidence",
-      "tau": 0.5,
-      "candidates": 16
+   },
+   "cache": "slab",
+   "cache_rule": "locked slab sized at open by the built-in rule (available - in-memory weights - router - 0.3 GB - 0.9 GB margin, clamped to 0.6-8 GB) until this model's footprint beside the cache is measured on the device (the 35B declares a footprint target)",
+   "readers": 8,
+   "prefill_gpu": {
+    "projections": 0.65,
+    "experts": 0.65
+   },
+   "prefill": {
+    "apart": 1
+   },
+   "ctx": {
+    "positions": 16384
+   },
+   "run_ahead": {
+    "picks": 8,
+    "depth": 1,
+    "budget": 0.2,
+    "sat_skip": true,
+    "modes": [
+     "exact"
+    ]
+   },
+   "carried": "carried from Qwen3.6-35B-A3B's published manifest (python/convert/qwen3_5_moe/moved-store.json, where its measurements are); not measured on this model",
+   "parts": [
+    {
+     "path": "LICENSE",
+     "bytes": 11544,
+     "sha256": "bbedc3fda3305820b977265f01b8619d87570a6739de3a5582c3464840f1e57a"
     },
-    "cross_token": null,
-    "eviction": "auto",
-    "priority_reads": true,
-    "experts": "aff4_g64: our 4-bit affine, groups of 64 (store/)"
-  },
-  "layout": {
-    "derived_dir": "derived/",
-    "engine_cache_dir": ".dmeng/",
-    "rule": "engine-ready files are in derived/ under the engine's own names (<id>.<engine_format>.<first 12 hex of the source part's sha256>.bin); the engine looks for them in DIR/derived/ as well as DIR/.dmeng/ and derives what is missing into DIR/.dmeng/",
-    "profile_rule": "the engine picks the profile from the device; --profile NAME overrides it, --mode exact|fast overrides the profile's mode"
-  },
-  "generated": {
-    "by": "python/convert/qwen4_exp/manifest.py --template",
-    "date": null
+    {
+     "path": "chat_template.jinja",
+     "bytes": 11897,
+     "sha256": "33d8fe1cbc49b3320af4afe54b00b9cb14dbf26745e2284fa601bbf46eb958e0"
+    },
+    {
+     "path": "config.json",
+     "bytes": 3831,
+     "sha256": "14f1a7430d1af641c545ad54bff3c0541994dc5a8061cd58245ff6f484a0b1ba"
+    },
+    {
+     "path": "generation_config.json",
+     "bytes": 201,
+     "sha256": "fd7aeda4b1c5c23c80381ab32a06bde66a1da9a0266a3ae75eff7395c83a09fc"
+    },
+    {
+     "path": "tokenizer.json",
+     "bytes": 13305274,
+     "sha256": "acfb8b5f1aefe5b6705cb33f4bd82e0525efcd6c26658f26a15397696983262e"
+    },
+    {
+     "path": "tokenizer_config.json",
+     "bytes": 7334,
+     "sha256": "905ca410d792e6ac350c8b3047f49ea51ab5e9a2e83f054226a68cf458112d15"
+    },
+    {
+     "path": "tiktoken.model",
+     "bytes": 4827458,
+     "sha256": "0962a705e31bbe4a227efd28017240ad97378a5aeb16ea0fa0b818048dda7315"
+    },
+    {
+     "path": "tokenization_qwen4.py",
+     "bytes": 14766,
+     "sha256": "ce4252e2cbc736892abbb28b20270c3aa72246c42699367d926de1128e6eaa18"
+    },
+    {
+     "path": "encoding_qwen4.py",
+     "bytes": 32745,
+     "sha256": "65b904c1196040fce39387469b9c94a80d005a031eef441fdcdc282f2ee50ad7"
+    },
+    {
+     "path": "store/meta.json",
+     "bytes": 889,
+     "sha256": "1c343de808977b6d07cb94591e01e4117863645d91a9a2bb929a7aa2e4192727"
+    },
+    {
+     "path": "ngram4/meta.json",
+     "bytes": 1648,
+     "sha256": "ac1c0ecde76dae6ee49a1937829201ddb4da1c8f"
+    },
+    {
+     "path": "store/layer_00.bin",
+     "bytes": 452984832,
+     "sha256": "4cadbe5e872e13adf6eaa4895f1a4ab4ba09435eb3d394f34385dc92ac6f0429"
+    },
+    {
+     "path": "store/layer_01.bin",
+     "bytes": 452984832,
+     "sha256": "c266b1b80f4ccbd9678af7a683eb012f65de669dae9ee7b264f69a9da79281f2"
+    },
+    {
+     "path": "store/layer_02.bin",
+     "bytes": 452984832,
+     "sha256": "15b838b72b7d2507e32695e469633af3a5c920df0f08d18916b68beb4bdf3007"
+    },
+    {
+     "path": "store/layer_03.bin",
+     "bytes": 452984832,
+     "sha256": "be7adbbd1078b2c5a33669b275688636b27d2ddaed38eec65ecc13e2ff69e89b"
+    },
+    {
+     "path": "store/layer_04.bin",
+     "bytes": 452984832,
+     "sha256": "d6f3ca20d319e0d4614c4d0a002b67737b600f64b2be78bd68ee05c5b080e98f"
+    },
+    {
+     "path": "store/layer_05.bin",
+     "bytes": 452984832,
+     "sha256": "1d107032395c0eac4b47266e8eab2c608229c82c7b3139e3848cc83e3ed84b80"
+    },
+    {
+     "path": "store/layer_06.bin",
+     "bytes": 452984832,
+     "sha256": "43fea9708b697865a51215a387465a6883a8b3a35e538a6586194bfd503c60bc"
+    },
+    {
+     "path": "store/layer_07.bin",
+     "bytes": 452984832,
+     "sha256": "f9ec6ae50ccf01fadfae6f901b938c42f496c7da09d10f728f3f1e0b88c20c48"
+    },
+    {
+     "path": "store/layer_08.bin",
+     "bytes": 452984832,
+     "sha256": "1b6b9803fd5e9872896d8a889a3a47ae823b407ab455d1b186ae37b6a80bf276"
+    },
+    {
+     "path": "store/layer_09.bin",
+     "bytes": 452984832,
+     "sha256": "affaee65b1f373b0a83e2b3aef579e04e0e8f83bf39d4f73b4a3151c8eed774a"
+    },
+    {
+     "path": "store/layer_10.bin",
+     "bytes": 452984832,
+     "sha256": "506d661850aefb94e08a19470ae37fc07f93e485b34aaabe4680e36442a9b6b7"
+    },
+    {
+     "path": "store/layer_11.bin",
+     "bytes": 452984832,
+     "sha256": "a64c69b667d9d22663119f1658dbfeaf490432722f9787eae6481e8e9e67af45"
+    },
+    {
+     "path": "store/layer_12.bin",
+     "bytes": 452984832,
+     "sha256": "ac688db3a5f0a4677e31efd95edd80d96889f59c725861d788321469ebaea53e"
+    },
+    {
+     "path": "store/layer_13.bin",
+     "bytes": 452984832,
+     "sha256": "9062b5b5289b3a52ba714133750bf41fea6fe4bd7d92e199036393079541a6da"
+    },
+    {
+     "path": "store/layer_14.bin",
+     "bytes": 452984832,
+     "sha256": "2791608a5b1d321a74677955e99fca614f5ccfa587532b418d3057d2dd8fb718"
+    },
+    {
+     "path": "store/layer_15.bin",
+     "bytes": 452984832,
+     "sha256": "4481759be452029284bbaaadc2dd12ac7f6a85430ce19dde464d0ec3c0980a36"
+    },
+    {
+     "path": "store/layer_16.bin",
+     "bytes": 452984832,
+     "sha256": "d10f8d4ea8aa03ff5a6fa1455ad401196022fbac718a8b96fea177a218d28035"
+    },
+    {
+     "path": "store/layer_17.bin",
+     "bytes": 452984832,
+     "sha256": "4db5235251efb601d09a64642abd1a8ef384562a2661bb29390e511ffcd9c2bd"
+    },
+    {
+     "path": "store/layer_18.bin",
+     "bytes": 452984832,
+     "sha256": "4ccc5091d0262dbe79cc306cac5f4b633032b35cb342435cd928d5ffa2f6a91e"
+    },
+    {
+     "path": "store/layer_19.bin",
+     "bytes": 452984832,
+     "sha256": "410c0334ca13c3dbf9d171fbd1258eb247975ac37e4baab5347ae9e594faef67"
+    },
+    {
+     "path": "store/layer_20.bin",
+     "bytes": 452984832,
+     "sha256": "0e5c32464b9282d47e92c1bffc142dcdeee4b349d02f635af69f7813febe463b"
+    },
+    {
+     "path": "store/layer_21.bin",
+     "bytes": 452984832,
+     "sha256": "f789df6af0ed11a182b15f1e4a9c2fd7b1b54b0595da40a636287320eb305f54"
+    },
+    {
+     "path": "store/layer_22.bin",
+     "bytes": 452984832,
+     "sha256": "3936a30e8d7fb38e69a51b5325738b34ef6f44f6e9c3fad8a158b70236a1f898"
+    },
+    {
+     "path": "store/layer_23.bin",
+     "bytes": 452984832,
+     "sha256": "27e3d2ad2b8f54c966daacdb78c9ecf16ea311ee8a824250b92895b8ecb28bad"
+    },
+    {
+     "path": "store/layer_24.bin",
+     "bytes": 452984832,
+     "sha256": "3ffcf8dd4c98f12c5f04fa91c5ad77fd56efb7f3904051713f040d752bcd085d"
+    },
+    {
+     "path": "store/layer_25.bin",
+     "bytes": 452984832,
+     "sha256": "f4af1e7de0d0974ca7f49f8471692816a3f79b70f3184f24589825379ff8df98"
+    },
+    {
+     "path": "store/layer_26.bin",
+     "bytes": 452984832,
+     "sha256": "b95725c085eafe2fea2a206a7afc4b2b9100052aadbaa2ba5ac2c6a824c86460"
+    },
+    {
+     "path": "store/layer_27.bin",
+     "bytes": 452984832,
+     "sha256": "e9f35f1247fe2a5ddcb6fde5e689f3b8dafc729360f062b129922a4d2ba25235"
+    },
+    {
+     "path": "store/layer_28.bin",
+     "bytes": 452984832,
+     "sha256": "ce220932558d168cd93a49a08b4e49dcdd1f98d2763b2b9f49d5b411596eb89d"
+    },
+    {
+     "path": "store/layer_29.bin",
+     "bytes": 452984832,
+     "sha256": "34d4d300cca49eba2bc3945a8a9bab065582486798e1e8d4b7147627ee604023"
+    },
+    {
+     "path": "store/layer_30.bin",
+     "bytes": 452984832,
+     "sha256": "eb03357e9822c9cde43095bf5b426c2e83addeb6ef205a82f8419dbeba79d86b"
+    },
+    {
+     "path": "store/layer_31.bin",
+     "bytes": 452984832,
+     "sha256": "0596b1dd57eab1a7d6f9e5ebc8f4e60a91de30011be5e0f222e0223e92d12fe7"
+    },
+    {
+     "path": "store/layer_32.bin",
+     "bytes": 452984832,
+     "sha256": "30dfbd7f278f3e509004c58e280e9c2cb2b0fa6ddcd13b994599563bceb04277"
+    },
+    {
+     "path": "store/layer_33.bin",
+     "bytes": 452984832,
+     "sha256": "70f9630568000759aae540fba7edab718052d41f142636efc1607de4a1d6016c"
+    },
+    {
+     "path": "store/layer_34.bin",
+     "bytes": 452984832,
+     "sha256": "5ad75d9cb2278ff8e092deb303e30939b9f3641caa5c03526b17441766161298"
+    },
+    {
+     "path": "store/layer_35.bin",
+     "bytes": 452984832,
+     "sha256": "ef74eab4cdc68b957f4b42ec71602a1267a41b2c8b4127f11bb55969016a430b"
+    },
+    {
+     "path": "store/layer_36.bin",
+     "bytes": 452984832,
+     "sha256": "0bee17114e97520cfd9ca2ba00f25d8895927676f8d65033eb490f8ae126e2b7"
+    },
+    {
+     "path": "store/layer_37.bin",
+     "bytes": 452984832,
+     "sha256": "39efcbfd3e4bf0deda2b95664e330af92e5a4e075946a28f1fbfa21429714b60"
+    },
+    {
+     "path": "store/layer_38.bin",
+     "bytes": 452984832,
+     "sha256": "9ad23f89c5c4d9e99ffa89ed28afa79d5dd79207f6bea57c65da6fc7f5372df7"
+    },
+    {
+     "path": "store/layer_39.bin",
+     "bytes": 452984832,
+     "sha256": "1f4e219db8e3a8a0c6626fbc66d2d18154277dd1bf7f012480db6d0635d11dd5"
+    },
+    {
+     "path": "ngram4/part_00.bin",
+     "bytes": 680015232,
+     "sha256": "9db4e5a47042b5e481597d9d5c3a322677fad9f639ba4abeaab09c3978f4a0b0"
+    },
+    {
+     "path": "ngram4/part_01.bin",
+     "bytes": 680015232,
+     "sha256": "d236666fbb9cacac75c102e7b83166b3255604b87436e552ed89acef20fbd1f7"
+    },
+    {
+     "path": "ngram4/part_02.bin",
+     "bytes": 680015232,
+     "sha256": "8f5f055f9d90804367696683fee8d890fcdfe1a259d8df880d9553a001878de9"
+    },
+    {
+     "path": "ngram4/part_03.bin",
+     "bytes": 680015232,
+     "sha256": "dc37f5a9d2bb967c899a3efd853695a3ce0a9527e75d0f9d913e5686fece66b2"
+    },
+    {
+     "path": "ngram4/part_04.bin",
+     "bytes": 680015232,
+     "sha256": "27352f993dff05f0d19d87e884a2dcb295db34fa003cc79692b4870d8ff34113"
+    },
+    {
+     "path": "ngram4/part_05.bin",
+     "bytes": 680015232,
+     "sha256": "b2dff1e7260f69494d918c86ab3a1853095c8a6079928589eb253b65158b3a69"
+    },
+    {
+     "path": "ngram4/part_06.bin",
+     "bytes": 680015232,
+     "sha256": "e2789c8dda765f957f504c4e82c7632d146aa1eab90688f0b6c8172a696a5589"
+    },
+    {
+     "path": "ngram4/part_07.bin",
+     "bytes": 680015232,
+     "sha256": "634f1173ae2eb5a08e7cca6dfc06a599221b1860d7b0102082b7afc60a6f6a07"
+    },
+    {
+     "path": "ngram4/part_08.bin",
+     "bytes": 680015232,
+     "sha256": "30b08445b877fcdd656ad621b0026cd9d615de7d75344db1a4794f0ea2b45f76"
+    },
+    {
+     "path": "ngram4/part_09.bin",
+     "bytes": 680015232,
+     "sha256": "f2843b43c6a4a3a7f875c0c1f861b25e5f8d4ef62c3bad76fdf9d4608f9a85b3"
+    },
+    {
+     "path": "ngram4/part_10.bin",
+     "bytes": 680015232,
+     "sha256": "518770cfe97f3b9db5afc7ce497e97f33d3f4ecdd61a6da8d7d7e964c7de77d7"
+    },
+    {
+     "path": "ngram4/part_11.bin",
+     "bytes": 680015232,
+     "sha256": "d0e95c30b93f34ad2e35ad93327aa40c9bc15adea1a8e8d09451d5aa15b6d4bc"
+    },
+    {
+     "path": "ngram4/part_12.bin",
+     "bytes": 680015232,
+     "sha256": "d57470dafc848a94eec917c09c0da7e0ad41e9b95ec28b55c5b117bdb73cd402"
+    },
+    {
+     "path": "ngram4/part_13.bin",
+     "bytes": 680015232,
+     "sha256": "fc917785348f7275882e527ecce190063a66cb69936b69a99a285120b8db74ca"
+    },
+    {
+     "path": "ngram4/part_14.bin",
+     "bytes": 680015232,
+     "sha256": "11357b24101b5342f798356afc087806bf53551bebf2797a74d945422d7e4324"
+    },
+    {
+     "path": "ngram4/part_15.bin",
+     "bytes": 680015232,
+     "sha256": "fbe6658ef19f340b30ee0cc816a1a3974110a99518eb0393d57e7426ef57e5c5"
+    },
+    {
+     "path": "derived/resident_q4.dmres1.c9be9beaf295.bin",
+     "bytes": 1352613888,
+     "sha256": "dc2cd129df2b98e226e74a78a9b938e38fdc37b746041b09d728d17b4d5b608a"
+    },
+    {
+     "path": "embeddings.safetensors",
+     "bytes": 1017119224,
+     "sha256": "ad07b1ef2d088290d963e403256ce13f367d221b0e42683aa3d0851c284f8e57"
+    },
+    {
+     "path": "ngram4/check.json",
+     "bytes": 2406,
+     "sha256": "b7bf7cce80670310836e9ecfa60bc75fbd615a5e"
+    },
+    {
+     "path": "ngram4/sha256.txt",
+     "bytes": 1527,
+     "sha256": "f6dd476fcd6f1ea78aa67c84308f83d1c7606e94"
+    },
+    {
+     "path": "derived/router.linear_k2.q8.dmr1.bin",
+     "bytes": 68091904,
+     "sha256": "67ef94c51f18e234e7c402c5f15798fb0148d829d6dc2710ca89f5ea5f2fb3c9",
+     "optional": true
+    },
+    {
+     "path": "derived/sticky.dmg2.bin",
+     "bytes": 20508,
+     "sha256": "7224a2829c4af7cb75f0d48e68136a08cc9d8b108fc20a3bad0f556d8bba0043",
+     "optional": true
+    }
+   ],
+   "bytes": 31455704036,
+   "bytes_rule": "sum of the listed parts' bytes; moved-store.json is fetched first and is not listed"
   }
+ },
+ "defaults": {
+  "routers": [
+   "linear_k2"
+  ],
+  "names": {
+   "rule": "confidence",
+   "tau": 0.5,
+   "candidates": 16
+  },
+  "cross_token": {
+   "routers": [
+    "xtok_s39_h512"
+   ],
+   "source": 39,
+   "tau": 0.5,
+   "priority_reads": true
+  },
+  "eviction": "auto",
+  "priority_reads": true,
+  "experts": "aff4_g64: our 4-bit affine, groups of 64 (store/)",
+  "carried": "carried from Qwen3.6-35B-A3B's published manifest (python/convert/qwen3_5_moe/moved-store.json, where its measurements are); not measured on this model"
+ },
+ "layout": {
+  "derived_dir": "derived/",
+  "engine_cache_dir": ".dmeng/",
+  "rule": "engine-ready files are in derived/ under the engine's own names (<id>.<engine_format>.<first 12 hex of the source part's sha256>.bin); the engine looks for them in DIR/derived/ as well as DIR/.dmeng/ and derives what is missing into DIR/.dmeng/",
+  "profile_rule": "the engine picks the profile from the device; --profile NAME overrides it, --mode exact|fast overrides the profile's mode"
+ },
+ "generated": {
+  "by": "python/convert/qwen4_exp/manifest.py",
+  "date": null
+ },
+ "cross_token_routers": [
+  {
+   "id": "xtok_s39_h512",
+   "path": "routers/xtok_s39_h512.safetensors",
+   "bytes": 39350304,
+   "sha256": "cd28b6d3ba3238bae62d6a8117d882d19dfd80518595588386f2b5ab4cb05dde",
+   "default": true,
+   "form": "xtok",
+   "source_step": 39,
+   "targets": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5
+   ],
+   "hidden": 512
+  }
+ ]
 }

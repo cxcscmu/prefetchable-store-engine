@@ -347,7 +347,15 @@ static const char* PUBLISHED_DEFAULTS = R"JSON({
  },
  "qwen4_moe": {
   "defaults": {
-   "cross_token": null,
+   "carried": "carried from Qwen3.6-35B-A3B's published manifest (python/convert/qwen3_5_moe/moved-store.json, where its measurements are); not measured on this model",
+   "cross_token": {
+    "priority_reads": true,
+    "routers": [
+     "xtok_s39_h512"
+    ],
+    "source": 39,
+    "tau": 0.5
+   },
    "eviction": "auto",
    "names": {
     "candidates": 16,
@@ -356,37 +364,11 @@ static const char* PUBLISHED_DEFAULTS = R"JSON({
    },
    "priority_reads": true,
    "routers": [
-    "linear_k2",
-    "mlp_k2_h512"
+    "linear_k2"
    ]
   },
   "drafting": {
-   "cost_prior": {
-    "measured": "Base M4 16GB Prec::I8 verify-bench (results/mac_q4_verify_v4_2026-12-16.json & mac_q4_unified_v6_2026-12-20.json)",
-    "pass_ms_over_step_ms": [
-     0,
-     1.0,
-     1.27,
-     1.61,
-     1.84,
-     2.16,
-     2.48,
-     2.79,
-     3.09
-    ],
-    "wait_over_step_wait": [
-     0,
-     1.0,
-     1.6,
-     2.1,
-     2.5,
-     3.0,
-     3.4,
-     3.8,
-     4.2
-    ]
-   },
-   "head_rule": "cost"
+   "cost_prior": null
   },
   "modes": {
    "exact": {
@@ -401,7 +383,6 @@ static const char* PUBLISHED_DEFAULTS = R"JSON({
    "chunk": 512,
    "dn_rows": 64,
    "drop_upto": 64,
-   "fast": 1,
    "gpu_min": 64,
    "gpu_min_wave": 128,
    "join": 0,
@@ -416,10 +397,10 @@ static const char* PUBLISHED_DEFAULTS = R"JSON({
   "profiles": {
    "mac": {
     "cache": "auto",
+    "carried": "carried from Qwen3.6-35B-A3B's published manifest (python/convert/qwen3_5_moe/moved-store.json, where its measurements are); not measured on this model",
     "drafts": {
-     "head": true,
-     "lookup": false,
-     "max": 3
+     "head": false,
+     "lookup": false
     },
     "mode": "exact",
     "modes": {
@@ -447,6 +428,7 @@ static const char* PUBLISHED_DEFAULTS = R"JSON({
    },
    "phone": {
     "cache": "slab",
+    "carried": "carried from Qwen3.6-35B-A3B's published manifest (python/convert/qwen3_5_moe/moved-store.json, where its measurements are); not measured on this model",
     "drafts": {
      "head": false,
      "lookup": false
@@ -476,6 +458,7 @@ static const char* PUBLISHED_DEFAULTS = R"JSON({
    },
    "phone-small": {
     "cache": "slab",
+    "carried": "carried from Qwen3.6-35B-A3B's published manifest (python/convert/qwen3_5_moe/moved-store.json, where its measurements are); not measured on this model",
     "ctx": {
      "positions": 16384
     },
