@@ -341,18 +341,16 @@ void Routers::finish_z(Core& c, int t, const float* pre, const float* lagr, int 
     zz[e] = z[e] + (hid > 0 ? z2[e] + y.m2_b[e] : 0.f);
     idx[e] = e;
   }
-  bool sticky_pf = false;
-  const int L_step = c.mi.step_layer[t];
   if (c.ns.on && sticky_pf_enabled()) {
-    const RoutingPolicy rp = resolve_layer(L_step, c.mi.layers, c.ns, c.K);
-    const bool use_cb = c.sticky_cache_bias_on && (size_t)(L_step + 1) * (size_t)NE <= c.sticky_cache_bias.size();
+    const int L = c.mi.step_layer[t];
+    const RoutingPolicy rp = resolve_layer(L, c.mi.layers, c.ns, c.K);
+    const bool use_cb = c.sticky_cache_bias_on && (size_t)(L + 1) * (size_t)NE <= c.sticky_cache_bias.size();
     if (rp.sticky_on || use_cb) {
-      sticky_pf = true;
-      const float* cb_row = use_cb ? c.sticky_cache_bias.data() + (size_t)L_step * (size_t)NE : nullptr;
+      const float* cb_row = use_cb ? c.sticky_cache_bias.data() + (size_t)L * (size_t)NE : nullptr;
       const float scale = (c.mi.family == "inkling2_loop" || c.mi.family == "deepseek_v41") ? 4.0f : 1.0f;
       for (int e = 0; e < NE; e++) {
-        const int s = c.cache.slot_of(L_step, e);
-        if (s >= 0 && c.cache.ready(L_step, s)) zz[e] += scale * (cb_row ? cb_row[e] : rp.bL);
+        const int s = c.cache.slot_of(L, e);
+        if (s >= 0 && c.cache.ready(L, s)) zz[e] += scale * (cb_row ? cb_row[e] : rp.bL);
       }
     }
   }
@@ -379,22 +377,11 @@ void Routers::finish_z(Core& c, int t, const float* pre, const float* lagr, int 
     }
   }
   if (!active) return;
-  const bool sticky_uncached_quota = (tau < 0 && sticky_pf && m < c.K);
-  const int scan_lim = sticky_uncached_quota ? std::min(std::max(m, c.K), keep) : keep;
-  per_step = sticky_uncached_quota ? scan_lim : (tau < 0 ? std::min(m, keep) : std::min(cand, keep));
-  int uncached_taken = 0;
-  for (int j = 0; j < scan_lim; j++) {
+  per_step = tau < 0 ? std::min(m, keep) : std::min(cand, keep);
+  for (int j = 0; j < keep; j++) {
     bool take;
     float conf = -1.f;  // (the top-m rule has no calibrated probability: the rank alone)
-    if (sticky_uncached_quota) {
-      const int sl = c.cache.slot_of(L_step, n[j]);
-      if (sl >= 0 && c.cache.ready(L_step, sl)) {
-        take = true;
-      } else {
-        take = uncached_taken < m;
-        if (take) uncached_taken++;
-      }
-    } else if (tau < 0) {
+    if (tau < 0) {
       take = j < m;
     } else {
       if (j >= cand) break;
