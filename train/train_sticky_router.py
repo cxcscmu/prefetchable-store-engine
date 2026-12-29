@@ -455,6 +455,106 @@ def _build_qwen4_exp_device_map(tcfg, n_gpu: int):
     return dm
 
 
+def _install_ampere_gpu_kernel():
+    """Exact GPU PyTorch fallback for DeepSeek-V4.1-Flash inference/kernel.py on SM < 8.9 (e.g. A6000/A100)."""
+    import types
+    mod = types.ModuleType("kernel")
+    fp4_pos = [0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0]
+    fp4_lut_vals = fp4_pos + [-v for v in fp4_pos]
+    lut_cache = {}
+
+    def _get_lut(dev):
+        t = lut_cache.get(str(dev))
+        if t is None:
+            t = torch.tensor(fp4_lut_vals, dtype=torch.float32, device=dev)
+            lut_cache[str(dev)] = t
+        return t
+
+    def act_quant(x, block_size=128, scale_fmt=None, scale_dtype=torch.float32, inplace=False):
+        xb = x.float().unflatten(-1, (-1, block_size))
+        amax = xb.abs().amax(dim=-1, keepdim=True).clamp_min(1e-4)
+        inv = 1.0 / 448.0
+        if scale_fmt is not None:
+            s = torch.pow(2.0, torch.ceil(torch.log2(amax * inv)))
+        else:
+            s = amax * inv
+        q = (xb / s).clamp(-448.0, 448.0).to(torch.float8_e4m3fn)
+        if inplace:
+            x.copy_((q.float() * s).flatten(-2).to(x.dtype))
+            return x
+        return q.flatten(-2), s.squeeze(-1).to(scale_dtype)
+
+    def fp4_act_quant(x, block_size=32, inplace=False, scale_dtype=torch.float8_e8m0fnu):
+        xb = x.float().unflatten(-1, (-1, block_size))
+        fp4_max = 6.0
+        if scale_dtype == torch.float8_e4m3fn:
+            amax = xb.abs().amax(dim=-1, keepdim=True).clamp_min(fp4_max * (2.0**-9))
+            s = (amax / fp4_max).to(torch.float8_e4m3fn).float()
+        else:
+            amax = xb.abs().amax(dim=-1, keepdim=True).clamp_min(fp4_max * (2.0**-126))
+            s = torch.pow(2.0, torch.ceil(torch.log2(amax / fp4_max)))
+        levels = torch.tensor(fp4_pos, dtype=torch.float32, device=x.device)
+        vals = (xb / s).clamp(-fp4_max, fp4_max)
+        idx = (vals.abs().unsqueeze(-1) - levels).abs().argmin(dim=-1)
+        q = torch.sign(vals) * levels[idx]
+        if inplace:
+            x.copy_((q * s).flatten(-2).to(x.dtype))
+            return x
+        return (q * s).flatten(-2).to(x.dtype), s.squeeze(-1).to(scale_dtype)
+
+    def fp8_gemm(a, a_s, b, b_s, scale_dtype=torch.float32, block_size=128):
+        af = a.float().unflatten(-1, (a_s.size(-1), -1)) * a_s.float().unsqueeze(-1)
+        af = af.flatten(-2).to(torch.bfloat16)
+        ob = b.size(0) // b_s.size(0)
+        ib = b.size(1) // b_s.size(1)
+        bf = (b.float().unflatten(0, (-1, ob)).unflatten(-1, (-1, ib))
+              * b_s.float()[:, None, :, None]).flatten(2, 3).flatten(0, 1).to(torch.bfloat16)
+        return F.linear(af, bf)
+
+    def fp4_gemm(a, a_s, b, b_s, scale_dtype=torch.float32, act_block_size=128):
+        af = a.float().unflatten(-1, (a_s.size(-1), -1)) * a_s.float().unsqueeze(-1)
+        af = af.flatten(-2).to(torch.bfloat16)
+        u8 = b.view(torch.uint8)
+        lut = _get_lut(b.device)
+        q = torch.stack([lut[(u8 & 0x0F).long()], lut[((u8 >> 4) & 0x0F).long()]], dim=-1).reshape(b.size(0), -1)
+        bf = (q.unflatten(-1, (b_s.size(1), 32)) * b_s.float().unsqueeze(-1)).flatten(-2).to(torch.bfloat16)
+        return F.linear(af, bf)
+
+    def hc_split_sinkhorn(mixes, hc_scale, hc_base, hc_mult=4, sinkhorn_iters=20, eps=1e-6):
+        b, s, _ = mixes.size()
+        m = mixes.float()
+        pre = torch.sigmoid(m[..., :hc_mult] * hc_scale[0] + hc_base[:hc_mult]) + eps
+        post = 2.0 * torch.sigmoid(m[..., hc_mult : 2 * hc_mult] * hc_scale[1] + hc_base[hc_mult : 2 * hc_mult])
+        c = (m[..., 2 * hc_mult :] * hc_scale[2] + hc_base[2 * hc_mult :]).view(b, s, hc_mult, hc_mult)
+        c = c.softmax(-1) + eps
+        c = c / (c.sum(-2, keepdim=True) + eps)
+        for _ in range(sinkhorn_iters - 1):
+            c = c / (c.sum(-1, keepdim=True) + eps)
+            c = c / (c.sum(-2, keepdim=True) + eps)
+        return pre, post, c
+
+    def sparse_attn(q, kv, attn_sink, topk_idxs, softmax_scale):
+        b, s, h, d = q.shape
+        valid = topk_idxs >= 0
+        safe_idx = topk_idxs.clamp_min(0)
+        kv_g = kv.unsqueeze(1).expand(b, s, -1, d).gather(2, safe_idx.long().unsqueeze(-1).expand(-1, -1, -1, d))
+        scores = torch.einsum("bshd,bskd->bshk", q.float(), kv_g.float()) * softmax_scale
+        scores = scores.masked_fill(~valid.unsqueeze(2), -1e30)
+        sink = attn_sink.float().view(1, 1, h, 1).expand(b, s, h, 1)
+        probs = torch.softmax(torch.cat([scores, sink], dim=-1), dim=-1)[..., :-1]
+        probs = probs.masked_fill(~valid.unsqueeze(2), 0.0)
+        o = torch.einsum("bshk,bskd->bshd", probs, kv_g.float())
+        return o.to(q.dtype)
+
+    mod.act_quant = act_quant
+    mod.fp4_act_quant = fp4_act_quant
+    mod.fp8_gemm = fp8_gemm
+    mod.fp4_gemm = fp4_gemm
+    mod.hc_split_sinkhorn = hc_split_sinkhorn
+    mod.sparse_attn = sparse_attn
+    sys.modules["kernel"] = mod
+
+
 def _load_deepseek_v41(args: argparse.Namespace):
     """Load deepseek-ai/DeepSeek-V4.1-Flash via router_deepseek_v41's pipeline-parallel loader (Engram on CPU)."""
     if not torch.cuda.is_available():
@@ -468,9 +568,41 @@ def _load_deepseek_v41(args: argparse.Namespace):
     with open(os.path.join(src, "inference", "config.json"), encoding="utf-8") as f:
         raw = json.load(f)
     sys.path.insert(0, os.path.join(src, "inference"))
+    cap_sm = torch.cuda.get_device_capability(0)
+    if cap_sm < (8, 9) or os.environ.get("DS_PYTORCH_KERNEL", "0") == "1":
+        print(f"[sticky-dmg2] DeepSeek-V4.1-Flash using exact PyTorch BF16 kernel fallback (SM {cap_sm[0]}.{cap_sm[1]})", flush=True)
+        _install_ampere_gpu_kernel()
     import model as ds_model
     n_gpu, nl = torch.cuda.device_count(), int(raw["n_layers"])
-    mdev = [torch.device(f"cuda:{L * n_gpu // nl}") for L in range(nl)]
+    total_vram_gb = sum(torch.cuda.get_device_properties(i).total_memory for i in range(n_gpu)) / (1024**3)
+    if total_vram_gb >= 340.0:
+        mdev = [torch.device(f"cuda:{L * n_gpu // nl}") for L in range(nl)]
+    else:
+        engram_ids = set(raw.get("engram_layer_ids", [1, 14]))
+        gpu_cap = [
+            max(0.0, torch.cuda.get_device_properties(i).total_memory / (1024**3)
+                - (18.0 if i == 0 else (14.0 if i == n_gpu - 1 else 10.0)))
+            for i in range(n_gpu)
+        ]
+        layer_gb = 7.8
+        mdev = [None] * nl
+        for L in sorted(engram_ids):
+            if 0 <= L < nl:
+                mdev[L] = torch.device("cuda:0")
+                gpu_cap[0] = max(0.0, gpu_cap[0] - layer_gb)
+        g = 0
+        for L in range(nl):
+            if mdev[L] is not None:
+                continue
+            while g < n_gpu and gpu_cap[g] < layer_gb:
+                g += 1
+            if g < n_gpu:
+                mdev[L] = torch.device(f"cuda:{g}")
+                gpu_cap[g] -= layer_gb
+            else:
+                mdev[L] = torch.device("cpu")
+        n_cpu_layers = sum(1 for d in mdev if d.type == "cpu")
+        print(f"[sticky-dmg2] DeepSeek-V4.1-Flash CPU layer streaming: total_vram={total_vram_gb:.1f}GiB, gpu_layers={nl - n_cpu_layers}, cpu_layers={n_cpu_layers}", flush=True)
     tok = AutoTokenizer.from_pretrained(src)
     ds_script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "router_deepseek_v41.py")
     ds_funcs = (
@@ -479,8 +611,9 @@ def _load_deepseek_v41(args: argparse.Namespace):
     )
     vals = dict(
         BATCH=args.batch_size, D=int(raw["dim"]), E=os.environ.get, ENGRAM_CPU=True, EVAL_BATCH=args.batch_size,
-        F=F, IN_DEV=mdev[0], K=int(raw["n_activated_experts"]), MDEV=mdev, NE=int(raw["n_routed_experts"]),
-        NL=nl, N_GPU=n_gpu, OUT_DEV=mdev[-1], RAW_INF_CFG=raw, SEQ=args.seq_len, SRC=src, TINY=False,
+        F=F, IN_DEV=mdev[0] if mdev[0].type == "cuda" else torch.device("cuda:0"), K=int(raw["n_activated_experts"]),
+        MDEV=mdev, NE=int(raw["n_routed_experts"]), NL=nl, N_GPU=n_gpu,
+        OUT_DEV=torch.device(f"cuda:{n_gpu - 1}"), RAW_INF_CFG=raw, SEQ=args.seq_len, SRC=src, TINY=False,
         VOCAB_SIZE=int(raw["vocab_size"]), _WIN_IDX_CACHE={}, ctx={}, ds_model=ds_model, json=json,
         log=lambda tag, **kw: print(tag, kw, flush=True), model=None, os=os, safe_open=safe_open,
         time=_time, tok=tok, torch=torch,
@@ -494,13 +627,63 @@ def _load_deepseek_v41(args: argparse.Namespace):
     for p in ds_m.parameters():
         p.requires_grad_(False)
 
+    has_cpu_layers = any(d.type == "cpu" for d in mdev)
+    stream_dev = torch.device("cuda:0")
+
     def forward_fn(ids: torch.Tensor) -> torch.Tensor:
-        h = vals["forward_backbone"](ids, return_logits=True)
-        vals["ctx"].clear()
-        return F.linear(h.float(), ds_m.head.weight.float())
+        if not has_cpu_layers:
+            h = vals["forward_backbone"](ids, return_logits=True)
+            vals["ctx"].clear()
+            return F.linear(h.float(), ds_m.head.weight.float())
+        with ds_model.set_dtype(torch.bfloat16):
+            ds_model.shared_attn.compress_kv = None
+            ds_model.shared_attn.index_k = None
+            ds_model.shared_attn.topk_idxs = None
+            ds_model.shared_attn.candidates = None
+            ids_cpu = ids.cpu() if ids.device.type != "cpu" else ids
+            engram_hashes = ds_m.engram_hash(ids_cpu, 0, None) if ds_m.engram_hash is not None else None
+            in_dev = vals["IN_DEV"]
+            out_dev = vals["OUT_DEV"]
+            torch.cuda.set_device(in_dev)
+            h0 = ds_m.embed(ids.to(in_dev))
+            h = h0.unsqueeze(2).repeat(1, 1, ds_m.hc_mult, 1)
+            pre_mix = ds_model.make_identity_pre_mix(h, ds_m.hc_mult)
+            cur_dev = in_dev
+            for L, layer in enumerate(ds_m.layers):
+                dev = mdev[L]
+                run_dev = stream_dev if dev.type == "cpu" else dev
+                torch.cuda.set_device(run_dev)
+                if run_dev != cur_dev:
+                    h = h.to(run_dev)
+                    pre_mix = pre_mix.to(run_dev)
+                    sa = ds_model.shared_attn
+                    if sa.compress_kv is not None and sa.compress_kv.device != run_dev:
+                        sa.compress_kv = sa.compress_kv.to(run_dev)
+                    if sa.index_k is not None and sa.index_k.device != run_dev:
+                        sa.index_k = sa.index_k.to(run_dev)
+                    if sa.topk_idxs is not None and sa.topk_idxs.device != run_dev:
+                        sa.topk_idxs = sa.topk_idxs.to(run_dev)
+                    if sa.candidates is not None and sa.candidates.device != run_dev:
+                        sa.candidates = sa.candidates.to(run_dev)
+                    cur_dev = run_dev
+                if dev.type == "cpu":
+                    layer.to(stream_dev)
+                    vals["reattach_scales"](layer)
+                if layer.engram is not None:
+                    eh = engram_hashes[:, :, layer.engram.layer_hash_index, :]
+                    h = layer.engram(h, eh, None)
+                h, pre_mix = layer(h, 0, pre_mix, None)
+                if dev.type == "cpu":
+                    layer.to("cpu")
+            torch.cuda.set_device(out_dev)
+            if h.device != out_dev:
+                h, pre_mix = h.to(out_dev), pre_mix.to(out_dev)
+            h = ds_m.layers[-1].hc_pre(h, pre_mix)
+            h = ds_m.norm(h)
+            return F.linear(h.float(), ds_m.head.weight.float())
 
     routers = [(f"layers.{L}.ffn.gate", layer.ffn.gate) for L, layer in enumerate(ds_m.layers)]
-    return tok, ds_m, forward_fn, routers, mdev[0]
+    return tok, ds_m, forward_fn, routers, vals["IN_DEV"]
 
 
 def _build_qwen4_moe_device_map(tcfg, n_gpu: int):
