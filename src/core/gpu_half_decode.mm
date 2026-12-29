@@ -1104,7 +1104,7 @@ bool GpuHalf::dec_moe(int W, int H, int K, int I, int SI, int act, float gcap, f
 
 size_t GpuHalf::dec_route_scratch(int W, int H, int NE, int K, int I, int SI) {  // (dec_route_moe's takes)
   const size_t w = (size_t)W, r = w * K;
-  return 2 * al((size_t)NE * 4) + al(r * I * 2) + al(w * SI * 2) + al((r + w) * H * 2) + 3 * al(r * 4) + 3 * al(w * 4) + al(64);
+  return 3 * al((size_t)NE * 4) + al(r * I * 2) + al(w * SI * 2) + al((r + w) * H * 2) + 3 * al(r * 4) + 3 * al(w * 4) + al(64);
 }
 
 bool GpuHalf::dec_route_moe(const DecRouteCfg& c) {
@@ -1123,6 +1123,7 @@ bool GpuHalf::dec_route_moe(const DecRouteCfg& c) {
   auto take = [&](size_t n) { const size_t o = off; off += al(n); return o; };
   const int A = c.W * c.K + sh_cnt * c.W;
   const size_t slot_tab_o = take((size_t)c.NE * 4), rbias_o = take((size_t)c.NE * 4);
+  const size_t sbias_o = c.sticky_bias ? take((size_t)c.NE * 4) : 0;
   const size_t oact = take((size_t)c.W * c.K * c.I * 2);
   const size_t oact_sh = sh ? take((size_t)c.W * c.SI * 2) : 0;
   const size_t oe = take((size_t)A * c.H * 2);
@@ -1139,6 +1140,7 @@ bool GpuHalf::dec_route_moe(const DecRouteCfg& c) {
   std::memcpy(S + slot_tab_o, c.slot_tab, (size_t)c.NE * 4);
   if (c.router_bias) std::memcpy(S + rbias_o, c.router_bias, (size_t)c.NE * 4);
   else std::memset(S + rbias_o, 0, (size_t)c.NE * 4);
+  if (c.sticky_bias) std::memcpy(S + sbias_o, c.sticky_bias, (size_t)c.NE * 4);
   if (sh) {
     uint32_t* dp = (uint32_t*)(S + sh_mp);
     uint32_t* dr = (uint32_t*)(S + sh_mr);
@@ -1244,6 +1246,8 @@ bool GpuHalf::dec_route_moe(const DecRouteCfg& c) {
     uint64_t rlog_f, slot_tab, picked_out, ow, osw, mpos, mrow, ind_off, rbias, trailer;
     uint32_t sigmoid;
     float route_scale;
+    uint32_t pad1;
+    uint64_t sbias;
   } rp{
     (uint32_t)c.layer, (uint32_t)c.W, (uint32_t)c.NE, (uint32_t)c.K, (uint32_t)c.H, (uint32_t)c.I, c.exp_fmt, c.fused_gu ? 1u : 0u,
     (uint32_t)c.k_base, c.renorm ? 1u : 0u, c.sh_scalar_gate ? 1u : 0u, c.approx_on ? 1u : 0u,
@@ -1253,7 +1257,7 @@ bool GpuHalf::dec_route_moe(const DecRouteCfg& c) {
     (uint32_t)c.x_h_off, (uint32_t)oact, (uint32_t)oe, 0u,
     (uint64_t)c.rec_bytes, s0 + c.gu_c, s0 + c.gu_s, s0 + c.gu_b, s0 + c.up_c, s0 + c.up_s, s0 + c.up_b, s0 + c.dn_c, s0 + c.dn_s, s0 + c.dn_b,
     c.rlog_f_off, slot_tab_o, c.picked_out_off, ow, osw, mpos, mrow, ind_off, rbias_o, c.trailer >= 0 ? s0 + (uint64_t)c.trailer : NOMAP,
-    c.sigmoid ? (c.sqrtsoftplus ? 2u : 1u) : 0u, c.route_scale
+    c.sigmoid ? (c.sqrtsoftplus ? 2u : 1u) : 0u, c.route_scale, 0u, c.sticky_bias ? (uint64_t)sbias_o : NOMAP
   };
   [d.en setComputePipelineState:g.route_pick];
   [d.en setBuffer:d.st offset:0 atIndex:0];

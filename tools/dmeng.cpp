@@ -764,10 +764,10 @@ int main(int argc, char** argv) {
   } else if (fh_auto) {
     a.fast_head = 0;
   }
-  const std::string sg = !a.sticky_gates.empty()
-      ? a.sticky_gates
-      : (C.ns.on && !a.no_sticky_gates ? StickyGates::auto_path(a.model)
-         : (StickyGates::env_path() && std::strcmp(StickyGates::env_path(), "0") != 0 ? StickyGates::env_path() : ""));
+  const std::string sg = a.no_sticky_gates ? std::string()
+      : (!a.sticky_gates.empty() ? a.sticky_gates
+         : (C.ns.on ? StickyGates::auto_path(a.model)
+            : (StickyGates::env_path() && std::strcmp(StickyGates::env_path(), "0") != 0 ? StickyGates::env_path() : "")));
   if (!sg.empty() && !M->set_option("sticky_gates", sg, err)) return die("sticky_gates", err);
   if (a.run_ahead > 0 && !M->set_option("run_ahead", std::to_string(a.run_ahead), err)) return die("model", err);
   C.ra_budget = a.ra_budget;

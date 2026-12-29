@@ -563,6 +563,11 @@ def eval_cached_tau(drafter, lm_w, emb_w, ev_pairs, C: int, W: int, ev_taps, ev_
 
 
 def train_hf(args):
+    if args.family == "deepseek_v41":
+        raise SystemExit(
+            "train_dflash.py: deepseek_v41 uses DeepSeek's custom FP4/FP8 inference loader "
+            "(not HF AutoModelForCausalLM); Phase 3 Sprint B adds the staged DeepSeek teacher hook."
+        )
     print(f"Loading {args.model} ({args.family}) for DFlash training...", flush=True)
     tok, model = chf.load_hf_model_and_tok(args.family, args.model, use_kernels=False)
     cfg = model.config.text_config if hasattr(model.config, "text_config") else model.config

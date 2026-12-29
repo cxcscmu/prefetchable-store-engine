@@ -282,7 +282,7 @@ struct Inkling : Model {
     rows.row(tok, out);
     return true;
   }
-  int head_argmax(const float* hn, float* conf) override;
+  int head_argmax(const float* hn, float* conf, int vocab_limit = 0) override;
   int head_argmax_n(const float* hns, int n, int32_t* out_ids, float* out_conf, int vocab_limit = 0) override;
   std::vector<float> vhn;  // the last verify's post-norm final hidden per position
   XBuf dh_x;
@@ -1865,6 +1865,8 @@ bool Inkling::gpu_pass(const int32_t* ids, int n, Want want, bool rollback) {
     q.act = (int)mv.act, q.gcap = mv.gate_cap, q.ucap = mv.up_cap;
     q.renorm = true, q.sigmoid = true, q.route_scale = mv.route_scale, q.router_bias = mv.router_bias;
     resolve_layer(L, c.NL, ns, K).to_gpu(q);
+    if (ns.on && core->sticky_cache_bias_on && (size_t)(L + 1) * (size_t)NE <= core->sticky_cache_bias.size())
+      q.sticky_bias = core->sticky_cache_bias.data() + (size_t)L * (size_t)NE;
     q.exp_fmt = weight_fmt_id(kind), q.exp_gmul = 1.f, q.trailer = F.fmt == Fmt::NVFP4 ? F.trailer : -1;
     q.slab_base = P.slab, q.slab_bytes = P.slab_bytes, q.rec_bytes = P.rec, q.fused_gu = F.fused;
     q.gu_c = F.gu_c, q.gu_s = F.gu_s, q.gu_b = F.gu_b, q.up_c = F.up_c, q.up_s = F.up_s, q.up_b = F.up_b, q.dn_c = F.dn_c, q.dn_s = F.dn_s, q.dn_b = F.dn_b;
@@ -3115,18 +3117,20 @@ bool Inkling::forward_chunk(const int32_t* ids, int n, bool want_last, bool all_
   return true;
 }
 
-int Inkling::head_argmax(const float* hn, float* conf) {
+int Inkling::head_argmax(const float* hn, float* conf, int vocab_limit) {
   if (dh_x.cap < c.H) dh_x.init(c.H, prec);
   dh_x.prep(hn, c.H);
   dh_lg.resize(c.V);
   Job jh = {&head, &dh_x.q, hn, dh_lg.data()};
   run_rows(*core->pool, &jh, 1, 64, ref);
+  int VO = c.VU;
+  if (vocab_limit > 0 && vocab_limit < VO) VO = vocab_limit;
   int id = 0;
-  for (int r = 1; r < c.VU; r++)
+  for (int r = 1; r < VO; r++)
     if (dh_lg[r] > dh_lg[id]) id = r;  // softcap is increasing: the same argmax
   const float top = softcap(dh_lg[id], c.softcap);
   double zs = 0;
-  for (int r = 0; r < c.VU; r++) zs += std::exp((double)(softcap(dh_lg[r], c.softcap) - top));
+  for (int r = 0; r < VO; r++) zs += std::exp((double)(softcap(dh_lg[r], c.softcap) - top));
   if (conf) *conf = (float)(1.0 / zs);
   return id;
 }

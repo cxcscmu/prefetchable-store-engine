@@ -3,7 +3,7 @@
   "resident": "q4",
   "threads": 6,
   "n": 120,
-  "sticky_gates": "sticky_q4_dmg2sw.bin (FineWeb-Edu 11650764, lam=0.30, full_kl=0.074149, lru_miss@64=-55.75%) + DMENG_STICKY_PF=1",
+  "sticky_gates": "sticky_q4_dmg2sw.bin (FineWeb-Edu, lam=0.30, full_kl=0.074149, lru_miss@64=-55.75%) + DMENG_STICKY_PF=1",
   "cases": {
     "cache_6.6_code": {
       "cache_gb": 6.6,

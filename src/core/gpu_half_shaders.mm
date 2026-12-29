@@ -1371,6 +1371,7 @@ struct RoutePickP {
   ulong rlog_f, slot_tab, picked_out, ow, osw, mpos, mrow, ind_off;
   ulong rbias, trailer;  // trailer (NOMAP: none): NVFP4 records with multipliers of their own, [amax gate_up, down, denominators]
   uint sigmoid; float route_scale;  // sigmoid: 0 softmax, 1 sigmoid, 2 sqrt(softplus)
+  uint pad1; ulong sbias;
 };
 
 // slot_tab: -1 not held, else the slot.
@@ -1410,6 +1411,7 @@ kernel void route_pick_k(device uchar* st [[buffer(0)]], device HJob* jobs [[buf
   device const int* slots = (device const int*)(st + p.slot_tab);
   device const float* rlog = (device const float*)(st + p.rlog_f);
   device const float* rbias = (device const float*)(st + p.rbias);
+  device const float* sbias = p.sbias != ~0ull ? (device const float*)(st + p.sbias) : nullptr;
   const bool sigm = p.sigmoid != 0u;
   device int* picked = (device int*)(st + p.picked_out);
   device float* ow = (device float*)(st + p.ow);
@@ -1430,7 +1432,8 @@ kernel void route_pick_k(device uchar* st [[buffer(0)]], device HJob* jobs [[buf
     for (uint e = tid; e < p.NE; e += 128u) {
       const float l = lg[e], y = 1.0f / (1.0f + exp(fabs(l))), v = p.sigmoid == 2u ? sqrt_softplus(l) : sigm ? (l < 0.0f ? y : 1.0f - y) : l;
       raw[e] = v;
-      bz[e] = v + (sigm ? rbias[e] : 0.0f) + (p.sticky_on && slots[e] >= 0 ? p.bL : 0.0f);
+      const float b_use = sbias ? sbias[e] : p.bL;
+      bz[e] = v + (sigm ? rbias[e] : 0.0f) + (p.sticky_on && slots[e] >= 0 ? b_use : 0.0f);
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     float mx = -INFINITY;

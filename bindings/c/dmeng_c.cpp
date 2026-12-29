@@ -296,7 +296,10 @@ dm_engine* dm_open(const char* model_dir, const dm_open_opts* opts) {
   // measurement can set what the struct has no field for: --bg-ranks, --layer-caps auto:fit, --mode approx:drop:w=0.12, --rd-prio)
   std::string model_opts;
   std::string draft_cost = "\x01";  // run:draft-cost=FILE|none (the C API's own; unset: the profile's cache folder, as dmserve)
+  std::string dflash_path;
+  int dflash_vocab = 0;
   int fast_head = -1;               // run:fast-head=0|1 (the C API's own; unset: DMENG_CAPI_FAST_HEAD, else on)
+  bool no_sticky_gates = false;
   {
     const std::string mo = o.model_options ? o.model_options : "";
     for (size_t i = 0; i < mo.size();) {
@@ -308,6 +311,9 @@ dm_engine* dm_open(const char* model_dir, const dm_open_opts* opts) {
         std::string flag = kv.substr(4, q == std::string::npos ? std::string::npos : q - 4);
         if (flag.rfind("--", 0) != 0) flag = "--" + flag;  // run:bg-ranks=8 as run:--bg-ranks=8
         if (flag == "--draft-cost") draft_cost = q == std::string::npos ? "" : kv.substr(q + 1);
+        else if (flag == "--dflash") dflash_path = q == std::string::npos ? "" : kv.substr(q + 1);
+        else if (flag == "--dflash-vocab") dflash_vocab = std::stoi(q == std::string::npos ? "0" : kv.substr(q + 1));
+        else if (flag == "--no-sticky-gates") no_sticky_gates = (q == std::string::npos || kv.substr(q + 1) != "0");
         else if (flag == "--fast-head") {
           const std::string v = q == std::string::npos ? "" : kv.substr(q + 1);
           if (v != "0" && v != "1" && err.empty()) err = "run:fast-head: 0 or 1, got '" + v + "'";
@@ -337,7 +343,6 @@ dm_engine* dm_open(const char* model_dir, const dm_open_opts* opts) {
   if (profiled) e->preset_json = P.json();
   // drafting, resolved as in dmeng and dmserve (explicit run:draft=MODE / run:drafts=0|1 > the profile's drafts > off):
   // dm_step_n drafts with it; dm_step stays plain decoding
-  std::string dflash_path;  // (DMENG_DFLASH_PATH, when drafting is on)
   if (!DraftSession::resolve(ro.draft, dflash_path, err)) {
     g_err = "draft: " + err;
     return nullptr;
@@ -549,7 +554,8 @@ dm_engine* dm_open(const char* model_dir, const dm_open_opts* opts) {
     g_err = "mode: exact|fast|lossless|approx:drop[:w=W], got " + mode;
     return nullptr;
   }
-  if (model_opts.find("sticky_gates=") == std::string::npos) {
+  if (!no_sticky_gates && model_opts.find("sticky_gates=") == std::string::npos &&
+      model_opts.find("no-sticky-gates=1") == std::string::npos) {
     const std::string sg = e->C->ns.on
         ? StickyGates::auto_path(model_dir)
         : (StickyGates::env_path() && std::strcmp(StickyGates::env_path(), "0") != 0 ? StickyGates::env_path() : "");
@@ -675,6 +681,7 @@ dm_engine* dm_open(const char* model_dir, const dm_open_opts* opts) {
     DraftSessionOpts dso;
     dso.mode = ro.draft;
     dso.dflash_path = dflash_path;
+    dso.dflash_vocab = dflash_vocab;
     dso.ctl.max = ro.draft_max;
     dso.max_explicit = g.draft_max.has_value();
     dso.ctl.early = ro.early;

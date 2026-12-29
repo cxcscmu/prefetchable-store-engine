@@ -281,6 +281,7 @@ struct GpuHalf {
     bool sqrtsoftplus = false;  // with sigmoid: MoeView::SQRTSOFTPLUS_BIAS_TOPK_SCALED, the scores sqrt(softplus)
     float route_scale = 1.f;
     const float* router_bias = nullptr;
+    const float* sticky_bias = nullptr;
     long trailer = -1;  // NVFP4 records with their own multipliers (ExpertFormat::trailer; exp_gmul is then not read)
   };
   static size_t dec_route_scratch(int W, int H, int NE, int K, int I, int SI);  // bytes (scratch_end - scratch_off)
@@ -451,6 +452,7 @@ struct GpuHalf {
     bool sqrtsoftplus = false;  // with sigmoid: MoeView::SQRTSOFTPLUS_BIAS_TOPK_SCALED, the scores sqrt(softplus)
     float route_scale = 1.f;
     const float* router_bias = nullptr;
+    const float* sticky_bias = nullptr;
     long trailer = -1;  // NVFP4 records with their own multipliers (ExpertFormat::trailer; exp_gmul is then not read)
   };
   static size_t dec_route_scratch(int, int, int, int, int, int) { return 0; }

@@ -1204,12 +1204,12 @@ void Flash::step(State& s0, int32_t tok, Want want) {
   }
   cur_inj2 = nullptr;
   if (mtp) mtp_tap(S->pos, hyp.data());
-  if (want != Want::NONE) {
+  if (want != Want::NONE || !df_taps.empty()) {
     hc_step(fin, hyp.data(), x.data(), nullptr);
     for (size_t ti = 0; ti < df_taps.size(); ti++)
       if (df_taps[ti] < 0 || df_taps[ti] == c.NL - 1)
         std::memcpy(df_tap_step.data() + ti * H, x.data(), (size_t)H * 4);
-    head_step(x.data(), want);
+    if (want != Want::NONE) head_step(x.data(), want);
   }
   S->ng_ctx[0] = S->ng_ctx[1];
   S->ng_ctx[1] = tok;

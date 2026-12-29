@@ -539,12 +539,14 @@ bool Flash::embed_row(int32_t tok, float* out) const {
   const_cast<EmbedRows&>(embeddings).row(tok, out);
   return true;
 }
-int Flash::head_argmax(const float* x, float* conf) {
+int Flash::head_argmax(const float* x, float* conf, int vocab_limit) {
   product(head, x, output.data(), 64);
+  int VO = mi.vocab;
+  if (vocab_limit > 0 && vocab_limit < VO) VO = vocab_limit;
   int id=0;
-  for(int r=1; r<mi.vocab; ++r) if(output[r]>output[id]) id=r;
+  for(int r=1; r<VO; ++r) if(output[r]>output[id]) id=r;
   double zs=0;
-  for(int r=0; r<mi.vocab; ++r) zs += std::exp((double)(output[r]-output[id]));
+  for(int r=0; r<VO; ++r) zs += std::exp((double)(output[r]-output[id]));
   if(conf) *conf = (float)(1.0/zs);
   return id;
 }
@@ -1338,6 +1340,8 @@ bool Flash::gpu_pass(Sequence& s, const int32_t* ids, int n, Want want, bool ver
     q.act = (int)mv.act, q.gcap = mv.gate_cap, q.ucap = mv.up_cap;
     q.renorm = true, q.sigmoid = true, q.sqrtsoftplus = true, q.route_scale = mv.route_scale, q.router_bias = mv.router_bias;
     resolve_layer(l, NL, ns, K).to_gpu(q);
+    if (ns.on && core->sticky_cache_bias_on && (size_t)(l + 1) * (size_t)NE <= core->sticky_cache_bias.size())
+      q.sticky_bias = core->sticky_cache_bias.data() + (size_t)l * (size_t)NE;
     q.exp_fmt = weight_fmt_id(kind), q.exp_gmul = 1.f;
     q.slab_base = P.slab, q.slab_bytes = P.slab_bytes, q.rec_bytes = P.rec, q.fused_gu = F.fused;
     q.gu_c = F.gu_c, q.gu_s = F.gu_s, q.gu_b = F.gu_b, q.up_c = F.up_c, q.up_s = F.up_s, q.up_b = F.up_b, q.dn_c = F.dn_c, q.dn_s = F.dn_s, q.dn_b = F.dn_b;

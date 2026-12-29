@@ -107,6 +107,7 @@ struct Args {
   std::string draft_cost;  // the measured pass costs: read at start (when present), written after each drafted request
   double draft_margin = 0.05;
   std::string dflash_path;
+  int dflash_vocab = 0;
   double gpu_frac = 0;       // prefill: share of each attention projection's rows on the GPU (exact); 0 = CPU only
   double gpu_experts = 0;    // prefill: share of the experts' rows on the GPU (exact); 0 = CPU only
   int gpu_min = 0;           // prefill: GPU for sub-chunks of at least this many positions; 0 = the model's declared
@@ -454,6 +455,7 @@ int main(int argc, char** argv) {
     else if (k == "--draft-gate") a.draft_gate = std::stoi(v());
     else if (k == "--draft-margin") a.draft_margin = std::stod(v());
     else if (k == "--dflash") a.dflash_path = v();
+    else if (k == "--dflash-vocab") a.dflash_vocab = std::stoi(v());
     else if (k == "--sticky-gates") a.sticky_gates = v();
     else if (k == "--no-sticky-gates") a.no_sticky_gates = true;
     else if (k == "--probe-every") a.probe_every = std::stoi(v());
@@ -620,10 +622,10 @@ int main(int argc, char** argv) {
     return 2;
   }
   {
-    const std::string sg = !a.sticky_gates.empty()
-        ? a.sticky_gates
-        : (C.ns.on && !a.no_sticky_gates ? StickyGates::auto_path(a.model)
-           : (StickyGates::env_path() && std::strcmp(StickyGates::env_path(), "0") != 0 ? StickyGates::env_path() : ""));
+    const std::string sg = a.no_sticky_gates ? std::string()
+        : (!a.sticky_gates.empty() ? a.sticky_gates
+           : (C.ns.on ? StickyGates::auto_path(a.model)
+              : (StickyGates::env_path() && std::strcmp(StickyGates::env_path(), "0") != 0 ? StickyGates::env_path() : "")));
     if (!sg.empty() && !M->set_option("sticky_gates", sg, err)) {
       fprintf(stderr, "sticky_gates: %s\n", err.c_str());
       return 1;
@@ -700,6 +702,7 @@ int main(int argc, char** argv) {
   DraftSessionOpts dso;
   dso.mode = a.draft;
   dso.dflash_path = a.dflash_path;
+  dso.dflash_vocab = a.dflash_vocab;
   dso.ctl.max = a.draft_max;
   dso.max_explicit = a.g.draft_max.has_value();
   dso.ctl.early = a.early;

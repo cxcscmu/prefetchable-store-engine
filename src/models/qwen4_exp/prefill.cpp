@@ -795,11 +795,12 @@ const float* Flash::dflash_tap(int i) const {
              : nullptr;
 }
 
-int Flash::head_argmax(const float* hn, float* conf) {
+int Flash::head_argmax(const float* hn, float* conf, int vocab_limit) {
   if (dh_x.cap < c.H) dh_x.init(c.H, prec);
   dh_x.prep(hn, c.H);
   dh_lg.resize(c.V);
-  const int VO = mi.vocab_out > 0 ? mi.vocab_out : c.V;
+  int VO = mi.vocab_out > 0 ? mi.vocab_out : c.V;
+  if (vocab_limit > 0 && vocab_limit < VO) VO = vocab_limit;
   Job jh = {&head, &dh_x.q, hn, dh_lg.data()};  // the full head (the confidence needs every logit)
   run_rows(*core->pool, &jh, 1, 64, ref);
   int id = 0;
@@ -816,8 +817,8 @@ int Flash::head_argmax_n(const float* hns, int n, int32_t* out_ids, float* out_c
   int VO = mi.vocab_out > 0 ? mi.vocab_out : c.V;
   if (vocab_limit > 0 && vocab_limit < VO) VO = vocab_limit;
   if (!ref && gpu_head_argmax_n(gpu, head, VO, 0.f, hns, n, out_ids, out_conf)) return n;
-  if (n == 1 && VO == (mi.vocab_out > 0 ? mi.vocab_out : c.V)) {
-    out_ids[0] = head_argmax(hns, out_conf);
+  if (n == 1) {
+    out_ids[0] = head_argmax(hns, out_conf, vocab_limit);
     return out_ids[0] >= 0 ? 1 : 0;
   }
   if (fast_head && !ref && VO == c.V) {
@@ -1306,6 +1307,8 @@ bool Flash::gpu_pass(const int32_t* ids, int n, Want want, Ver* ver) {
       rc_cfg.renorm = mv.renorm;
       rc_cfg.sh_scalar_gate = (W.shgate.kind != Weight::NONE);
       resolve_layer(L, NL, core->ns, c.K).to_gpu(rc_cfg);
+      if (core->ns.on && core->sticky_cache_bias_on && (size_t)(L + 1) * (size_t)NE <= core->sticky_cache_bias.size())
+        rc_cfg.sticky_bias = core->sticky_cache_bias.data() + (size_t)L * (size_t)NE;
       rc_cfg.gcap = mv.gate_cap; rc_cfg.ucap = mv.up_cap;
       rc_cfg.exp_fmt = weight_fmt_id(xg.kind);
       rc_cfg.exp_gmul = xg.gmul;
