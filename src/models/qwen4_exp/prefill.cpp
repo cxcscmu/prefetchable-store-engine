@@ -795,7 +795,7 @@ const float* Flash::dflash_tap(int i) const {
              : nullptr;
 }
 
-int Flash::head_argmax(const float* hn, float* conf, int vocab_limit) {
+int Flash::head_argmax(const float* hn, float* conf, int vocab_limit, const uint32_t* row_ids) {
   if (dh_x.cap < c.H) dh_x.init(c.H, prec);
   dh_x.prep(hn, c.H);
   dh_lg.resize(c.V);
@@ -803,25 +803,29 @@ int Flash::head_argmax(const float* hn, float* conf, int vocab_limit) {
   if (vocab_limit > 0 && vocab_limit < VO) VO = vocab_limit;
   Job jh = {&head, &dh_x.q, hn, dh_lg.data()};  // the full head (the confidence needs every logit)
   run_rows(*core->pool, &jh, 1, 64, ref);
-  int id = 0;
-  for (int r = 1; r < VO; r++)
-    if (dh_lg[r] > dh_lg[id]) id = r;
+  auto row_at = [&](int r) -> int { return row_ids ? (int)row_ids[r] : r; };
+  int best_r = 0;
+  float best_lg = dh_lg[row_at(0)];
+  for (int r = 1; r < VO; r++) {
+    const float v = dh_lg[row_at(r)];
+    if (v > best_lg) best_lg = v, best_r = r;
+  }
   double zs = 0;
-  for (int r = 0; r < VO; r++) zs += std::exp((double)(dh_lg[r] - dh_lg[id]));
+  for (int r = 0; r < VO; r++) zs += std::exp((double)(dh_lg[row_at(r)] - best_lg));
   if (conf) *conf = (float)(1.0 / zs);
-  return id;
+  return row_at(best_r);
 }
 
-int Flash::head_argmax_n(const float* hns, int n, int32_t* out_ids, float* out_conf, int vocab_limit) {
+int Flash::head_argmax_n(const float* hns, int n, int32_t* out_ids, float* out_conf, int vocab_limit, const uint32_t* row_ids) {
   if (n <= 0) return 0;
   int VO = mi.vocab_out > 0 ? mi.vocab_out : c.V;
   if (vocab_limit > 0 && vocab_limit < VO) VO = vocab_limit;
-  if (!ref && gpu_head_argmax_n(gpu, head, VO, 0.f, hns, n, out_ids, out_conf)) return n;
+  if (!ref && gpu_head_argmax_n(gpu, head, VO, 0.f, hns, n, out_ids, out_conf, row_ids)) return n;
   if (n == 1) {
-    out_ids[0] = head_argmax(hns, out_conf, vocab_limit);
+    out_ids[0] = head_argmax(hns, out_conf, vocab_limit, row_ids);
     return out_ids[0] >= 0 ? 1 : 0;
   }
-  if (fast_head && !ref && VO == c.V) {
+  if (fast_head && !ref && !row_ids && VO == c.V) {
     static thread_local std::vector<XBuf> xbs;
     static thread_local std::vector<float> lg_buf;
     if ((int)xbs.size() < n) xbs.resize(n);

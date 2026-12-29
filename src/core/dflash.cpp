@@ -176,6 +176,25 @@ bool DFlashSource::load(const std::string& path, const ModelInfo& mi, Pool* pool
       return (err = "dflash: truncated union_proj"), false;
     }
   }
+  shortlist_ids.clear();
+  if (flags & FLAG_SHORTLIST) {
+    uint32_t vs = 0;
+    if (fread(&vs, 4, 1, f) != 1 || vs == 0 || (int)vs > mi.vocab) {
+      fclose(f);
+      return (err = "dflash: invalid shortlist count in " + path), false;
+    }
+    shortlist_ids.resize(vs);
+    if (fread(shortlist_ids.data(), 4, vs, f) != vs) {
+      fclose(f);
+      return (err = "dflash: truncated shortlist_ids in " + path), false;
+    }
+    for (uint32_t rid : shortlist_ids) {
+      if ((int)rid >= mi.vocab) {
+        fclose(f);
+        return (err = "dflash: shortlist id out of vocab range in " + path), false;
+      }
+    }
+  }
   fclose(f);
   xh_.init(H, Prec::I16);
   xtap_.init(H * n_tap, Prec::I16);

@@ -124,7 +124,8 @@ bool prefill_option(const std::string& name, const std::string& value, PrefillOp
 // Model::head_argmax_n on the GPU (GpuHalf::head_argmax_n): on the fast prompt path's GpuHalf when there is one, else on one of
 // its own that wraps nothing but the head (gpu_decode=0, exact mode: neither that path nor the options change). false: not
 // computed, the caller's CPU path does it
-bool gpu_head_argmax_n(GpuShare& gpu, const Weight& head, int VO, float softcap, const float* hns, int n, int32_t* out_ids, float* out_conf);
+bool gpu_head_argmax_n(GpuShare& gpu, const Weight& head, int VO, float softcap, const float* hns, int n, int32_t* out_ids, float* out_conf,
+                       const uint32_t* row_ids = nullptr);
 
 // A span's MoE settings on the core (Core::chunk_waves, chunk_wave_gpu_min, chunk_pack_affine / _shared,
 // chunk_dn_rows) for the life of the object, put back after: every family's span pass holds one around its layers

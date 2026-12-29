@@ -733,7 +733,7 @@ inline void hmx_impl(device const uchar* w, device uchar* st, device const HJob*
   const uint row = lane / 2u, wk = (lane & 1u) * (BK / 2u);
   const bool up = gu && row >= RP, rec2 = up && !fused;
   const uint r = KMODE == 4u ? row / 4u * j.ps + rt * 4u + row % 4u : min(r0 + (up ? row - RP : row), j.R - 1u);
-  const ulong wr = fused ? 2ul * r + (up ? 1u : 0u) : (ulong)r;
+  const ulong wr = fused ? 2ul * r + (up ? 1u : 0u) : (KMODE == 0u && j.ym != NOMAP) ? (ulong)((device const uint*)(st + j.ym))[r] : (ulong)r;
   const ulong cb = KFMT == 32u ? K * 4ul : (KFMT == 16u || KFMT == 15u) ? K * 2ul : (KFMT == 8u || KFMT == 28u) ? K : K / 2u;
   const ulong sb = KFMT == 14u ? K / 16u : K / 32u;  // (affine: a half per 64)
   // (KFMT 9: blocks of 64 rows, each its rows' high nibbles, then their low ones; co2: the rows of the whole layout)
@@ -1966,7 +1966,7 @@ kernel void df_tap_copy_k(device uchar* st [[buffer(0)]], constant DFTapCopyP& p
 // The output head's rows reduced on the GPU (GpuHalf::head_argmax_n), one threadgroup per position q: the argmax of its VO logits
 // (the first on ties; the softcap is monotone, so before it), then 1 / sum exp(lg - max) over the capped ones. The precise tanh:
 // the fast one is not to be trusted far beyond the cap. No logit above -FLT_MAX: the id stays 0xFFFFFFFF (the caller rejects it)
-struct HeadArgP { uint VO, ld, conf; float cap; ulong y, id, cf; };
+struct HeadArgP { uint VO, ld, conf; float cap; ulong y, id, cf, map; };
 kernel void head_argmax_k(device uchar* st [[buffer(0)]], constant HeadArgP& p [[buffer(1)]], uint q [[threadgroup_position_in_grid]],
                           uint tid [[thread_index_in_threadgroup]], uint nt [[threads_per_threadgroup]],
                           uint sg [[simdgroup_index_in_threadgroup]], uint ns [[simdgroups_per_threadgroup]]) {
@@ -1985,7 +1985,7 @@ kernel void head_argmax_k(device uchar* st [[buffer(0)]], constant HeadArgP& p [
   uint best = mi[0];
   for (uint s = 1u; s < ns; s++)
     if (mv[s] > top || (mv[s] == top && mi[s] < best)) top = mv[s], best = mi[s];
-  if (tid == 0u) ((device uint*)(st + p.id))[q] = best;
+  if (tid == 0u) ((device uint*)(st + p.id))[q] = (p.map != NOMAP && best != 0xFFFFFFFFu) ? ((device const uint*)(st + p.map))[best] : best;
   if (p.conf == 0u) return;
   const float cap = p.cap;
   if (cap > 0.f) top = cap * precise::tanh(top / cap);

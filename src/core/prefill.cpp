@@ -144,18 +144,19 @@ bool prefill_option(const std::string& name, const std::string& value, PrefillOp
   return false;
 }
 
-bool gpu_head_argmax_n(GpuShare& gpu, const Weight& head, int VO, float softcap, const float* hns, int n, int32_t* out_ids, float* out_conf) {
+bool gpu_head_argmax_n(GpuShare& gpu, const Weight& head, int VO, float softcap, const float* hns, int n, int32_t* out_ids, float* out_conf,
+                       const uint32_t* row_ids) {
   if (n < 1 || n > 8) return false;
   if (gpu.h) {
     gpu.hh.reset();
-    return gpu.h->head_argmax_n(head, VO, softcap, hns, n, out_ids, out_conf);
+    return gpu.h->head_argmax_n(head, VO, softcap, hns, n, out_ids, out_conf, row_ids);
   }
   if (!gpu.hh && !gpu.hh_tried) {
     gpu.hh_tried = true;
     std::unique_ptr<GpuHalf> g(new GpuHalf());
     if (g->init()) gpu.hh = std::move(g);
   }
-  return gpu.hh && gpu.hh->head_argmax_n(head, VO, softcap, hns, n, out_ids, out_conf);
+  return gpu.hh && gpu.hh->head_argmax_n(head, VO, softcap, hns, n, out_ids, out_conf, row_ids);
 }
 
 MoePass::MoePass(Core& core, const PrefillOpts& o) : c(core) {

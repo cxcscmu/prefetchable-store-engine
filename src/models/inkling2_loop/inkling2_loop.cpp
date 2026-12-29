@@ -282,8 +282,9 @@ struct Inkling : Model {
     rows.row(tok, out);
     return true;
   }
-  int head_argmax(const float* hn, float* conf, int vocab_limit = 0) override;
-  int head_argmax_n(const float* hns, int n, int32_t* out_ids, float* out_conf, int vocab_limit = 0) override;
+  int head_argmax(const float* hn, float* conf, int vocab_limit = 0, const uint32_t* row_ids = nullptr) override;
+  int head_argmax_n(const float* hns, int n, int32_t* out_ids, float* out_conf, int vocab_limit = 0,
+                    const uint32_t* row_ids = nullptr) override;
   std::vector<float> vhn;  // the last verify's post-norm final hidden per position
   XBuf dh_x;
   std::vector<float> dh_lg;
@@ -3117,7 +3118,7 @@ bool Inkling::forward_chunk(const int32_t* ids, int n, bool want_last, bool all_
   return true;
 }
 
-int Inkling::head_argmax(const float* hn, float* conf, int vocab_limit) {
+int Inkling::head_argmax(const float* hn, float* conf, int vocab_limit, const uint32_t* row_ids) {
   if (dh_x.cap < c.H) dh_x.init(c.H, prec);
   dh_x.prep(hn, c.H);
   dh_lg.resize(c.V);
@@ -3125,21 +3126,25 @@ int Inkling::head_argmax(const float* hn, float* conf, int vocab_limit) {
   run_rows(*core->pool, &jh, 1, 64, ref);
   int VO = c.VU;
   if (vocab_limit > 0 && vocab_limit < VO) VO = vocab_limit;
-  int id = 0;
-  for (int r = 1; r < VO; r++)
-    if (dh_lg[r] > dh_lg[id]) id = r;  // softcap is increasing: the same argmax
-  const float top = softcap(dh_lg[id], c.softcap);
+  auto row_at = [&](int r) -> int { return row_ids ? (int)row_ids[r] : r; };
+  int best_r = 0;
+  float best_lg = dh_lg[row_at(0)];
+  for (int r = 1; r < VO; r++) {
+    const float v = dh_lg[row_at(r)];
+    if (v > best_lg) best_lg = v, best_r = r;  // softcap is increasing: the same argmax
+  }
+  const float top = softcap(best_lg, c.softcap);
   double zs = 0;
-  for (int r = 0; r < VO; r++) zs += std::exp((double)(softcap(dh_lg[r], c.softcap) - top));
+  for (int r = 0; r < VO; r++) zs += std::exp((double)(softcap(dh_lg[row_at(r)], c.softcap) - top));
   if (conf) *conf = (float)(1.0 / zs);
-  return id;
+  return row_at(best_r);
 }
 
-int Inkling::head_argmax_n(const float* hns, int n, int32_t* out_ids, float* out_conf, int vocab_limit) {
+int Inkling::head_argmax_n(const float* hns, int n, int32_t* out_ids, float* out_conf, int vocab_limit, const uint32_t* row_ids) {
   int VO = c.VU;
   if (vocab_limit > 0 && vocab_limit < VO) VO = vocab_limit;
-  if (!ref && gpu_head_argmax_n(gpu, head, VO, c.softcap, hns, n, out_ids, out_conf)) return n;
-  return Model::head_argmax_n(hns, n, out_ids, out_conf, vocab_limit);
+  if (!ref && gpu_head_argmax_n(gpu, head, VO, c.softcap, hns, n, out_ids, out_conf, row_ids)) return n;
+  return Model::head_argmax_n(hns, n, out_ids, out_conf, vocab_limit, row_ids);
 }
 
 bool Inkling::verify(State& s0, const int32_t* ids, int n, Want want) {

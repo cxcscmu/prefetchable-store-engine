@@ -656,6 +656,33 @@ static int head_argmax_check() {
              c.K, cap, ran ? "true" : "false", ids ? "true" : "false", worst_conf, lo_conf, hi_conf, refused && quiet ? "true" : "false", ms);
       if (c.big) printf(",\"cpu_ms_n8\":[%.3f,%.3f]", cpu_ms, scan_ms);  // (the products, the serial scans)
       printf(",\"ok\":%s}\n", ok ? "true" : "false");
+      if (!c.big && cap == 0.f && (c.kind == Weight::AFF8 || c.kind == Weight::AFF8S)) {
+        const int VS = 1024;
+        std::vector<uint32_t> sl(VS);
+        for (int r = 0; r < VS; r++) sl[r] = (uint32_t)((r * 3 + 7) % c.VO);
+        bool sl_ok = true;
+        double sl_ce = 0;
+        for (int n : {1, 4, 8}) {
+          std::vector<int32_t> sid(n);
+          std::vector<float> scf(n);
+          const float* h = x.data() + (size_t)(N - n) * c.K;
+          sl_ok = g.head_argmax_n(w, VS, cap, h, n, sid.data(), scf.data(), sl.data()) && sl_ok;
+          for (int i = 0; i < n; i++) {
+            const auto& row = lg[N - n + i];
+            int best_r = 0;
+            for (int r = 1; r < VS; r++)
+              if (row[sl[r]] > row[sl[best_r]]) best_r = r;
+            const float top = row[sl[best_r]];
+            double zs = 0;
+            for (int r = 0; r < VS; r++) zs += std::exp((double)(row[sl[r]] - top));
+            sl_ok = sl_ok && sid[i] == (int32_t)sl[best_r];
+            sl_ce = worst(sl_ce, std::fabs(scf[i] - (float)(1.0 / zs)));
+          }
+        }
+        sl_ok = sl_ok && sl_ce < 2e-3;
+        fail += !sl_ok;
+        printf("{\"head_argmax_shortlist\":\"%s\",\"VS\":%d,\"conf_err\":%.2e,\"ok\":%s}\n", c.nm, VS, sl_ce, sl_ok ? "true" : "false");
+      }
     }
     gp.reset();  // (its buffers before their memory)
     munmap(reg, nb);

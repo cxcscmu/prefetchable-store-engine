@@ -159,14 +159,15 @@ class Model {
   virtual int dflash_prefill_count() const { return 0; }
   virtual const float* dflash_prefill_tap(int i) const { (void)i; return nullptr; }
   virtual bool embed_row(int32_t tok, float* out) const { return false; }
-  virtual int head_argmax(const float* hn, float* conf, int vocab_limit = 0) {
-    (void)hn; (void)conf; (void)vocab_limit;
+  virtual int head_argmax(const float* hn, float* conf, int vocab_limit = 0, const uint32_t* row_ids = nullptr) {
+    (void)hn; (void)conf; (void)vocab_limit; (void)row_ids;
     return -1;
   }
-  virtual int head_argmax_n(const float* hns, int n, int32_t* out_ids, float* out_conf, int vocab_limit = 0) {
+  virtual int head_argmax_n(const float* hns, int n, int32_t* out_ids, float* out_conf, int vocab_limit = 0,
+                            const uint32_t* row_ids = nullptr) {
     const int H = info().hidden;
     for (int i = 0; i < n; i++) {
-      out_ids[i] = head_argmax(hns + (size_t)i * H, out_conf ? &out_conf[i] : nullptr, vocab_limit);
+      out_ids[i] = head_argmax(hns + (size_t)i * H, out_conf ? &out_conf[i] : nullptr, vocab_limit, row_ids);
       if (out_ids[i] < 0) return i;
     }
     return n;

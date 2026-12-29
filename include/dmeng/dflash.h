@@ -37,6 +37,12 @@ class DFlashSource : public DraftSource {
   std::function<void()> release;  // the last batch is no longer wanted (restart())
   int union_k = 8;
   int vocab_limit = 0;        // 0: full vocab; >0: prefix shortlist VO (DMENG_DFLASH_VOCAB / --dflash-vocab)
+  std::vector<uint32_t> shortlist_ids;  // optional frequency-ranked token IDs (FLAG_SHORTLIST)
+  int shortlist_n() const {
+    if (shortlist_ids.empty()) return vocab_limit;
+    const int n = (int)shortlist_ids.size();
+    return (vocab_limit > 0 && vocab_limit < n) ? vocab_limit : n;
+  }
   bool cpu_only = env_cpu();  // run() on the CPU kernels, not Metal
   bool on_gpu = false;        // the last run() was computed by Metal
 
@@ -69,6 +75,8 @@ class DFlashSource : public DraftSource {
   // Run one forward pass (used by propose and unit check).
   int run(int32_t anchor_tok, int block_w, int32_t* out, float* conf);
 
+  static constexpr uint32_t FLAG_UNION = 1u << 0;
+  static constexpr uint32_t FLAG_SHORTLIST = 1u << 2;
   int n_layers = 0, n_tap = 0, H = 0, NH = 0, inter = 0, block_len = 0, n_moe = 0, n_exp = 0;
   uint32_t flags = 0;
   std::vector<int32_t> tap_ids;

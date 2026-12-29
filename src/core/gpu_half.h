@@ -299,7 +299,8 @@ struct GpuHalf {
   // rows [0, VO) (the first on ties) and, with out_conf, its softmax probability after the softcap (c > 0: c tanh(x / c)).
   // Only the ids and probabilities are read back. A head outside every wrapped region is wrapped here (its memory must then
   // outlive this object). false: not computed, nothing written (caller: CPU)
-  bool head_argmax_n(const Weight& head, int VO, float softcap, const float* hns, int n, int32_t* out_ids, float* out_conf);
+  bool head_argmax_n(const Weight& head, int VO, float softcap, const float* hns, int n, int32_t* out_ids, float* out_conf,
+                     const uint32_t* row_ids = nullptr);
   // counters
   double ms_stage = 0, ms_gpu = 0, flops = 0;
   double dec_wall_ms = 0, dec_gpu_ms = 0;
@@ -466,7 +467,7 @@ struct GpuHalf {
     float* const* y;
   };
   bool dec_mats_run(int, const DecMatJob*, int, uint8_t* = nullptr) { return false; }
-  bool head_argmax_n(const Weight&, int, float, const float*, int, int32_t*, float*) { return false; }
+  bool head_argmax_n(const Weight&, int, float, const float*, int, int32_t*, float*, const uint32_t* = nullptr) { return false; }
   double ms_stage = 0, ms_gpu = 0, flops = 0;
   double dec_wall_ms = 0, dec_gpu_ms = 0;
   long sets = 0, failed = 0, dec_cbs = 0;

@@ -331,8 +331,9 @@ struct Flash : Model {
     return i >= 0 && i < df_pf_n && !df_taps.empty() ? df_pf_tap.data() + (size_t)i * df_taps.size() * c.H : nullptr;
   }
   bool embed_row(int32_t tok, float* out) const override;
-  int head_argmax(const float* hn, float* conf, int vocab_limit = 0) override;
-  int head_argmax_n(const float* hns, int n, int32_t* out_ids, float* out_conf, int vocab_limit = 0) override;
+  int head_argmax(const float* hn, float* conf, int vocab_limit = 0, const uint32_t* row_ids = nullptr) override;
+  int head_argmax_n(const float* hns, int n, int32_t* out_ids, float* out_conf, int vocab_limit = 0,
+                    const uint32_t* row_ids = nullptr) override;
   std::vector<float> head_in, dh_lg;  // the last step's head input [H] (head_step); head_argmax's logits
   std::vector<int> df_taps;
   std::vector<float> df_tap_step, df_tap_ver, df_pf_tap;

@@ -103,13 +103,16 @@ class DFlashDrafter(nn.Module):
         return logits, union_logits
 
 
-def export_dmdf1(drafter: DFlashDrafter, tap_ids: list[int], block_len: int, out_path: str, with_union: bool = False):
+def export_dmdf1(drafter: DFlashDrafter, tap_ids: list[int], block_len: int, out_path: str, with_union: bool = False,
+                 shortlist_ids: list[int] | None = None):
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
-    flags = 1 if (with_union and drafter.union_proj is not None) else 0
+    has_union = bool(with_union and drafter.union_proj is not None)
+    has_shortlist = bool(shortlist_ids)
+    flags = (1 if has_union else 0) | (4 if has_shortlist else 0)
     with open(out_path, "wb") as f:
         f.write(DMDF1_MAGIC)
         f.write(struct.pack("<IIIIIIII", drafter.n_layers, len(tap_ids), drafter.hidden, drafter.heads,
-                            drafter.inter, block_len, drafter.n_moe if flags else 0, drafter.n_exp if flags else 0))
+                            drafter.inter, block_len, drafter.n_moe if has_union else 0, drafter.n_exp if has_union else 0))
         f.write(struct.pack("<I", flags))
         for tid in tap_ids:
             f.write(struct.pack("<i", int(tid)))
@@ -125,8 +128,11 @@ def export_dmdf1(drafter: DFlashDrafter, tap_ids: list[int], block_len: int, out
                       blk.n2.weight, blk.g.weight, blk.u.weight, blk.d.weight):
                 wf16(t)
         wf16(drafter.norm.weight)
-        if flags:
+        if has_union:
             wf16(drafter.union_proj.weight)
+        if has_shortlist:
+            f.write(struct.pack("<I", len(shortlist_ids)))
+            f.write(struct.pack(f"<{len(shortlist_ids)}I", *[int(x) for x in shortlist_ids]))
 
 
 def load_dmdf1_header(path: str):
@@ -741,7 +747,14 @@ def train_hf(args):
     else:
         final_tau, final_acc0, final_acc1, final_acc2 = eval_cached_tau(drafter, lm_w, emb_w, ev_wiki_pairs, C, W, ev_taps, ev_ids, ev_tgt)
         final_wiki_acc0 = final_acc0
-    export_dmdf1(drafter, tap_ids, W, args.out, with_union=args.with_union)
+    shortlist_ids = None
+    if args.shortlist_vocab > 0 and args.shortlist_vocab < lm_w.size(0):
+        all_toks = torch.cat([t.reshape(-1) for t in (train_s + roll_tr_s)]).to(torch.long)
+        counts = torch.bincount(all_toks, minlength=lm_w.size(0))
+        shortlist_ids = torch.topk(counts, k=args.shortlist_vocab).indices.tolist()
+        print(f"Computed frequency shortlist: V_short={len(shortlist_ids)}/{lm_w.size(0)} "
+              f"(coverage={counts[shortlist_ids].sum().item()/max(1, counts.sum().item()):.4f})", flush=True)
+    export_dmdf1(drafter, tap_ids, W, args.out, with_union=args.with_union, shortlist_ids=shortlist_ids)
     print(f"EXPORTED DMDF1 {args.out} ({os.path.getsize(args.out)} B) final_tau={final_tau:.2f}/{W} "
           f"acc@0={final_acc0:.3f} acc@1={final_acc1:.3f} acc@2={final_acc2:.3f} wiki_acc@0={final_wiki_acc0:.3f}", flush=True)
     if args.json_out:
@@ -781,6 +794,7 @@ def main():
     ap.add_argument("--train-windows", type=int, default=0)
     ap.add_argument("--eval-windows", type=int, default=0)
     ap.add_argument("--taps", default="5", choices=["final", "5"])
+    ap.add_argument("--shortlist-vocab", type=int, default=32768)
     ap.add_argument("--lr", type=float, default=8e-4)
     args = ap.parse_args()
     if args.tiny:

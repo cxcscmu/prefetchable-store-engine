@@ -1456,7 +1456,8 @@ static bool weight_pages(const Weight& w, size_t page, const void** base, size_t
   return true;
 }
 
-bool GpuHalf::head_argmax_n(const Weight& head, int VO, float softcap, const float* hns, int n, int32_t* out_ids, float* out_conf) {
+bool GpuHalf::head_argmax_n(const Weight& head, int VO, float softcap, const float* hns, int n, int32_t* out_ids, float* out_conf,
+                            const uint32_t* row_ids) {
   @autoreleasepool {
     if (!impl || !hns || !out_ids || n < 1 || n > 8 || VO < 1 || VO > head.rows || !dec_ready()) return false;
     HImpl& g = *(HImpl*)impl;
@@ -1472,10 +1473,12 @@ bool GpuHalf::head_argmax_n(const Weight& head, int VO, float softcap, const flo
       size_t bytes = 0;
       if (!weight_pages(w, g.page, &base, &bytes) || !wrap(base, bytes) || g.find_w(w, true) < 0) return false;
     }
-    const int H = head.cols, nm = split ? std::max(n, 3) : n;  // (split: hmv_w8 from one position on, the others zero)
-    const size_t bx = (size_t)nm * H * 2, by = (size_t)nm * VO * 4;
-    if (!dec_begin_pass(al(bx) + al(by) + 4096)) return false;
+    const int H = head.cols, nm = (split || row_ids) ? std::max(n, 3) : n;  // (hmv_w8 from one position on, the others zero)
+    const size_t bx = (size_t)nm * H * 2, by = (size_t)nm * VO * 4, bm = row_ids ? (size_t)VO * 4 : 0;
+    if (!dec_begin_pass(al(bx) + al(by) + al(bm) + 4096)) return false;
     const size_t ox = dec_alloc(bx), oy = dec_alloc(by), oi = dec_alloc((size_t)n * 4), oc = dec_alloc((size_t)n * 4);
+    const size_t omap = row_ids ? dec_alloc(bm) : NOMAP;
+    if (row_ids) std::memcpy(dec_ptr(omap), row_ids, bm);
     _Float16* x = (_Float16*)dec_ptr(ox);
     for (size_t k = 0; k < (size_t)n * H; k++) x[k] = (_Float16)hns[k];
     std::memset(x + (size_t)n * H, 0, (size_t)(nm - n) * H * 2);
@@ -1485,14 +1488,14 @@ bool GpuHalf::head_argmax_n(const Weight& head, int VO, float softcap, const flo
       dec_cb_commit_wait();  // (closes the encoder)
       return false;
     }
-    if (split) {
+    if (split || row_ids) {
       HJob& j = ((HJob*)d.jb.contents)[d.nj - 1];
-      j.fmt = d.pmats.back().fmt = 9;
-      j.co2 = (uint64_t)w.rows;
+      if (split) j.fmt = d.pmats.back().fmt = 9, j.co2 = (uint64_t)w.rows;
+      if (row_ids) j.ym = omap;
     }
     dec_flush_mats(g);
-    struct P { uint32_t VO, ld, conf; float cap; uint64_t y, id, cf; } p{
-      (uint32_t)VO, (uint32_t)VO, out_conf ? 1u : 0u, softcap, oy, oi, oc};
+    struct P { uint32_t VO, ld, conf; float cap; uint64_t y, id, cf, map; } p{
+      (uint32_t)VO, (uint32_t)VO, out_conf ? 1u : 0u, softcap, oy, oi, oc, omap};
     [d.en setComputePipelineState:g.head_arg];
     [d.en setBuffer:d.st offset:0 atIndex:0];
     [d.en setBytes:&p length:sizeof(p) atIndex:1];
@@ -1501,8 +1504,9 @@ bool GpuHalf::head_argmax_n(const Weight& head, int VO, float softcap, const flo
     if (!dec_cb_commit_wait()) return false;
     const uint32_t* id = (const uint32_t*)dec_ptr(oi);
     const float* cf = (const float*)dec_ptr(oc);
+    const uint32_t id_lim = row_ids ? (uint32_t)head.rows : (uint32_t)VO;
     for (int i = 0; i < n; i++)  // (logits that are not numbers)
-      if (id[i] >= (uint32_t)VO || (out_conf && !(cf[i] > 0.f && cf[i] <= 1.001f))) return false;
+      if (id[i] >= id_lim || (out_conf && !(cf[i] > 0.f && cf[i] <= 1.001f))) return false;
     for (int i = 0; i < n; i++) {
       out_ids[i] = (int32_t)id[i];
       if (out_conf) out_conf[i] = std::min(cf[i], 1.f);

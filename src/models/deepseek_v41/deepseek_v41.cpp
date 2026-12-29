@@ -539,25 +539,30 @@ bool Flash::embed_row(int32_t tok, float* out) const {
   const_cast<EmbedRows&>(embeddings).row(tok, out);
   return true;
 }
-int Flash::head_argmax(const float* x, float* conf, int vocab_limit) {
+int Flash::head_argmax(const float* x, float* conf, int vocab_limit, const uint32_t* row_ids) {
   product(head, x, output.data(), 64);
   int VO = mi.vocab;
   if (vocab_limit > 0 && vocab_limit < VO) VO = vocab_limit;
-  int id=0;
-  for(int r=1; r<VO; ++r) if(output[r]>output[id]) id=r;
-  double zs=0;
-  for(int r=0; r<VO; ++r) zs += std::exp((double)(output[r]-output[id]));
-  if(conf) *conf = (float)(1.0/zs);
-  return id;
+  auto row_at = [&](int r) -> int { return row_ids ? (int)row_ids[r] : r; };
+  int best_r = 0;
+  float best_lg = output[row_at(0)];
+  for (int r = 1; r < VO; ++r) {
+    const float v = output[row_at(r)];
+    if (v > best_lg) best_lg = v, best_r = r;
+  }
+  double zs = 0;
+  for (int r = 0; r < VO; ++r) zs += std::exp((double)(output[row_at(r)] - best_lg));
+  if (conf) *conf = (float)(1.0 / zs);
+  return row_at(best_r);
 }
-int Flash::head_argmax_n(const float* hns, int n, int32_t* out_ids, float* out_conf, int vocab_limit) {
+int Flash::head_argmax_n(const float* hns, int n, int32_t* out_ids, float* out_conf, int vocab_limit, const uint32_t* row_ids) {
   int VO = mi.vocab;
   if (vocab_limit > 0 && vocab_limit < VO) VO = vocab_limit;
-  if(!ref && gpu_head_argmax_n(gpu, head, VO, 0.f, hns, n, out_ids, out_conf)) {
-    core->t.bytes_res+=head.bytes();
+  if (!ref && gpu_head_argmax_n(gpu, head, VO, 0.f, hns, n, out_ids, out_conf, row_ids)) {
+    core->t.bytes_res += head.bytes();
     return n;
   }
-  return Model::head_argmax_n(hns, n, out_ids, out_conf, vocab_limit);
+  return Model::head_argmax_n(hns, n, out_ids, out_conf, vocab_limit, row_ids);
 }
 void Flash::step(State& st,int32_t tok,Want want) {
   auto& s=static_cast<Sequence&>(st);
