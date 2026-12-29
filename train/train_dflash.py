@@ -9,6 +9,7 @@ Usage:
   python train/train_dflash.py --tiny
   python train/train_dflash.py --family qwen4_moe --model Qwen/Qwen4-35B-A3B --out dflash_q4.dmdf1.bin
 """
+from __future__ import annotations
 import argparse, json, os, struct, sys, time
 sys.modules.setdefault("fla", None)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
