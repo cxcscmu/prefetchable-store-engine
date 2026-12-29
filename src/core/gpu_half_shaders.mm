@@ -8,9 +8,8 @@ using namespace metal;
 // ks: the input split in ks parts (mode 0 only), part p's partial sums at y + p * ps floats
 struct HJob { ulong co, so, bo, co2, so2, bo2, x, xm, y, ym; uint R, K, N, fmt, tr, tbase, ld, ks, nq, ps, pad0, pad1; };
 struct HRun { uint t0, act; float gcap, ucap; };
-// act: bits 0-7 the activation, bit 31 skip once the pass has aborted, bit 30 the tiles run down from t0 (jobs filled from a
-// table's end: route_pick_k's coarse-tier experts)
-inline uint hr_tile(HRun hr, uint x) { return (hr.act & 0x40000000u) ? hr.t0 - x : hr.t0 + x; }
+// act: bits 0-7 the activation, bit 31 skip once the pass has aborted
+inline uint hr_tile(HRun hr, uint x) { return hr.t0 + x; }
 // a hyper-connection's low-rank and injection outputs over its HC streams (KMODE 3)
 inline float post_silu(float y, float hc) { const float v = y / hc; return v / (1.0f + exp(-v)); }
 inline float post_sig2(float y, float hc) { return 2.0f / (1.0f + exp(-y / hc)); }
@@ -27,7 +26,6 @@ inline float apply_act(float g, float u, uint act, float gcap, float ucap) {
 constant ulong NOMAP = 0xFFFFFFFFFFFFFFFFul;
 
 constant half E2M1X2_H[16] = {0.h, 1.h, 2.h, 3.h, 4.h, 6.h, 8.h, 12.h, 0.h, -1.h, -2.h, -3.h, -4.h, -6.h, -8.h, -12.h};
-constant half E2M1X2_M2_H[16] = {2.h, 2.h, 2.h, 2.h, 8.h, 8.h, 8.h, 8.h, -2.h, -2.h, -2.h, -2.h, -8.h, -8.h, -8.h, -8.h};
 
 inline float nv_e4m3_x256_inv(uchar cb) {
   return float(as_type<half>((ushort)(((ushort)(cb & 0x7Fu) << 7u) | ((ushort)(cb & 0x80u) << 8u))));
@@ -44,14 +42,14 @@ struct WReg {
   float sn[WPT / 16 > 0 ? WPT / 16 : 1];
   float s, b;
   inline void load(device const uchar* w, ulong co, ulong so, ulong bo, uint fmt, float gmul, uint row, uint K, uint k) {
-    if (fmt == 14u || fmt == 12u) {
+    if (fmt == 14u) {
       const uint NG = K / 16u;
       device const uchar* sc = w + so + (ulong)row * NG + k / 16u;
       const float pm = 128.f * gmul;
       for (uint m = 0; m < WPT / 16; m++) sn[m] = nv_e4m3_x256_inv(sc[m]) * pm;
       device const uint4* p = (device const uint4*)(w + co + (ulong)row * (K / 2u) + k / 2u);
       for (uint i = 0; i < WPT / 32; i++) c[i] = p[i];
-    } else if (fmt == 24u || fmt == 22u) {
+    } else if (fmt == 24u) {
       const uint NG = K / 32u;
       device const uchar* sc = w + so + (ulong)row * NG + k / 32u;
       for (uint m = 0; m < WPT / 32; m++) sn[m] = mx_ue8m0(sc[m]) * 0.5f;
@@ -78,24 +76,11 @@ struct WReg {
           const float sv = (fmt == 14u) ? sn[2 * i + (q >> 1)] : sn[i];
           for (uint t = 0; t < 8; t++) dst[32 * i + 8 * q + t] = half(float(E2M1X2_H[(v >> (4 * t)) & 15u]) * sv);
         }
-    } else if (fmt == 12u || fmt == 22u) {
-      for (uint i = 0; i < WPT / 32; i++)
-        for (uint q = 0; q < 4; q++) {
-          const uint v = c[i][q];
-          const float sv = (fmt == 12u) ? sn[2 * i + (q >> 1)] : sn[i];
-          for (uint t = 0; t < 8; t++) dst[32 * i + 8 * q + t] = half(float(E2M1X2_M2_H[(v >> (4 * t)) & 15u]) * sv);
-        }
     } else if (fmt == 8u) {
       for (uint i = 0; i < WPT / 16; i++)
         for (uint q = 0; q < 4; q++) {
           const uint v = c[i][q];
           for (uint t = 0; t < 4; t++) dst[16 * i + 4 * q + t] = half(fma(float((v >> (8 * t)) & 255u), s, b));
-        }
-    } else if (fmt == 2u) {
-      for (uint i = 0; i < WPT / 32; i++)
-        for (uint q = 0; q < 4; q++) {
-          const uint v = c[i][q];
-          for (uint t = 0; t < 8; t++) dst[32 * i + 8 * q + t] = half(fma(float((v >> (4 * t)) & 12u) + 1.5f, s, b));
         }
     } else {
       for (uint i = 0; i < WPT / 32; i++)
@@ -217,7 +202,7 @@ HG(hg_c2, 128, 16, 4, 1, 2)
 HG(hg_d2, 64, 8, 4, 1, 2)
 
 // Unified vectorized Matvec kernel (16 elems/lane = 512 elems/iter) specialized via Metal function constants + template WB.
-// KFMT: 4=AFF4, 8=AFF8, 2=AFF4_MSB2, 14=NVFP4, 12=NVFP4_MSB2, 24=MXFP4, 22=MXFP4_MSB2, 28=MXFP8, 16=BF16, 32=F32,
+// KFMT: 4=AFF4, 8=AFF8, 14=NVFP4, 24=MXFP4, 28=MXFP8, 16=BF16, 32=F32, 15=F16,
 // 9=AFF8S (hmv_w8 in KMODE 0 only: head_argmax_n)
 // KMODE: 0=fp32 out, 1=fused gate+up SwiGLU half out, 2=half out, 3=by job.ps: 0 silu(y / gcap) half, 1 2 sigmoid(y / gcap) fp32, 2 y half,
 // 4=a hyper-connection's up product and hc_mix_k in one: a tile holds its outputs' rows of all 4 streams (job.ps rows apart), the
@@ -240,21 +225,11 @@ inline void unpack_q4(uint2 pk, thread half4& w0, thread half4& w1, thread half4
     w1 = half4(half((p0 >> 16) & 15u), half((p0 >> 20) & 15u), half((p0 >> 24) & 15u), half((p0 >> 28) & 15u));
     w2 = half4(half(p1 & 15u), half((p1 >> 4) & 15u), half((p1 >> 8) & 15u), half((p1 >> 12) & 15u));
     w3 = half4(half((p1 >> 16) & 15u), half((p1 >> 20) & 15u), half((p1 >> 24) & 15u), half((p1 >> 28) & 15u));
-  } else if (KFMT == 2u) {
-    w0 = half4(half(p0 & 12u) + 1.5h, half((p0 >> 4) & 12u) + 1.5h, half((p0 >> 8) & 12u) + 1.5h, half((p0 >> 12) & 12u) + 1.5h);
-    w1 = half4(half((p0 >> 16) & 12u) + 1.5h, half((p0 >> 20) & 12u) + 1.5h, half((p0 >> 24) & 12u) + 1.5h, half((p0 >> 28) & 12u) + 1.5h);
-    w2 = half4(half(p1 & 12u) + 1.5h, half((p1 >> 4) & 12u) + 1.5h, half((p1 >> 8) & 12u) + 1.5h, half((p1 >> 12) & 12u) + 1.5h);
-    w3 = half4(half((p1 >> 16) & 12u) + 1.5h, half((p1 >> 20) & 12u) + 1.5h, half((p1 >> 24) & 12u) + 1.5h, half((p1 >> 28) & 12u) + 1.5h);
-  } else if (KFMT == 14u || KFMT == 24u) {
+  } else {
     w0 = half4(E2M1X2_H[p0 & 15u], E2M1X2_H[(p0 >> 4) & 15u], E2M1X2_H[(p0 >> 8) & 15u], E2M1X2_H[(p0 >> 12) & 15u]);
     w1 = half4(E2M1X2_H[(p0 >> 16) & 15u], E2M1X2_H[(p0 >> 20) & 15u], E2M1X2_H[(p0 >> 24) & 15u], E2M1X2_H[(p0 >> 28) & 15u]);
     w2 = half4(E2M1X2_H[p1 & 15u], E2M1X2_H[(p1 >> 4) & 15u], E2M1X2_H[(p1 >> 8) & 15u], E2M1X2_H[(p1 >> 12) & 15u]);
     w3 = half4(E2M1X2_H[(p1 >> 16) & 15u], E2M1X2_H[(p1 >> 20) & 15u], E2M1X2_H[(p1 >> 24) & 15u], E2M1X2_H[(p1 >> 28) & 15u]);
-  } else {
-    w0 = half4(E2M1X2_M2_H[p0 & 15u], E2M1X2_M2_H[(p0 >> 4) & 15u], E2M1X2_M2_H[(p0 >> 8) & 15u], E2M1X2_M2_H[(p0 >> 12) & 15u]);
-    w1 = half4(E2M1X2_M2_H[(p0 >> 16) & 15u], E2M1X2_M2_H[(p0 >> 20) & 15u], E2M1X2_M2_H[(p0 >> 24) & 15u], E2M1X2_M2_H[(p0 >> 28) & 15u]);
-    w2 = half4(E2M1X2_M2_H[p1 & 15u], E2M1X2_M2_H[(p1 >> 4) & 15u], E2M1X2_M2_H[(p1 >> 8) & 15u], E2M1X2_M2_H[(p1 >> 12) & 15u]);
-    w3 = half4(E2M1X2_M2_H[(p1 >> 16) & 15u], E2M1X2_M2_H[(p1 >> 20) & 15u], E2M1X2_M2_H[(p1 >> 24) & 15u], E2M1X2_M2_H[(p1 >> 28) & 15u]);
   }
 }
 
@@ -263,7 +238,7 @@ inline float dot16_h4(half4 w0, half4 w1, half4 w2, half4 w3, half4 x0, half4 x1
   return float(s.x) + float(s.y) + float(s.z) + float(s.w);
 }
 
-// 8 codes of a row (KFMT 4, 2, 14, 24, 12, 22, 28) from column kk against x0, x1. A function, not a lambda: those need Metal 3.2
+// 8 codes of a row (KFMT 4, 14, 24, 28) from column kk against x0, x1. A function, not a lambda: those need Metal 3.2
 // (macOS 15, iOS 18), and one construct the language lacks costs the whole library
 inline float codes8_dot(device const uchar* wp, uint kk, float4 x0, float4 x1) {
   if (KFMT == 28u)
@@ -273,15 +248,9 @@ inline float codes8_dot(device const uchar* wp, uint kk, float4 x0, float4 x1) {
   if (KFMT == 4u) {
     c0 = float4(float(pk & 15u), float((pk >> 4) & 15u), float((pk >> 8) & 15u), float((pk >> 12) & 15u));
     c1 = float4(float((pk >> 16) & 15u), float((pk >> 20) & 15u), float((pk >> 24) & 15u), float((pk >> 28) & 15u));
-  } else if (KFMT == 2u) {
-    c0 = float4(float(pk & 12u) + 1.5f, float((pk >> 4) & 12u) + 1.5f, float((pk >> 8) & 12u) + 1.5f, float((pk >> 12) & 12u) + 1.5f);
-    c1 = float4(float((pk >> 16) & 12u) + 1.5f, float((pk >> 20) & 12u) + 1.5f, float((pk >> 24) & 12u) + 1.5f, float((pk >> 28) & 12u) + 1.5f);
-  } else if (KFMT == 14u || KFMT == 24u) {
+  } else {
     c0 = float4(float(E2M1X2_H[pk & 15u]), float(E2M1X2_H[(pk >> 4) & 15u]), float(E2M1X2_H[(pk >> 8) & 15u]), float(E2M1X2_H[(pk >> 12) & 15u]));
     c1 = float4(float(E2M1X2_H[(pk >> 16) & 15u]), float(E2M1X2_H[(pk >> 20) & 15u]), float(E2M1X2_H[(pk >> 24) & 15u]), float(E2M1X2_H[(pk >> 28) & 15u]));
-  } else {
-    c0 = float4(float(E2M1X2_M2_H[pk & 15u]), float(E2M1X2_M2_H[(pk >> 4) & 15u]), float(E2M1X2_M2_H[(pk >> 8) & 15u]), float(E2M1X2_M2_H[(pk >> 12) & 15u]));
-    c1 = float4(float(E2M1X2_M2_H[(pk >> 16) & 15u]), float(E2M1X2_M2_H[(pk >> 20) & 15u]), float(E2M1X2_M2_H[(pk >> 24) & 15u]), float(E2M1X2_M2_H[(pk >> 28) & 15u]));
   }
   return dot(c0, x0) + dot(c1, x1);
 }
@@ -323,7 +292,7 @@ inline void hmv_impl(device const uchar* w, device uchar* st, device const HJob*
     a0[q] = 0.f; a1[q] = 0.f; u0[q] = 0.f; u1[q] = 0.f;
   }
 
-  const uint GS = (KFMT == 14u || KFMT == 12u) ? 16u : (KFMT == 24u || KFMT == 22u || KFMT == 28u) ? 32u : 64u;
+  const uint GS = (KFMT == 14u) ? 16u : (KFMT == 24u || KFMT == 28u) ? 32u : 64u;
   const uint NG = K / GS;
   const bool fused = (KMODE == 1u && j.ps != 0u);
   const ulong stride_w = (KFMT == 32u) ? (ulong)K * 4u : (KFMT == 16u || KFMT == 15u) ? (ulong)K * 2u : (KFMT == 8u || KFMT == 28u) ? (ulong)K : (ulong)(K / 2u);
@@ -333,9 +302,9 @@ inline void hmv_impl(device const uchar* w, device uchar* st, device const HJob*
   device const uchar* w21p = (KMODE == 1u) ? (fused ? (w0p + 3u * stride_w) : (w20p + stride_w)) : nullptr;
   device const half* xb = (device const half*)(st + j.x);
 
-  const bool is_aff = (KFMT == 4u || KFMT == 8u || KFMT == 2u);
-  const bool is_nv = (KFMT == 14u || KFMT == 12u);
-  const bool is_mx = (KFMT == 24u || KFMT == 22u || KFMT == 28u);
+  const bool is_aff = (KFMT == 4u || KFMT == 8u);
+  const bool is_nv = (KFMT == 14u);
+  const bool is_mx = (KFMT == 24u || KFMT == 28u);
   device const half* sp0 = is_aff ? (device const half*)(w + j.so) + (ulong)(fused ? 2u * r0 : r0) * NG : nullptr;
   device const half* bp0 = is_aff ? (device const half*)(w + j.bo) + (ulong)(fused ? 2u * r0 : r0) * NG : nullptr;
   device const half* sp1 = sp0 ? sp0 + (fused ? 2u : 1u) * NG : nullptr;
@@ -354,7 +323,7 @@ inline void hmv_impl(device const uchar* w, device uchar* st, device const HJob*
     const uint k = k0 + lane * 16u;
     if (k + 16u <= kb) {
       const uint g = k / GS;
-      if (KFMT == 4u || KFMT == 2u || KFMT == 14u || KFMT == 12u || KFMT == 24u || KFMT == 22u) {
+      if (KFMT == 4u || KFMT == 14u || KFMT == 24u) {
         const uint2 pk0 = *(device const uint2*)(w0p + k / 2u);
         const uint2 pk1 = (R_PER_SG == 2u && has_r1) ? *(device const uint2*)(w1p + k / 2u) : uint2(0u);
         const float s0_ = is_aff ? float(sp0[g]) : is_nv ? nv_e4m3_x256_inv(sc0[g]) : mx_ue8m0(sc0[g]);
@@ -667,17 +636,16 @@ struct HmxQuant {
     c0 = *(device const uint4*)(c + (b8 ? k : k / 2u));
     c1 = b8 ? *(device const uint4*)(c + k + 16u) : KFMT == 9u ? *(device const uint4*)(c + lo + k / 2u) : uint4(0u);
     b = 0.h;
-    if (KFMT == 14u || KFMT == 12u) {
+    if (KFMT == 14u) {
       s0 = half(nv_e4m3_x256_inv(s[k / 16u]) * 32768.f);
       s1 = half(nv_e4m3_x256_inv(s[k / 16u + 1u]) * 32768.f);
-    } else if (KFMT == 24u || KFMT == 22u) {
+    } else if (KFMT == 24u) {
       s0 = s1 = half(mx_ue8m0(s[k / 32u]) * 256.f);
     } else if (KFMT == 28u) {
       s0 = s1 = half(mx_ue8m0(s[k / 32u]) * 4096.f);
     } else {
       s0 = s1 = ((device const half*)s)[k / 64u];
       b = ((device const half*)o)[k / 64u];
-      if (KFMT == 2u) b += 1.5h * s0;
     }
   }
   inline void store(threadgroup half4* T) const {
@@ -713,17 +681,16 @@ struct HmxQuant {
 #pragma unroll
       for (uint t = 0u; t < 4u; t++) {  // codes t, t + 4, t + 8, t + 12, two to a word
         const uint2 v = c >> (4u * t);
-        if (KFMT == 4u || KFMT == 2u) w[t] = fma(half4(as_type<ushort4>(v & (KFMT == 4u ? 0x000F000Fu : 0x000C000Cu))), s0, b);
-        else if (KFMT == 14u || KFMT == 24u)  // E2M1's exponent and mantissa as half's: the value x 2^-14 (0.5: a subnormal)
+        if (KFMT == 4u) w[t] = fma(half4(as_type<ushort4>(v & 0x000F000Fu)), s0, b);
+        else  // KFMT == 14u || KFMT == 24u: E2M1's exponent and mantissa as half's: the value x 2^-14 (0.5: a subnormal)
           w[t] = as_type<half4>(((v & 0x00070007u) << 9) | ((v & 0x00080008u) << 12)) * (h ? s1 : s0);
-        else w[t] = as_type<half4>(((v & 0x00040004u) << 9) | ((v & 0x00080008u) << 12) | 0x04000400u) * (h ? s1 : s0);
       }
 #pragma unroll
       for (uint e = 0u; e < 4u; e++) T[h * 4u + e] = half4(w[0][e], w[1][e], w[2][e], w[3][e]);
     }
   }
   static inline float post(float gmul) {  // what fetch's scales and the 2^-14 leave
-    return (KFMT == 14u || KFMT == 12u) ? 128.f * gmul : (KFMT == 24u || KFMT == 22u) ? 64.f : KFMT == 28u ? 0.0625f : 1.f;
+    return KFMT == 14u ? 128.f * gmul : KFMT == 24u ? 64.f : KFMT == 28u ? 0.0625f : 1.f;
   }
 };
 struct HmxDense {
@@ -768,7 +735,7 @@ inline void hmx_impl(device const uchar* w, device uchar* st, device const HJob*
   const uint r = KMODE == 4u ? row / 4u * j.ps + rt * 4u + row % 4u : min(r0 + (up ? row - RP : row), j.R - 1u);
   const ulong wr = fused ? 2ul * r + (up ? 1u : 0u) : (ulong)r;
   const ulong cb = KFMT == 32u ? K * 4ul : (KFMT == 16u || KFMT == 15u) ? K * 2ul : (KFMT == 8u || KFMT == 28u) ? K : K / 2u;
-  const ulong sb = (KFMT == 14u || KFMT == 12u) ? K / 16u : K / 32u;  // (affine: a half per 64)
+  const ulong sb = KFMT == 14u ? K / 16u : K / 32u;  // (affine: a half per 64)
   // (KFMT 9: blocks of 64 rows, each its rows' high nibbles, then their low ones; co2: the rows of the whole layout)
   device const uchar* c = w + (rec2 ? j.co2 : j.co) + (KFMT == 9u ? (wr & ~63ul) * K + (wr & 63ul) * cb : wr * cb);
   device const uchar* s = w + (rec2 ? j.so2 : j.so) + wr * sb;
@@ -1030,7 +997,7 @@ kernel void qa(device const half* Kc [[buffer(0)]], device const half* Vc [[buff
   for (uint e = tid; e < p.G * D; e += NT) out[e] = Of[e] / lrow[e / D];
 }
 
-// the combination: y[i][r] = fma chain over the picks in order of w[i K + j] * e[i K + j][r], then shw[i] * e[P K + i][r] (+ rc)
+// the combination: y[i][r] = fma chain over the picks in order of w[i K + j] * e[i K + j][r], then shw[i] * e[P K + i][r]
 kernel void hc(device uchar* st [[buffer(1)]], constant uint4& d [[buffer(5)]], constant ulong4& o [[buffer(6)]],
                uint2 g [[thread_position_in_grid]]) {
   if ((d.w & 0x80000000u) && *(device const uint*)st != 0u) return;
@@ -1046,7 +1013,6 @@ kernel void hc(device uchar* st [[buffer(1)]], constant uint4& d [[buffer(5)]], 
     if (wj != 0.0f) acc = fma(wj, float(e[((ulong)i * K + j) * H + r]), acc);
   }
   if (sh >= 1u) acc = fma(shw[i], float(e[((ulong)P * K + i) * H + r]), acc);
-  if (sh >= 2u) acc += float(e[((ulong)P * K + P + i) * H + r]);
   y[(ulong)i * H + r] = acc;
 }
 
@@ -1195,14 +1161,13 @@ kernel void hc_mix_k(device uchar* st [[buffer(0)]], constant HCMixP& p [[buffer
   if (p.mix_f != NOMAP) ((device float*)(st + p.mix_f))[(ulong)w * p.H + i] = m;
 }
 
-struct HCAddP { uint W, HC, H, ld_blk; ulong hyp, blk_f, inj_f, bias_f; };
+struct HCAddP { uint W, HC, H, ld_blk; ulong hyp, blk_f, inj_f; };
 kernel void hc_add_k(device uchar* st [[buffer(0)]], constant HCAddP& p [[buffer(1)]],
                      uint2 tgi [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]]) {
   if (*(device const uint*)st != 0u) return;
   const uint i = tgi.x * 128u + tid, w = tgi.y;
   if (i >= p.H) return;
-  float b = ((device const float*)(st + p.blk_f))[(ulong)w * p.ld_blk + i];
-  if (p.bias_f != NOMAP) b += ((device const float*)(st + p.bias_f))[(ulong)w * p.H + i];
+  const float b = ((device const float*)(st + p.blk_f))[(ulong)w * p.ld_blk + i];
   device const float* inj = (device const float*)(st + p.inj_f) + (ulong)w * p.HC;
   device float* hy = (device float*)(st + p.hyp) + (ulong)w * p.HC * p.H + i;
   for (uint s = 0; s < p.HC; s++) hy[(ulong)s * p.H] = fma(b, inj[s], hy[(ulong)s * p.H]);
@@ -1210,7 +1175,7 @@ kernel void hc_add_k(device uchar* st [[buffer(0)]], constant HCAddP& p [[buffer
 
 // hc_add_k and the next hc_norm_k in one: a threadgroup per (position, stream) adds its stream, then norms what it wrote (the
 // two kernels' expressions and reduction order: the same bits)
-struct HCAddNormP { uint W, HC, H, ld_blk; float eps; uint pad; ulong hyp, blk_f, inj_f, bias_f, nw_c, nrm_f, nrm_h; };
+struct HCAddNormP { uint W, HC, H, ld_blk; float eps; uint pad; ulong hyp, blk_f, inj_f, nw_c, nrm_f, nrm_h; };
 kernel void hc_add_norm_k(device uchar* st [[buffer(0)]], device const uchar* cbuf [[buffer(1)]], constant HCAddNormP& p [[buffer(2)]],
                           uint tgi [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]],
                           uint sg [[simdgroup_index_in_threadgroup]], uint ln [[thread_index_in_simdgroup]]) {
@@ -1219,15 +1184,12 @@ kernel void hc_add_norm_k(device uchar* st [[buffer(0)]], device const uchar* cb
   const uint w = tgi / p.HC, s = tgi % p.HC;
   const ulong at = ((ulong)w * p.HC + s) * p.H;
   device const float* blk = (device const float*)(st + p.blk_f) + (ulong)w * p.ld_blk;
-  device const float* bias = (device const float*)(st + (p.bias_f != NOMAP ? p.bias_f : p.blk_f)) + (ulong)w * p.H;
   const float inj = ((device const float*)(st + p.inj_f))[(ulong)w * p.HC + s];
   device float* hy = (device float*)(st + p.hyp) + at;
   device const float* nw = (device const float*)(cbuf + p.nw_c) + (ulong)s * p.H;
   float ss = 0.0f;
   for (uint i = tid; i < p.H; i += 128u) {
-    float b = blk[i];
-    if (p.bias_f != NOMAP) b += bias[i];
-    const float v = fma(b, inj, hy[i]);
+    const float v = fma(blk[i], inj, hy[i]);
     hy[i] = v;
     ss = fma(v, v, ss);
   }
@@ -1404,30 +1366,27 @@ struct RoutePickP {
   uint k_base, renorm, sh_scalar_gate, approx_on, sticky_on, sticky_unbiasw, bdrop, gate_keep;
   float bL, tau_L, read_w, read_mass, gate_thr, exp_gmul;
   uint max_u, g_j0, d_j0, max_u2, g2_j0, d2_j0, r_tr_g1, r_tr_d1, r_tr_g2, r_tr_d2;
-  uint x_h_off, oact_off, oe_off, prog_fine;
+  uint x_h_off, oact_off, oe_off, pad0;
   ulong rec_bytes, gu_c, gu_s, gu_b, up_c, up_s, up_b, dn_c, dn_s, dn_b;
   ulong rlog_f, slot_tab, picked_out, ow, osw, mpos, mrow, ind_off;
   ulong rbias, trailer;  // trailer (NOMAP: none): NVFP4 records with multipliers of their own, [amax gate_up, down, denominators]
   uint sigmoid; float route_scale;  // sigmoid: 0 softmax, 1 sigmoid, 2 sqrt(softplus)
 };
 
-// slot_tab: -1 not held, else the slot, with SLOT_COARSE when only the record's Plane 0 is in memory. prog_fine > 0: an expert
-// whose best rank over the pass is prog_fine or below runs from the coarse tier (its codes' high two bits, whether Plane 1
-// landed or not: Core::moe_chunk's rule), its jobs filled from the end of the job tables; any other needs both planes.
+// slot_tab: -1 not held, else the slot.
 // sigmoid: MoeView::SIGMOID_BIAS_TOPK_SCALED or SQRTSOFTPLUS_BIAS_TOPK_SCALED (the top K by score + bias, weights the scores over
 // their sum, x route_scale; the leave-out rules read them before that factor), else SOFTMAX_TOPK_RENORM.
 inline float sqrt_softplus(float l) {  // (log(1 + x) loses a small x: its series there)
   const float x = exp(min(l, 20.0f));
   return sqrt(l > 20.0f ? l : l < -4.0f ? x * (1.0f - x * (0.5f - x * (1.0f / 3.0f - 0.25f * x))) : log(1.0f + x));
 }
-constant uint SLOT_COARSE = 0x40000000u;
 kernel void route_pick_k(device uchar* st [[buffer(0)]], device HJob* jobs [[buffer(1)]],
                          constant RoutePickP& p [[buffer(2)]], device const uchar* slab [[buffer(3)]], uint tid [[thread_index_in_threadgroup]],
                          uint sg [[simdgroup_index_in_threadgroup]], uint ln [[thread_index_in_simdgroup]]) {
   device uint* ind = (device uint*)(st + p.ind_off);
   if (*(device const uint*)st != 0u) {
     if (tid == 0u) {
-      for (uint b = 0u; b < 8u; b++) { ind[b * 4u] = 0u; ind[b * 4u + 1u] = 1u; ind[b * 4u + 2u] = 1u; }
+      for (uint b = 0u; b < 4u; b++) { ind[b * 4u] = 0u; ind[b * 4u + 1u] = 1u; ind[b * 4u + 2u] = 1u; }
     }
     return;
   }
@@ -1440,7 +1399,6 @@ kernel void route_pick_k(device uchar* st [[buffer(0)]], device HJob* jobs [[buf
   threadgroup float kept_pw[128];
   threadgroup int u_exp[128];
   threadgroup uint u_cnt[128];
-  threadgroup uint u_rank[128];
   threadgroup uint shared_cnt[512];
   threadgroup uint rd[512];
   threadgroup int exp_to_u[512];
@@ -1611,16 +1569,12 @@ kernel void route_pick_k(device uchar* st [[buffer(0)]], device HJob* jobs [[buf
         exp_to_u[e] = u;
         u_exp[u] = e;
         u_cnt[u] = 0u;
-        u_rank[u] = p.K;
       }
       u_cnt[u]++;
-      u_rank[u] = min(u_rank[u], r % p.K);
     }
-    for (uint u = 0u; u < n_u; u++)
-      if ((p.prog_fine == 0u || u_rank[u] < p.prog_fine) && ((uint)slots[u_exp[u]] & SLOT_COARSE)) aborted = 1u;
     if (aborted) {
       *(device uint*)st = p.layer + 1u;
-      for (uint b = 0u; b < 8u; b++) { ind[b * 4u] = 0u; ind[b * 4u + 1u] = 1u; ind[b * 4u + 2u] = 1u; }
+      for (uint b = 0u; b < 4u; b++) { ind[b * 4u] = 0u; ind[b * 4u + 1u] = 1u; ind[b * 4u + 2u] = 1u; }
       return;
     }
     {  // the picks computed (-1: left out), the released weights, the released picks
@@ -1648,16 +1602,13 @@ kernel void route_pick_k(device uchar* st [[buffer(0)]], device HJob* jobs [[buf
       }
     }
 
-    uint n1 = 0u, n2 = 0u, c1 = 0u, c2 = 0u;  // full-tier jobs from the tables' fronts, coarse ones from their ends
+    uint n1 = 0u, n2 = 0u;
     for (uint u = 0u; u < n_u; u++) {
-      const ulong base = (ulong)((uint)slots[u_exp[u]] & ~SLOT_COARSE) * p.rec_bytes;
-      const bool coarse = p.prog_fine > 0u && u_rank[u] >= p.prog_fine;
+      const ulong base = (ulong)(uint)slots[u_exp[u]] * p.rec_bytes;
       const uint cnt = u_cnt[u];
       const ulong mo = (ulong)u_base[u] * 4u;
       const bool b1 = (p.W == 1u || cnt == 1u);
-      uint jx;
-      if (b1) jx = coarse ? p.max_u - ++c1 : n1++;
-      else jx = coarse ? p.max_u2 - ++c2 : n2++;
+      const uint jx = b1 ? n1++ : n2++;
       const uint gi = (b1 ? p.g_j0 : p.g2_j0) + jx, di = (b1 ? p.d_j0 : p.d2_j0) + jx;
       jobs[gi].co = base + p.gu_c;
       jobs[gi].so = base + p.gu_s;
@@ -1683,8 +1634,7 @@ kernel void route_pick_k(device uchar* st [[buffer(0)]], device HJob* jobs [[buf
       }
     }
     ind[0u] = n1 * p.r_tr_g1; ind[4u] = n2 * p.r_tr_g2; ind[8u] = n1 * p.r_tr_d1; ind[12u] = n2 * p.r_tr_d2;
-    ind[16u] = c1 * p.r_tr_g1; ind[20u] = c2 * p.r_tr_g2; ind[24u] = c1 * p.r_tr_d1; ind[28u] = c2 * p.r_tr_d2;
-    for (uint b = 0u; b < 8u; b++) { ind[b * 4u + 1u] = 1u; ind[b * 4u + 2u] = 1u; }
+    for (uint b = 0u; b < 4u; b++) { ind[b * 4u + 1u] = 1u; ind[b * 4u + 2u] = 1u; }
   }
 }
 

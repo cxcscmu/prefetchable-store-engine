@@ -16,9 +16,9 @@
 namespace dm {
 
 bool DraftSession::resolve(std::string& mode, std::string& dflash_path, std::string& err) {
-  static const char* const modes[] = {"none", "lookup", "fixed", "head", "both", "dflash", "comp"};
+  static const char* const modes[] = {"none", "lookup", "fixed", "head", "both", "dflash"};
   if (std::find(std::begin(modes), std::end(modes), mode) == std::end(modes))
-    return (err = "none|lookup|fixed|head|both|dflash|comp, got " + mode), false;
+    return (err = "none|lookup|fixed|head|both|dflash, got " + mode), false;
   if (!dflash_path.empty()) {
     if (mode == "none") mode = "lookup";
   } else if (const char* env = getenv("DMENG_DFLASH_PATH"); env && *env) {
@@ -61,15 +61,6 @@ bool DraftSession::init(Model& M, Core& C, const std::string& model_dir, int ctx
   dr.o.lookup = o.mode == "lookup" || o.mode == "fixed" || o.mode == "both";
 
   // every source is in dr.extra before dr.init, which sizes the controller's tables from them; the cheapest are asked first
-  if (o.mode == "comp") {  // the lookup's drafts cut by the predicted expert misses of their positions
-    if (C.ns.on) return (err = "comp is lossless: exact mode only"), false;
-    comp.ram = o.comp_ram;
-    comp.core = &C;
-    comp.log = &dr.pick_log;
-    comp.est = [this](int n) { return dr.est(n); };
-    C.pick_log = &dr.pick_log;  // every position's released picks, from the prompt on
-    dr.extra.push_back(&comp);
-  }
   if (!o.dflash_path.empty()) {
     if (!df.load(o.dflash_path, mi, C.pool.get(), err)) return false;
     if (o.dflash_vocab > 0) df.vocab_limit = o.dflash_vocab;

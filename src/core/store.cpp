@@ -93,140 +93,6 @@ void ExpertFormat::mats(const uint8_t* r, Weight& gu, Weight& up, Weight& dn) co
   }
 }
 
-// ---------------------------------------------------------------------------------------------- the 2-plane store
-// DMENG_2PLANE_DIR: layer files whose records are split into a prefix (Plane 0) and a suffix (Plane 1), the same bytes in
-// total. A record of a 4-bit format (AFF4, NVFP4, MXFP4) is a sequence of segments: code regions (a multiple of 32 bytes)
-// and raw bytes (scales, biases, an NVFP4 trailer, padding). Plane 0 = every segment in record order, a code region as
-// its tp_split_codes Plane 0 (the nibbles' high two bits: half its bytes), a raw segment as is; Plane 1 = the code
-// regions' low-two-bit halves, in the same order. Reading Plane 0 alone gives the coarse tier (Weight::*_MSB2 kernels:
-// every scale exact, each nibble's sign and MSB); Plane 1 later completes the record bit for bit.
-// The segments come from a sidecar written by tools/repack_2plane ("<layer file>.tpmap": "DMTP1 <rec>", then one line per
-// segment, "C <bytes>" or "R <bytes>", tiling the record from offset 0), else the legacy AFF4 rule: a record of 3 equal
-// matrices [codes | fp16 scales and biases] (record % 27 == 0, codes : rest = 8 : 1).
-// One map per Cache (Cache::tp_codes holds its id here, Readers::Job::tp_codes likewise; tp_sb is unused): every 2-plane
-// layer must share it (a layer with another layout is read from the normal store).
-namespace {
-struct TpMap {
-  static constexpr int MAXSEG = 16;
-  struct Seg {
-    size_t off = 0, n = 0;        // in the record
-    size_t p0_off = 0, p1_off = 0;  // in Plane 0 (from the record's start), in Plane 1 (from Plane 1's start)
-    bool codes = false;
-  };
-  size_t rec = 0, p0 = 0, p1 = 0;  // record bytes, Plane 0 bytes, Plane 1 bytes (p0 + p1 = rec)
-  int nseg = 0;
-  Seg seg[MAXSEG];
-  bool add(bool codes, size_t n) {  // the next segment (a raw one after a raw one: merged)
-    if (n == 0) return true;
-    if (codes && n % 32) return false;
-    if (!codes && nseg > 0 && !seg[nseg - 1].codes) {
-      seg[nseg - 1].n += n;
-      rec += n;
-      return true;
-    }
-    if (nseg == MAXSEG) return false;
-    Seg& g = seg[nseg++];
-    g.off = rec;
-    g.n = n;
-    g.codes = codes;
-    rec += n;
-    return true;
-  }
-  void finish() {  // the plane offsets
-    p0 = p1 = 0;
-    for (int i = 0; i < nseg; i++) {
-      seg[i].p0_off = p0;
-      p0 += seg[i].codes ? seg[i].n / 2 : seg[i].n;
-      if (seg[i].codes) {
-        seg[i].p1_off = p1;
-        p1 += seg[i].n / 2;
-      }
-    }
-  }
-  bool same(const TpMap& o) const {
-    if (rec != o.rec || nseg != o.nseg) return false;
-    for (int i = 0; i < nseg; i++)
-      if (seg[i].n != o.seg[i].n || seg[i].codes != o.seg[i].codes) return false;
-    return true;
-  }
-};
-// interned maps (immutable once published; a fixed array so a reader thread's lookup never races an insertion)
-constexpr int TP_MAX = 32;
-TpMap g_tp[TP_MAX];
-std::atomic<int> g_tp_n{0};
-std::mutex g_tp_mu;
-int tp_intern(const TpMap& m) {
-  std::lock_guard<std::mutex> lk(g_tp_mu);
-  const int n = g_tp_n.load(std::memory_order_relaxed);
-  for (int i = 0; i < n; i++)
-    if (g_tp[i].same(m)) return i;
-  if (n == TP_MAX) return -1;
-  g_tp[n] = m;
-  g_tp_n.store(n + 1, std::memory_order_release);
-  return n;
-}
-inline const TpMap& tp_map(size_t id) { return g_tp[id]; }
-
-// the legacy AFF4 layout: 3 equal matrices, each [codes | scales + biases], codes : rest = 8 : 1
-bool tp_legacy(size_t rec, TpMap& m) {
-  if (rec == 0 || rec % 27) return false;
-  const size_t mb = rec / 3, mc = mb * 8 / 9, msb = mb / 9;
-  m = TpMap();
-  for (int k = 0; k < 3; k++)
-    if (!m.add(true, mc) || !m.add(false, msb)) return false;
-  m.finish();
-  return m.rec == rec;
-}
-
-// the sidecar "<path>.tpmap" (repack_2plane): false if absent; err set if present but malformed
-bool tp_sidecar(const std::string& path, TpMap& m, std::string& err) {
-  FILE* f = fopen((path + ".tpmap").c_str(), "r");
-  if (!f) return false;
-  m = TpMap();
-  unsigned long long rec = 0, n = 0;
-  char k[8];
-  bool ok = fscanf(f, " DMTP1 %llu", &rec) == 1;
-  while (ok && fscanf(f, " %7s %llu", k, &n) == 2) {
-    if (k[0] != 'C' && k[0] != 'R') ok = false;
-    else ok = m.add(k[0] == 'C', (size_t)n);
-  }
-  fclose(f);
-  m.finish();
-  if (!ok || m.rec != rec || m.nseg == 0) {
-    err = path + ".tpmap: malformed (segments must tile the record; code regions a multiple of 32 bytes; at most 16)";
-    return false;
-  }
-  return true;
-}
-
-// Plane 0 at the front of a record's slot -> the coarse record in place (low two bits of every code 0). The segments from
-// the last: each one's record offset is at or past its Plane 0 offset, and past every earlier segment's Plane 0 bytes
-void tp_unpack_p0(const TpMap& m, uint8_t* dst) {
-  for (int i = m.nseg; i-- > 0;) {
-    const TpMap::Seg& g = m.seg[i];
-    if (g.codes) tp_expand_p0(dst + g.p0_off, g.n, dst + g.off);
-    else std::memmove(dst + g.off, dst + g.p0_off, g.n);
-  }
-}
-// both planes (the whole record as stored) -> the record, bit for bit
-void tp_unpack_full(const TpMap& m, uint8_t* dst) {
-  static thread_local std::vector<uint8_t> tmp;
-  if (tmp.size() < m.rec) tmp.resize(m.rec);
-  std::memcpy(tmp.data(), dst, m.rec);
-  const uint8_t* p1 = tmp.data() + m.p0;
-  for (int i = 0; i < m.nseg; i++) {
-    const TpMap::Seg& g = m.seg[i];
-    if (g.codes) tp_join_codes(tmp.data() + g.p0_off, p1 + g.p1_off, g.n, dst + g.off);
-    else std::memcpy(dst + g.off, tmp.data() + g.p0_off, g.n);
-  }
-}
-// Plane 1 (p1: its m.p1 bytes) into a coarse record (tp_unpack_p0's) -> the full record
-void tp_merge_full(const TpMap& m, const uint8_t* p1, uint8_t* rec) {
-  for (int i = 0; i < m.nseg; i++)
-    if (m.seg[i].codes) tp_merge_p1(p1 + m.seg[i].p1_off, m.seg[i].n, rec + m.seg[i].off);
-}
-}  // namespace
-
 // ---------------------------------------------------------------------------------------------- readers
 static inline int64_t now_ns() {
   return std::chrono::duration_cast<std::chrono::nanoseconds>(clk::now().time_since_epoch()).count();
@@ -673,12 +539,6 @@ void Readers::loop() {
       bytes.fetch_add(j.n, std::memory_order_relaxed);
       bytes_cls[cls].fetch_add(j.n, std::memory_order_relaxed);
       if (j.pool >= 0 && j.pool < 4) bytes_pool[j.pool].fetch_add(j.n, std::memory_order_relaxed);
-      if (j.tp_mode && j.dst) tp_bytes[j.tp_mode == 2 ? 0 : 1].fetch_add(j.n, std::memory_order_relaxed);
-      if (j.tp_mode == 2 && j.dst) {  // Plane 0 alone (the coarse tier); j.tp_codes: the plane map's id
-        tp_unpack_p0(tp_map(j.tp_codes), j.dst);
-      } else if (j.tp_mode == 1 && j.dst) {  // both planes
-        tp_unpack_full(tp_map(j.tp_codes), j.dst);
-      }
       if (!j.dst && file_prefault) {  // map the cached pages here (soft faults), not in the compute threads
         const size_t pg = (size_t)getpagesize();
         uint64_t acc = 0;
@@ -785,50 +645,11 @@ bool Cache::init(int NL_, int NE_, int K_, const std::vector<int>& step_layer_, 
   n_reads.assign((size_t)NL * NE, 0);
   ev_pf.assign((size_t)NL * NE, 0);
   pred.assign((size_t)NL * NE, -1.f);
-  const char* tp_env = getenv("DMENG_2PLANE_DIR");
-  const bool tp_ok = tp_env && *tp_env && npools > 0 && mode != Mem::FILE;
-  tp_layer.assign(NL, 0);
-  two_plane = false;
-  int tp_id = -1;  // the plane map every 2-plane layer shares (the first one found)
-  int tp_refused = 0;
-  if (tp_ok)
-    for (int p = 0; p < npools; p++) tp_tier[p].assign(P[p].n, 0), tp_fine[p].assign(P[p].n, 0);
   char buf[4096];
   for (int L = 0; L < NL; L++) {
     snprintf(buf, sizeof buf, layer_file.c_str(), L);
     std::string rel = L < (int)layer_paths.size() ? layer_paths[L] : std::string(buf);
-    const std::string orig_p = dir + "/" + rel;
-    std::string p = orig_p;
-    std::string tp_slab_p;
-    if (tp_ok) {
-      std::string tp_p = std::string(tp_env) + "/" + rel;
-      if (access(tp_p.c_str(), R_OK) != 0) {
-        size_t sl = rel.rfind('/');
-        tp_p = std::string(tp_env) + "/" + (sl == std::string::npos ? rel : rel.substr(sl + 1));
-      }
-      if (access(tp_p.c_str(), R_OK) == 0) {
-        // the layer's plane map: its sidecar, else the legacy AFF4 rule; used only if it covers this pool's record and
-        // is the map of the 2-plane layers before it (else the layer is read from the normal store)
-        TpMap m;
-        std::string merr;
-        const size_t prec = P[layer_pool[L]].rec;
-        const bool have = tp_sidecar(tp_p, m, merr) || (merr.empty() && tp_legacy(prec, m));
-        const int id = have && m.rec == prec && m.p1 > 0 ? tp_intern(m) : -1;
-        if (id >= 0 && (tp_id < 0 || id == tp_id)) {
-          tp_id = id;
-          if (prob_slots_ > 0) tp_slab_p = tp_p;  // under probation: fmap/fds[L] stay on orig_p, fds_nc[L] reads 2-plane
-          else p = tp_p;
-          tp_layer[L] = 1;
-          two_plane = true;
-        } else if (!tp_refused++) {
-          fprintf(stderr, "2-plane: layer %d (and any others so refused) read from the normal store (%s)\n", L,
-                  !merr.empty() ? merr.c_str() : !have ? "no plane map: no .tpmap and not the AFF4 layout"
-                                    : m.rec != prec ? "plane map's record size differs from the layer's"
-                                    : id < 0        ? "plane map without code regions, or too many maps"
-                                                    : "a second plane map (one per cache)");
-        }
-      }
-    }
+    const std::string p = dir + "/" + rel;
     int fd = open(p.c_str(), O_RDONLY);
     if (fd < 0) {
       err = "cannot open " + p;
@@ -839,10 +660,9 @@ bool Cache::init(int NL_, int NE_, int K_, const std::vector<int>& step_layer_, 
     fcntl(fd, F_RDAHEAD, 0);
     fds.push_back(fd);
     if (under) {  // the spare tier: a second descriptor, F_NOCACHE, for slab reads (DMA into the slab, the file cache untouched)
-      const std::string& nc_p = tp_slab_p.empty() ? orig_p : tp_slab_p;
-      const int fd2 = open(nc_p.c_str(), O_RDONLY);
+      const int fd2 = open(p.c_str(), O_RDONLY);
       if (fd2 < 0) {
-        err = "cannot open " + nc_p;
+        err = "cannot open " + p;
         return false;
       }
       fcntl(fd2, F_NOCACHE, 1);
@@ -858,19 +678,6 @@ bool Cache::init(int NL_, int NE_, int K_, const std::vector<int>& step_layer_, 
       }
       fmap.push_back((uint8_t*)m);
       fmap_bytes.push_back((size_t)sz);
-    }
-  }
-  if (two_plane) {
-    tp_codes = (size_t)tp_id;  // (the plane map's id; see "the 2-plane store")
-    tp_sb = 0;
-    tp_p0 = tp_map(tp_codes).p0;
-    tp_p1 = tp_map(tp_codes).p1;
-    if (const char* t = getenv("DMENG_2PLANE_COARSEN_PF_THR")) {
-      tp_pf_thr = (float)std::atof(t);
-      tp_pf = tp_pf_thr > 0.f ? TP_PF_THR : TP_PF_OFF;
-    } else if (const char* c = getenv("DMENG_2PLANE_COARSEN_PF")) {
-      tp_pf_thr = 1.f;
-      tp_pf = std::strcmp(c, "0") ? TP_PF_THR : TP_PF_OFF;
     }
   }
   file_under = prob_slots_ > 0;  // (the tier is on only with probation slots)
@@ -1181,7 +988,6 @@ void Cache::promote_settle() {
       continue;
     }
     tab[(size_t)pr.k] = pr.v;
-    if (two_plane && tp_layer[L]) tp_tier[layer_pool[L]][pr.v] = 2, tp_fine[layer_pool[L]][pr.v] = 1;  // (a copy of a used record: no Plane 1 read to judge)
     hz_enter(L, pr.v, e);
     rd.drop_pages(pr.k, src, S.rec);  // one place: the slab
     st.n_promoted++;
@@ -1241,7 +1047,6 @@ void Cache::drop(int L, int slot, bool count_pf_unused) {
     ev_step[k] = now_step;
     ev_pf[k] = evict_pf_ctx;
     if (count_pf_unused && b.pf_unused) st.n_pf_unused_evicted++, st.bytes_pf_unused += slot_read_bytes(b.layer, slot);
-    tp_retire(b.layer, slot);
     if (b.bg_unused) st.n_bg_unused_evicted++;
     if (!floor_until.empty()) floor_until[k] = -1;  // (a later read of the record has no floor)
     // a probation record's pages always leave the file cache with it (the budget is the engine's); Mem::FILE: the hint
@@ -1563,39 +1368,28 @@ void Cache::issue(int L, int slot, int e, bool urgent, long step, float pp) {
     S.pfifo.push_back({slot, x.pseq});
   }
   uint8_t* dst = mem == Mem::FILE || pr ? nullptr : S.row(slot);
-  const bool tp_ram = two_plane && tp_layer[L] && dst != nullptr;
-  const bool tp_coarse = tp_ram && (want_coarse || (!urgent && pf_coarse(pp)));
-  if (two_plane && !pr) {
-    tp_tier[layer_pool[L]][slot] = !tp_ram ? 0 : tp_coarse ? 1 : 2;
-    tp_fine[layer_pool[L]][slot] = 0;
-  }
-  const size_t nread = tp_coarse ? tp_p0 : S.rec;
-  (urgent ? st.bytes_urgent : st.bytes_pf) += nread;
+  const size_t R = S.rec;
+  (urgent ? st.bytes_urgent : st.bytes_pf) += R;
   x.st_epoch = st_epoch;
   n_reads[(size_t)L * NE + e]++;
-  if (bg_issue) st.bytes_bg += nread;
+  if (bg_issue) st.bytes_bg += R;
   if (skip_reads) return;  // timing without reads: the slot keeps whatever bytes it has
-  const int sp = tp_ram ? 1 : (bg_issue ? std::max(1, bg_split) : split);
-  const size_t R = S.rec, piece = tp_ram ? nread : (((R / sp) + 16383) & ~size_t(16383));
-  const int parts = tp_ram ? 1 : (int)((R + piece - 1) / piece);
+  const int sp = bg_issue ? std::max(1, bg_split) : split;
+  const size_t piece = ((R / sp) + 16383) & ~size_t(16383);
+  const int parts = (int)((R + piece - 1) / piece);
   S.pending[slot].store(parts, std::memory_order_release);
   const uint8_t* view = !fmap.empty() ? fmap[L] + (size_t)e * R : nullptr;  // (FILE, or the spare tier's mapping)
   // a slab read while the spare tier is on: through the layer's F_NOCACHE descriptor, a DMA into the slab as without
   // the tier (no copy through the file cache, no pages left there)
   const int fd = dst && !fds_nc.empty() ? fds_nc[L] : fds[L];
   for (int i = 0; i < parts; i++) {
-    size_t o = (size_t)i * piece, len = std::min(piece, nread - o);
+    size_t o = (size_t)i * piece, len = std::min(piece, R - o);
     Readers::Job j{fd, (long)((size_t)e * R + o), dst ? dst + o : nullptr, len, layer_pool[L], slot};
     if (view) j.view = view + o;
     j.prob = pr;
     j.key = prob_slots_ ? L * NE + e : -1;
     j.step = urgent ? 0 : step;
     j.pp = pp;
-    if (tp_ram) {
-      j.tp_mode = tp_coarse ? 2 : 1;
-      j.tp_codes = tp_codes;
-      j.tp_sb = tp_sb;
-    }
     rd.submit_cls(j, urgent ? 0 : read_bg || bg_issue ? 2 : 1);
   }
 }
@@ -1619,86 +1413,6 @@ void Cache::wait(int L, int slot) {
   dmc_spin(sa_, sb_);
 #endif
   st.wait_ms += ms_since(t0);
-}
-
-void Cache::ensure_full(int L, int slot) {
-  if (!two_plane || slot < 0 || L < 0 || L >= NL || !tp_layer[L]) return;
-  auto& P = pool(L);
-  const int p = layer_pool[L];
-  if (slot >= P.n) return;
-  wait(L, slot);
-  tp_fine[p][slot] = 1;
-  if (tp_tier[p][slot] == 2) return;
-  if (skip_reads) {  // timing without reads
-    tp_tier[p][slot] = 2;
-    return;
-  }
-  const auto t0 = clk::now();
-  const TpMap& M = tp_map(tp_codes);
-  const int e = P.s[slot].e;
-  const int fd = !fds_nc.empty() ? fds_nc[L] : fds[L];
-  static thread_local std::vector<uint8_t> p1_buf;
-  if (p1_buf.size() < tp_p1) p1_buf.resize(tp_p1);
-  size_t done = 0;
-  const off_t off0 = (off_t)e * (off_t)P.rec + (off_t)tp_p0;
-  while (done < tp_p1) {
-    ssize_t r = pread(fd, p1_buf.data() + done, tp_p1 - done, off0 + (off_t)done);
-    if (r <= 0) {
-      fprintf(stderr, "ensure_full read failed (fd %d off %lld): %s\n", fd, (long long)off0, strerror(errno));
-      abort();
-    }
-    done += (size_t)r;
-  }
-  tp_merge_full(M, p1_buf.data(), P.row(slot));
-  tp_tier[p][slot] = 2;
-  st.bytes_urgent += tp_p1;
-  st.refinement_bytes += tp_p1;
-  st.n_refined++;
-  rd.bytes.fetch_add(tp_p1, std::memory_order_relaxed);
-  const double ms = ms_since(t0);
-  st.refine_ms += ms;
-  st.wait_ms += ms;
-  st.wait_ms_miss += ms;
-}
-
-bool Cache::pf_coarse(float pp) const {
-  const float conf = pp > 0.f ? pp : pf_conf;
-  if (tp_pf == TP_PF_OFF) return false;
-  if (tp_pf == TP_PF_THR) return conf < tp_pf_thr;  // (no probability: -1)
-  const int fine = std::max(1, fast_on && *fast_on && fast_prog ? *fast_prog : 0);
-  return pf_rank >= fine || (conf >= 0.f && conf < tp_pf_thr);
-}
-
-void Cache::tp_retire(int L, int slot) {
-  const int p = layer_pool[L];
-  if (!two_plane || slot >= (int)tp_tier[p].size()) return;
-  if (tp_tier[p][slot] == 2 && !tp_fine[p][slot] && !skip_reads) st.unnecessary_refinement_bytes += tp_p1;
-  tp_tier[p][slot] = tp_fine[p][slot] = 0;
-}
-
-void Cache::tp_collect() {
-  st.coarse_bytes += rd.tp_bytes[0].exchange(0, std::memory_order_relaxed);
-  st.full_bytes += rd.tp_bytes[1].exchange(0, std::memory_order_relaxed);
-}
-
-std::string Cache::tp_json() {
-  tp_collect();
-  // an estimate: the drive time of the Plane 1 bytes the coarse reads left out and nothing has asked for since, at the
-  // readers' rate while busy (this process so far), less the compute thread's time completing records. Drive time saved is
-  // wall time saved only where the drive is what a step waits for.
-  const double nc = tp_p0 ? (double)st.coarse_bytes / (double)tp_p0 : 0.0;
-  const double left_out = nc * (double)tp_p1 - (double)st.refinement_bytes;
-  double rb = 0;
-  for (const auto& b : rd.bytes_cls) rb += (double)b.load(std::memory_order_relaxed);
-  const double busy_ms = (double)rd.busy_wall() / 1e6;
-  const double net = (rb > 0 ? left_out * busy_ms / rb : 0.0) - st.refine_ms;
-  char b[512];
-  snprintf(b, sizeof b,
-           "{\"coarse_bytes\":%llu,\"refinement_bytes\":%llu,\"full_bytes\":%llu,\"unnecessary_refinement_bytes\":%llu,"
-           "\"coarse_records\":%.0f,\"refined_records\":%llu,\"refine_ms\":%.3f,\"net_ms_saved_est\":%.3f}",
-           (unsigned long long)st.coarse_bytes, (unsigned long long)st.refinement_bytes, (unsigned long long)st.full_bytes,
-           (unsigned long long)st.unnecessary_refinement_bytes, nc, (unsigned long long)st.n_refined, st.refine_ms, net);
-  return b;
 }
 
 void Cache::use(int L, int slot, long t_use, long step) {
@@ -1868,7 +1582,6 @@ void Cache::unpin_pf(int L, int slot, int e) {
 }
 
 void Cache::reset_stats() {
-  tp_collect();  // (the readers' bytes so far belong to the statistics that end here)
   st = CacheStats();
   st_epoch++;
 }
@@ -1883,7 +1596,6 @@ bool Cache::cancel(int L, int slot) {
   SlotPool& S = pool(L);
   Slot& b = S.s[slot];
   uncount_pf(L, slot);
-  if (two_plane && slot < S.n) tp_tier[layer_pool[L]][slot] = 0;  // (never read: nothing to judge)
   if (b.layer >= 0) {
     tab[(size_t)b.layer * NE + b.e] = -1;
     n_reads[(size_t)b.layer * NE + b.e]--;  // (cancelled before it ran: not a read)
@@ -1910,7 +1622,6 @@ int Cache::cancel_stale(long step) {
     Slot& b = S.s[ps.second];
     if (b.layer >= 0) {
       uncount_pf(b.layer, ps.second);
-      if (two_plane && ps.second < S.n) tp_tier[ps.first][ps.second] = 0;
       tab[(size_t)b.layer * NE + b.e] = -1;
       n_reads[(size_t)b.layer * NE + b.e]--;
       if (!lheld.empty() && ps.second < S.n) lheld[b.layer]--;
@@ -1974,7 +1685,6 @@ void Cache::touch_nonvolatile(int L, int slot) {
     tab[(size_t)S.s[slot].layer * NE + S.s[slot].e] = -1;
     if (!lheld.empty()) lheld[S.s[slot].layer]--;
     hz_gone(S.s[slot].layer, slot);
-    tp_retire(S.s[slot].layer, slot);
     int p = S.s[slot].pins;
     S.s[slot] = Slot();
     S.s[slot].pins = p;

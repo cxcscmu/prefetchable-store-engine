@@ -1166,8 +1166,6 @@ void Flash::head_step(const float* xh, Want want) {
 void Flash::step(State& s0, int32_t tok, Want want) {
   S = (FState*)&s0;
   greedy_ = -1;
-  const GpuCbScope gpu_cbs(gpu_stats, gpu);
-  if (gpu_stats.gpu_decode_wanted(gpu_decode, core->ns.on, c.H) && gpu_stats.gpu_count(gpu_pass(&tok, 1, want, nullptr))) return;
   const int H = c.H, N = c.N();
   if (mtp) mtp_feed(S->pos, tok);  // the draft head's pending position (its next token is this one)
   auto t0 = clk::now();
@@ -1457,8 +1455,6 @@ bool Flash::set_option(const std::string& name, const std::string& value, std::s
       err = "sticky_gates: expected " + std::to_string(c.NL) + " layers, got " + std::to_string(sticky_gates.layers);
       return false;
     }
-    for (int L = 0; L < c.NL; L++)
-      if (!sticky_gates.apply(L, lw[L].router, err)) return false;
     if (sticky_gates.has_cache_bias) {
       if (sticky_gates.experts != c.NE) {
         err = "sticky_gates: expected " + std::to_string(c.NE) + " experts, got " + std::to_string(sticky_gates.experts);

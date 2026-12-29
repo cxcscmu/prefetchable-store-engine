@@ -569,7 +569,7 @@ pat = rng_e.integers(2, V, 10).tolist()
 prompt_d = pat * 6
 for prec in ("i16", "f32"):
     base_ids, _, _ = dmeng("--prec", prec, *FEW, ids=prompt_d, teacher=False, n=64, name=f"fp{prec}")
-    for mode, extra in (("fixed", ["--draft-gate", "0"]), ("lookup", ["--draft-gate", "0"]), ("comp", ["--mode", "lossless"])):
+    for mode, extra in (("fixed", ["--draft-gate", "0"]), ("lookup", ["--draft-gate", "0"])):
         g, _, inf = dmeng("--prec", prec, *FEW, "--draft", mode, *extra, ids=prompt_d, teacher=False, n=64, name=f"fd{prec}{mode}")
         dj = inf.get("draft", {})
         ok = g[:len(base_ids)] == base_ids

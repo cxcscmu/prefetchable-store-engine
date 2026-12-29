@@ -75,11 +75,8 @@ static inline uint32_t weight_fmt_id(Weight::Kind k) {
     case Weight::F16: return 15;
     case Weight::F32: return 32;
     case Weight::AFF8: return 8;
-    case Weight::AFF4_MSB2: return 2;
     case Weight::NVFP4: return 14;
-    case Weight::NVFP4_MSB2: return 12;
     case Weight::MXFP4: return 24;
-    case Weight::MXFP4_MSB2: return 22;
     case Weight::MXFP8: return 28;
     default: return 4;  // AFF4
   }
@@ -185,8 +182,7 @@ struct GpuHalf {
   void dec_hc_up_mix(const Weight& up, int W, int HC, int H, size_t lo_h_off, size_t nrm_f_off, size_t up_f_off, size_t mix_h_off,
                      size_t mix_f_off = ~(size_t)0);
   // (encoded with the dec_hc_norm that follows, if one does: the same bits in one dispatch)
-  void dec_hc_add(int W, int HC, int H, size_t hyp_off, size_t blk_f_off, uint32_t ld_blk, size_t inj_off,
-                  size_t bias_off = ~(size_t)0);
+  void dec_hc_add(int W, int HC, int H, size_t hyp_off, size_t blk_f_off, uint32_t ld_blk, size_t inj_off);
   void dec_copy_tap(int n, int H, int src_stride, int n_tap, int ti, size_t src_f, size_t dst_f);
   bool dec_gdn_conv(int W, int C, int CK, void* conv_in, void* conv_out, size_t conv_bytes, size_t qkv_off, uint32_t ld_qkv,
                     size_t wc_coff, size_t cv_off);
@@ -264,10 +260,9 @@ struct GpuHalf {
   bool dec_ds_attn(const DsAttnCfg& cfg);           // (false: not to be used)
   bool dec_moe(int W, int H, int K, int I, int SI, int act, float gcap, float ucap, size_t x_h_off, const Exp* const* ex, int ne,
                const Weight* sg, const Weight* su, const Weight* sd, const float* w_wts, const float* sh_wts, size_t y_f_off,
-               size_t scratch_off, size_t scratch_end,
-               const Weight* rc_g = nullptr, const Weight* rc_u = nullptr, const Weight* rc_d = nullptr, int RI = 0);
+               size_t scratch_off, size_t scratch_end);
   struct DecRouteCfg {
-    int layer, W, H, NE, K, I, SI, RI, act, k_base;
+    int layer, W, H, NE, K, I, SI, act, k_base;
     bool renorm, sh_scalar_gate, approx_on, sticky_on, sticky_unbiasw, bdrop;
     float gcap, ucap, bL, tau_L, read_w, read_mass, gate_thr;
     int gate_keep;
@@ -277,13 +272,10 @@ struct GpuHalf {
     size_t slab_bytes, rec_bytes;
     size_t gu_c, gu_s, gu_b, up_c, up_s, up_b, dn_c, dn_s, dn_b;
     bool fused_gu;
-    const int32_t* slot_tab;  // [NE] the expert's slot, -1 not held; | SLOT_COARSE: only the coarse tier of its record is
+    const int32_t* slot_tab;  // [NE] the expert's slot, -1 not held
     // picked_out [n][K] x 3: the picks computed (-1: left out), the released weights (float), the released picks
     size_t rlog_f_off, x_h_off, y_f_off, picked_out_off, scratch_off, scratch_end;
-    const Weight *sg, *su, *sd, *rc_g, *rc_u, *rc_d;
-    // > 0: experts at rank prog_fine or below for every position run from the coarse tier, in format exp_fmt_coarse
-    int prog_fine = 0;
-    uint32_t exp_fmt_coarse = 0;
+    const Weight *sg, *su, *sd;
     // MoeView::SIGMOID_BIAS_TOPK_SCALED instead of SOFTMAX_TOPK_RENORM: top K by sigmoid + router_bias [NE], weights x route_scale
     bool sigmoid = false;
     bool sqrtsoftplus = false;  // with sigmoid: MoeView::SQRTSOFTPLUS_BIAS_TOPK_SCALED, the scores sqrt(softplus)
@@ -291,8 +283,7 @@ struct GpuHalf {
     const float* router_bias = nullptr;
     long trailer = -1;  // NVFP4 records with their own multipliers (ExpertFormat::trailer; exp_gmul is then not read)
   };
-  static constexpr int32_t SLOT_COARSE = 0x40000000;
-  static size_t dec_route_scratch(int W, int H, int NE, int K, int I, int SI, int RI);  // bytes (scratch_end - scratch_off)
+  static size_t dec_route_scratch(int W, int H, int NE, int K, int I, int SI);  // bytes (scratch_end - scratch_off)
   bool dec_route_moe(const DecRouteCfg& cfg);
   uint32_t dec_abort_flag() const;
   bool dec_cb_commit_wait();
@@ -384,7 +375,7 @@ struct GpuHalf {
   void dec_hc_norm(int, int, int, float, size_t, size_t, size_t, size_t) {}
   void dec_hc_mix(int, int, int, size_t, size_t, uint32_t, size_t, size_t) {}
   void dec_hc_up_mix(const Weight&, int, int, int, size_t, size_t, size_t, size_t, size_t = ~(size_t)0) {}
-  void dec_hc_add(int, int, int, size_t, size_t, uint32_t, size_t, size_t = ~(size_t)0) {}
+  void dec_hc_add(int, int, int, size_t, size_t, uint32_t, size_t) {}
   void dec_copy_tap(int, int, int, int, int, size_t, size_t) {}
   bool dec_gdn_conv(int, int, int, void*, void*, size_t, size_t, uint32_t, size_t, size_t) { return false; }
   bool dec_gdn(int, int, int, int, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, bool, float, void*, void*, size_t, size_t,
@@ -440,10 +431,9 @@ struct GpuHalf {
   bool dec_ds_attn_ok(const DsAttnCfg&) const { return false; }
   bool dec_ds_attn(const DsAttnCfg&) { return false; }
   bool dec_moe(int, int, int, int, int, int, float, float, size_t, const Exp* const*, int, const Weight*, const Weight*,
-               const Weight*, const float*, const float*, size_t, size_t, size_t,
-               const Weight* = nullptr, const Weight* = nullptr, const Weight* = nullptr, int = 0) { return false; }
+               const Weight*, const float*, const float*, size_t, size_t, size_t) { return false; }
   struct DecRouteCfg {
-    int layer = 0, W = 0, H = 0, NE = 0, K = 0, I = 0, SI = 0, RI = 0, act = 0, k_base = 0;
+    int layer = 0, W = 0, H = 0, NE = 0, K = 0, I = 0, SI = 0, act = 0, k_base = 0;
     bool renorm = true, sh_scalar_gate = false, approx_on = false, sticky_on = false, sticky_unbiasw = false, bdrop = false;
     float gcap = 0, ucap = 0, bL = 0, tau_L = 0, read_w = 0, read_mass = 0, gate_thr = 0;
     int gate_keep = 0;
@@ -455,9 +445,7 @@ struct GpuHalf {
     bool fused_gu = false;
     const int32_t* slot_tab = nullptr;
     size_t rlog_f_off = 0, x_h_off = 0, y_f_off = 0, picked_out_off = 0, scratch_off = 0, scratch_end = 0;
-    const Weight *sg = nullptr, *su = nullptr, *sd = nullptr, *rc_g = nullptr, *rc_u = nullptr, *rc_d = nullptr;
-    int prog_fine = 0;
-    uint32_t exp_fmt_coarse = 0;
+    const Weight *sg = nullptr, *su = nullptr, *sd = nullptr;
     // MoeView::SIGMOID_BIAS_TOPK_SCALED instead of SOFTMAX_TOPK_RENORM: top K by sigmoid + router_bias [NE], weights x route_scale
     bool sigmoid = false;
     bool sqrtsoftplus = false;  // with sigmoid: MoeView::SQRTSOFTPLUS_BIAS_TOPK_SCALED, the scores sqrt(softplus)
@@ -465,8 +453,7 @@ struct GpuHalf {
     const float* router_bias = nullptr;
     long trailer = -1;  // NVFP4 records with their own multipliers (ExpertFormat::trailer; exp_gmul is then not read)
   };
-  static constexpr int32_t SLOT_COARSE = 0x40000000;
-  static size_t dec_route_scratch(int, int, int, int, int, int, int) { return 0; }
+  static size_t dec_route_scratch(int, int, int, int, int, int) { return 0; }
   bool dec_route_moe(const DecRouteCfg&) { return false; }
   uint32_t dec_abort_flag() const { return 0; }
   bool dec_cb_commit_wait() { return false; }

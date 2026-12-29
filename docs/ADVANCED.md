@@ -23,9 +23,7 @@ loading the model.
   `approx:drop[:w=W][:beta=B][:depth=D][:unbiasw=0|1][:dynk=T][:mass=M][:late=L][:nvi8=0|1]`, tuning missing-expert
   drop weight, sticky routing hysteresis `beta`, depth weighting, scale-normalized dynamic expert count `dynk`, and
   residual gating), `--drafts 0|1`, `--print-defaults`.
-- **Two-plane progressive packing (experimental)**: `tools/repack_2plane` converts `aff4`, `mxfp4`, or `nvfp4` stores into `0%`-payload-bloat coarse + refinement planes with a `<layer>.tpmap` (`DMTP1`) sidecar for progressive `fast`-mode loading; point `DMENG_2PLANE_DIR` at the repacked store directory (`DMENG_COARSEN_PF=0` disables confidence-gated coarse prefetch).
-- **Resident residual compensators (`DMC1`, experimental)**: compact low-rank compensators exported by `train/train_rescomp.py`; opt-in via `DMENG_COMP_PATH` / `DMENG_RESCOMP_PATH` (not auto-loaded).
-- **Temporal cache-sticky routing (`--sticky-gates FILE`, `DMENG_STICKY_GATES`, `DMG1` / `DMG2`, experimental)**: `DMG1` (`fp16` `[L, E, H]` MoE gate weights) or `DMG2` (`fp16` `[L, E]` per-layer per-expert cache stickiness `B_cache`, `6–20 KB`) exported by `train/train_sticky_router.py`; supported across all 4 families in `fast` mode only (explicitly refused in `exact` mode). Set `DMENG_STICKY_PF=0` to disable cache-aware sticky prefetch alignment (`1` by default in `fast` mode).
+- **Temporal cache-sticky routing (`--sticky-gates FILE`, `--no-sticky-gates`, `DMENG_STICKY_GATES`, `DMG2`)**: `fp16` `[L, E]` per-layer per-expert cache stickiness `B_cache` (`6–50 KB`) exported by `train/train_sticky_router.py`; supported across all 4 families in `fast` mode only (auto-loads `derived/sticky.dmg2.bin` when present; pass `--no-sticky-gates` or `DMENG_STICKY_GATES=0` to disable; explicitly refused in `exact` mode). Set `DMENG_STICKY_PF=0` to disable cache-aware sticky prefetch alignment (`1` by default in `fast` mode).
 - **Model and memory**: `--resident F` (another in-memory weights file, such as the 4-bit `resident_q4` or the mixed `resident_q4m`),
   `--embeddings F`, `--cache-gb G|auto`, `--reserve-gb G` (memory left to the system by `auto`, default 5.5),
   `--mem plain|mlock|purgeable|file` and its `--file-*` options, `--spare-mem 0|1` (spare memory, the OS file cache
@@ -50,9 +48,9 @@ loading the model.
   other. The session's statistics (dmserve's request log `session`, dm_stats_json's `prefix_cache`) report
   `pinned_checkpoints`, `pinned_mb`, `pins_released`, `pins_over_budget` and `checkpoint_mb` against
   `checkpoint_budget_mb`.
-- **Metal decode/verify (`--model-opt gpu_decode=-1|0|1`)**: by default (`gpu_decode=-1`), `exact` mode decodes on the lossless CPU path, while `fast` mode selects Metal only when the measured Metal-vs-CPU bandwidth probe favours GPU (`>= 120 GB/s` and `>= 1.25×` CPU). Pass `gpu_decode=1` to force Metal decode/verify (**warning:** forcing `gpu_decode=1` in `exact` mode uses half-precision Metal arithmetic and voids CPU bit-identity).
+- **Metal prefill and wide verification (`prefill.fast=1`, `hmv_w8`)**: single-token decode runs on the CPU NEON/SME path (`exact` lossless), while Metal accelerates batched prompt prefill (`prefill.fast=1`, `--prefill-gpu-frac`) and wide `W=8` speculative verification passes.
 - **Draft and verify** (greedy and sampled; the tokens are plain decoding's; see Drafting below):
-  `--draft lookup|fixed|head|both|dflash|comp`, `--dflash F` (optional `DMDF1` block-diffusion drafter), `--dflash-vocab N` (`DMENG_DFLASH_VOCAB=N`, optional prefix shortlist vocab size `0=full`), `--comp-ram 0|1`,
+  `--draft lookup|fixed|head|both|dflash`, `--dflash F` (optional `DMDF1` block-diffusion drafter), `--dflash-vocab N` (`DMENG_DFLASH_VOCAB=N`, optional prefix shortlist vocab size `0=full`),
   `--draft-max` (explicit `--draft-max` takes precedence over DFlash block width), `--draft-thr`, `--head-backoff`, `--early`, `--verify-names`, `--skeleton`, `--probe-every`,
   `--copy-free`, `--draft-cost`. Set `DMENG_DFLASH_CPU=1` (`0` keeps Metal) to force `DFlash` onto CPU instead of Metal.
   `DMENG_DFLASH_F16=1` keeps its matrices as the file's fp16 values instead of 8-bit ones (about twice the memory).
@@ -79,8 +77,7 @@ drafts a pass carries from measured pass costs, the probes, the statistics), one
   rewritten). `head`: the model's own draft head (`mtp.safetensors`). `dflash`: a 5-tap parallel block-diffusion drafter
   (`--dflash FILE.dmdf1.bin`, `DMDF1` format) with `t=0` union expert prefetch; runs on Metal by default
   (`DMENG_DFLASH_CPU=1` forces CPU). An explicit `--dflash` turns drafting on; `DMENG_DFLASH_PATH` names the file for a
-  run that already drafts (the C API's way to give one) and is ignored with drafting off. `comp`: RAM-only `CompDraft` self-speculation that cuts each lookup draft chain
-  at the first predicted miss (`--comp-ram 1`) or eviction-utility threshold. `both`: combines the active drafter
+  run that already drafts (the C API's way to give one) and is ignored with drafting off. `both`: combines the active drafter
   (`head`, or DFlash in its place when a file is given) with `lookup`. `fixed` runs the whole lookup draft every step (a test of the verify pass, not a
   policy).
 - **Resolved once** for dmeng, dmserve and the C API: an explicit value (`--draft MODE`, `--drafts 0|1`; the C API's
@@ -97,7 +94,7 @@ drafts a pass carries from measured pass costs, the probes, the statistics), one
   a profile: the profile's cache folder, as dmserve). `dm_step` stays plain decoding.
 - **Memory.** A verify pass keeps buffers for 8 positions (Qwen4-35B-A3B / Qwen3.8-Flash-Next: a second copy of the recurrent state for the
   rollback, and each position's logits; Inkling 2 Mini less), allocated at the first pass and not shrunk by
-  a smaller `max`; the head adds its weights and state (Inkling 2 Mini: 0.64 GB of weights, results/ink_draft/DRAFT-HEAD.md). With
+  a smaller `max`; a draft head or DFlash drafter adds its weights and state. With
   drafting off none of it is allocated. On iOS the C API's slab rule gives drafting's memory out of the expert slab
   (a second fixed state and 8 positions' logits, plus the head's file: `policy.slab_rule.draft_reserve_gb`), so the
   footprint the rule aims at holds; `draft.memory` in `dm_stats_json` reports the first pass's footprint rise and the

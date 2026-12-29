@@ -7,7 +7,6 @@
 #include <cmath>
 #include <cstring>
 #include <cstdlib>
-#include <fcntl.h>
 #include <unistd.h>
 
 #include <arm_neon.h>
@@ -60,7 +59,6 @@ bool Approx::preset(const std::string& spec) {
   sticky_depth = 0;
   k1 = 0;
   sticky_unbiasw = 1;
-  prog_fine = 0;
   gate_thr = 0;
   dynk_thr = 0;
   nvi8 = 0;
@@ -86,7 +84,6 @@ bool Approx::preset(const std::string& spec) {
     else if (k == "depth" && (v == 0 || v == 1)) sticky_depth = (int)v;
     else if (k == "k1" && v >= 0 && v <= MAXK && v == std::floor(v)) k1 = (int)v;
     else if (k == "unbiasw" && (v == 0 || v == 1)) sticky_unbiasw = (int)v;
-    else if (k == "prog" && v >= 0 && v <= MAXK && v == std::floor(v)) prog_fine = (int)v;
     else if (k == "gate" && v >= 0 && v <= 1) gate_thr = v;
     else if (k == "dynk" && v > 0 && v <= 1) dynk_thr = v;
     else if (k == "nvi8" && (v == 0 || v == 1)) nvi8 = (int)v;  // NVFP4 routed experts on I8 activations (fast mode only)
@@ -102,9 +99,9 @@ bool Approx::preset(const std::string& spec) {
 std::string Approx::approx_json() const {
   char b[320];
   snprintf(b, sizeof b,
-           "\"beta\":%g,\"depth\":%d,\"unbiasw\":%d,\"dynk\":%g,\"k1\":%d,\"prog_fine\":%d,\"gate_thr\":%g,\"bdrop\":%d,"
+           "\"beta\":%g,\"depth\":%d,\"unbiasw\":%d,\"dynk\":%g,\"k1\":%d,\"gate_thr\":%g,\"bdrop\":%d,"
            "\"nvi8\":%d,\"i8_experts\":%.0f",
-           sticky_beta, sticky_depth, sticky_unbiasw, dynk_thr, k1, prog_fine, gate_thr, bdrop, on ? nvi8 : 0, n_i8);
+           sticky_beta, sticky_depth, sticky_unbiasw, dynk_thr, k1, gate_thr, bdrop, on ? nvi8 : 0, n_i8);
   return b;
 }
 
@@ -170,8 +167,6 @@ bool Core::init(const ModelInfo& info, const CoreOpts& opts, const std::string& 
   cache.prom_margin = o.spare_margin;
   cache.prom_copy_budget = (int64_t)(std::max(0.0, o.spare_copy_mb) * 1e6);
   cache.defer_lock = o.cache_start_gb > 0 && o.cache_start_gb < o.cache_gb && o.mem == Mem::MLOCK;
-  cache.fast_on = &ns.on;
-  cache.fast_prog = &ns.prog_fine;
   if (!cache.init(mi.layers, NE, K, mi.step_layer, mi.layer_fmt, rec, share, dir, mi.layer_file, o.cache_gb * 1e9, o.readers,
                   o.split, o.mem, o.skip_reads, err))
     return false;
@@ -239,12 +234,6 @@ bool Core::init(const ModelInfo& info, const CoreOpts& opts, const std::string& 
   nwait_unnamed_step.assign(steps, 0);
   holds.assign(mi.layers, {});
   used_tok.assign(mi.layers, {});
-  if (const char* cp = getenv("DMENG_COMP_PATH") ? getenv("DMENG_COMP_PATH") : getenv("DMENG_RESCOMP_PATH")) {
-    if (comp.load(cp, mi.layers, H))
-      fprintf(stderr, "dmeng: loaded ResComp %s (%dx%dx%d)\n", cp, comp.nl, comp.d, comp.inter);
-    else
-      fprintf(stderr, "dmeng: warning: failed to load ResComp %s (expect nl=%d d=%d)\n", cp, mi.layers, H);
-  }
   return true;
 }
 
@@ -1080,7 +1069,6 @@ void Core::lossless(int step, const float* x, float* y, const MoeView& v) {
         } else if (!cache.ready(L, sl[j])) {
           continue;
         }
-        if (cache.two_plane) cache.ensure_full(L, sl[j]);
         F.mats(cache.rec(L, sl[j]), jb[n].gu, jb[n].up, jb[n].dn);
         jb[n].inter = F.I;
         jb[n].slot_out = j;
@@ -1216,7 +1204,6 @@ void Core::ra_predict(int step, const MoeView& v, const bool* done, const float*
   for (size_t i = 0; i < ra.pred.size() && (int)i < ra_k; i++)
     if (ra.absent[ra.pred[i]] && nm[i]) {
       if (cache.lite) cache.name_rank = heavy[i] ? -1 : 1 << 20;  // the mix rule: a light pick's name reads its light copy
-      Cache::PfHint hint(cache, (int)i);  // (the speculative router's rank)
       ra.pslot[i] = cache.name(L1, ra.pred[i], abs, ra_reserve);
       cache.name_rank = -1;
       ra.issued += ra.pslot[i] >= 0;
@@ -1334,7 +1321,7 @@ void Core::approx(int step, const float* x, float* y, const MoeView& v) {
   if (cache.learn_on) cache.learn_use(L, pk, tok_clock);
   if (cache.hazard_evict) cache.pre_use(L, pk, k_eff, tok_clock);
   struct Ch {
-    int e, rank, slot, row;
+    int e, slot, row;
     int kind;  // 0 landed, 1 in flight and waited for, 3 read now; the mix rule's light copy: 4 held, 5 read now
     bool done;
     int ls = -1;  // the light copy's slot (kinds 4, 5)
@@ -1348,7 +1335,7 @@ void Core::approx(int step, const float* x, float* y, const MoeView& v) {
     stt[j] = 0;
     dropped[j] = true;
     frac[j] = pwl[j] / wscale;
-    ch[j] = {pk[j], j, -1, j, 0, true};
+    ch[j] = {pk[j], -1, j, 0, true};
   }
   for (int j = 0; j < k_eff; j++) {
     const int e = pk[j];
@@ -1373,7 +1360,7 @@ void Core::approx(int step, const float* x, float* y, const MoeView& v) {
       const float pr = cache.pred[(size_t)L * NE + e];
       S.miss_pbin[pr < 0 ? 0 : pr < 0.1f ? 1 : pr < 0.3f ? 2 : pr < 0.5f ? 3 : pr < 0.7f ? 4 : 5]++;
     }
-    ch[j] = {e, j, s, j, 0, false};
+    ch[j] = {e, s, j, 0, false};
   }
   // the guarantees
   bool miss[MAXK] = {false};
@@ -1407,17 +1394,13 @@ void Core::approx(int step, const float* x, float* y, const MoeView& v) {
         ch[j].ls = ls;
         ch[j].kind = fresh ? 5 : 4;
       } else {  // (every light slot of the layer pinned: read in full)
-        cache.want_coarse = rp.coarse(j);
         ch[j].slot = take_slot(L, pk[j], step);
-        cache.want_coarse = false;
         ch[j].kind = 3;
         ns.n_read_now++;
         ns.w_read_now += frac[j];
       }
     } else if (must[j] || (mix && (j < ns.k8 || frac[j] > ns.w8))) {  // (mix: a heavy pick is read in full)
-      cache.want_coarse = rp.coarse(j);
       ch[j].slot = take_slot(L, pk[j], step);
-      cache.want_coarse = false;
       ch[j].kind = 3;
       ns.n_read_now++;
       ns.w_read_now += frac[j];
@@ -1452,15 +1435,7 @@ void Core::approx(int step, const float* x, float* y, const MoeView& v) {
         continue;
       }
       if (!cache.ready(L, q.slot)) continue;
-      if (cache.two_plane && !rp.coarse(q.rank)) cache.ensure_full(L, q.slot);
       F.mats(cache.rec(L, q.slot), jb[n].gu, jb[n].up, jb[n].dn);
-      // the coarse tier (prog_fine and below in rank): each 4-bit matrix as its MSB2 kind (AFF4 -> AFF4_MSB2, NVFP4 ->
-      // NVFP4_MSB2, MXFP4 -> MXFP4_MSB2), the same bytes, whether Plane 1 has landed or not
-      if (rp.coarse(q.rank) && Weight::msb2_of(jb[n].gu.kind) != jb[n].gu.kind) {
-        jb[n].gu.kind = Weight::msb2_of(jb[n].gu.kind);
-        jb[n].up.kind = Weight::msb2_of(jb[n].up.kind);  // (NONE: the fused gate_up, stays NONE)
-        jb[n].dn.kind = Weight::msb2_of(jb[n].dn.kind);
-      }
       jb[n].inter = F.I;
       jb[n].slot_out = q.row;
       n++;
@@ -1524,7 +1499,6 @@ void Core::approx(int step, const float* x, float* y, const MoeView& v) {
   ns.n_lite += nlite;
   stage_mark(ST_MOE_COMBINE);
   combine(v, wf, rows, nf, shw_, y);
-  if (ns.on && comp.loaded && !(force && pos < force_n)) comp.add(L, x, y);
   for (int i = 0; i < nf && i < K; i++) {
     used[(size_t)step * K + i] = set[i];
     uw[(size_t)step * K + i] = wf[i];
@@ -1578,94 +1552,6 @@ void Core::approx(int step, const float* x, float* y, const MoeView& v) {
     t.pf += ms_since(tp);
   }
   t.cache += ms_since(t3);
-}
-
-bool Core::ResComp::load(const std::string& path, int expect_nl, int expect_d) {
-  loaded = false;
-  int fd = open(path.c_str(), O_RDONLY);
-  if (fd < 0) return false;
-  uint32_t hdr[4] = {0, 0, 0, 0};
-  if (pread(fd, hdr, sizeof(hdr), 0) != (ssize_t)sizeof(hdr) ||
-      (hdr[0] != 0x31434D44u && hdr[0] != 0x444D4331u) ||
-      (int)hdr[1] != expect_nl || (int)hdr[2] != expect_d || hdr[3] == 0) {
-    close(fd);
-    return false;
-  }
-  nl = (int)hdr[1];
-  d = (int)hdr[2];
-  inter = (int)hdr[3];
-  const size_t n_elems = (size_t)nl * 3 * (size_t)inter * (size_t)d;
-  const off_t fsz = lseek(fd, 0, SEEK_END);
-  const bool is_f32 = (fsz == (off_t)(sizeof(hdr) + n_elems * sizeof(float)));
-  const bool is_f16 = (fsz == (off_t)(sizeof(hdr) + n_elems * sizeof(_Float16)));
-  if (!is_f32 && !is_f16) {
-    close(fd);
-    return false;
-  }
-  w.resize(n_elems);
-  if (is_f16) {
-    size_t got = 0, want = n_elems * sizeof(_Float16);
-    uint8_t* dst = (uint8_t*)w.data();
-    while (got < want) {
-      ssize_t r = pread(fd, dst + got, want - got, (off_t)sizeof(hdr) + (off_t)got);
-      if (r <= 0) break;
-      got += (size_t)r;
-    }
-    close(fd);
-    if (got != want) { w.clear(); return false; }
-  } else {
-    std::vector<float> tmp(n_elems);
-    size_t got = 0, want = n_elems * sizeof(float);
-    uint8_t* dst = (uint8_t*)tmp.data();
-    while (got < want) {
-      ssize_t r = pread(fd, dst + got, want - got, (off_t)sizeof(hdr) + (off_t)got);
-      if (r <= 0) break;
-      got += (size_t)r;
-    }
-    close(fd);
-    if (got != want) { w.clear(); return false; }
-    for (size_t i = 0; i < n_elems; i++) w[i] = (_Float16)tmp[i];
-  }
-  loaded = true;
-  return true;
-}
-
-void Core::ResComp::add(int L, const float* x, float* y) const {
-  if (!loaded || L < 0 || L >= nl) return;
-  const size_t mat_elems = (size_t)inter * (size_t)d;
-  const _Float16* wg = w.data() + (size_t)L * 3 * mat_elems;
-  const _Float16* wu = wg + mat_elems;
-  const _Float16* wd = wu + mat_elems;
-  static thread_local std::vector<float> act;
-  act.resize(inter);
-  const int d4 = d & ~3;
-  for (int i = 0; i < inter; i++) {
-    const _Float16* gr = wg + (size_t)i * d;
-    const _Float16* ur = wu + (size_t)i * d;
-    float32x4_t vg = vdupq_n_f32(0.f), vu = vdupq_n_f32(0.f);
-    for (int j = 0; j < d4; j += 4) {
-      float32x4_t vx = vld1q_f32(x + j);
-      vg = vfmaq_f32(vg, vx, vcvt_f32_f16(vld1_f16((const __fp16*)(gr + j))));
-      vu = vfmaq_f32(vu, vx, vcvt_f32_f16(vld1_f16((const __fp16*)(ur + j))));
-    }
-    float sg = vaddvq_f32(vg), su = vaddvq_f32(vu);
-    for (int j = d4; j < d; j++) {
-      sg += x[j] * (float)gr[j];
-      su += x[j] * (float)ur[j];
-    }
-    act[i] = (sg / (1.f + std::exp(-sg))) * su;
-  }
-  for (int j = 0; j < d; j++) {
-    const _Float16* dr = wd + (size_t)j * inter;
-    float32x4_t vd = vdupq_n_f32(0.f);
-    const int i4 = inter & ~3;
-    for (int i = 0; i < i4; i += 4) {
-      vd = vfmaq_f32(vd, vld1q_f32(act.data() + i), vcvt_f32_f16(vld1_f16((const __fp16*)(dr + i))));
-    }
-    float sd = vaddvq_f32(vd);
-    for (int i = i4; i < inter; i++) sd += act[i] * (float)dr[i];
-    y[j] += sd;
-  }
 }
 
 }  // namespace dm

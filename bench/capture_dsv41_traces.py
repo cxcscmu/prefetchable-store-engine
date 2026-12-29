@@ -1,11 +1,10 @@
-"""Capture real multi-domain routing, trained-router, and native DSpark traces for DeepSeek-V4.1-Flash.
+"""Capture real multi-domain routing and trained-router traces for DeepSeek-V4.1-Flash.
 
-Runs across 8 GPUs via 8-stage pipeline parallelism (same layout as train/router_deepseek_v41_pp.py):
+Runs across 8 GPUs via 8-stage pipeline parallelism (same layout as train/train_prefetch_router.py --family deepseek_v41 --pp):
   Part A: Long multi-domain teacher-forced traces (5 domains x N_WIN x 1024 tokens) with exact
           released top-6 experts/weights and top-24 predictions/probabilities from trained routers.
   Part B: Real autoregressive greedy decode (5 domains x PROMPT_LEN prompt + GEN_LEN generated)
-          with native DeepSeek-V4.1-Flash DSpark (3-layer, block_size=5) speculative drafts,
-          confidence scores, and per-step routing/router traces.
+          with per-step routing and trained-router traces.
 
 Usage (8x H200):
   torchrun --standalone --nnodes=1 --nproc_per_node=8 bench/capture_dsv41_traces.py
@@ -52,7 +51,6 @@ ROUTER_NAMES = E(
     "ROUTERS",
     "full_k2_h512 lin_k2" if TINY else "full_k1_h512 full_k2_h512 full_k4_h512 full_k6_h512 full_k8_h512 lin_k4 lin_k8",
 ).split()
-CAPTURE_DSPARK = bool(int(E("CAPTURE_DSPARK", "1")))
 ENGRAM_CPU = bool(int(E("ENGRAM_CPU", "1")))
 LOAD_WORKERS = max(1, int(E("LOAD_WORKERS", "4")))
 
@@ -232,42 +230,34 @@ def build_stage_boundary_specs(args):
 
 
 # ---------------------------------------------------------------- model args & loading
-def make_model_args(max_batch, max_seq, with_mtp):
+def make_model_args(max_batch, max_seq):
     if TINY:
         return ds_model.ModelArgs(
             max_batch_size=max_batch, max_seq_len=max_seq, temperature=0.0,
             dtype="bf16", expert_dtype=None, vocab_size=VOCAB_SIZE, dim=D,
-            moe_inter_dim=64, n_layers=NL, n_mtp_layers=2 if with_mtp else 0,
+            moe_inter_dim=64, n_layers=NL, n_mtp_layers=0,
             n_heads=4, n_routed_experts=NE, n_shared_experts=1, n_activated_experts=K,
             score_func="sqrtsoftplus", norm_topk_prob=True, route_scale=1.5, swiglu_limit=10.0,
             q_lora_rank=64, head_dim=64, rope_head_dim=16, norm_eps=1e-6, o_groups=2, o_lora_rank=32,
-            window_size=16, compress_ratios=(0, 0, 2, 2, 1, 1, 0, 0) if with_mtp else (0, 0, 2, 2, 1, 1),
+            window_size=16, compress_ratios=(0, 0, 2, 2, 1, 1),
             kv_source_layers=(2, 4), index_source_layers=(2, 4),
             index_n_heads=4, index_head_dim=32, index_topk=16,
             candidate_source_layer=4, candidate_topk_blocks=8, candidate_block_size=4,
             hc_mult=4, hc_sinkhorn_iters=10, engram_layer_ids=(),
             vision_n_layers=0,
-            dspark_block_size=5 if with_mtp else 0,
-            dspark_noise_token_id=2,
-            dspark_target_layer_ids=(NL - 2, NL - 1) if with_mtp else (),
-            dspark_markov_rank=32,
-            dspark_n_routed_experts=8,
-            dspark_n_activated_experts=2,
         )
     cfg = dict(RAW_INF_CFG)
     cfg["max_batch_size"] = max_batch
     cfg["max_seq_len"] = max_seq
     cfg["temperature"] = 0.0
     cfg["vision_n_layers"] = 0
-    if not with_mtp:
-        cfg["n_mtp_layers"] = 0
-        cfg["dspark_block_size"] = 0
-        cfg["compress_ratios"] = tuple(cfg["compress_ratios"][: cfg["n_layers"]])
-    else:
-        cfg["compress_ratios"] = tuple(cfg["compress_ratios"][: cfg["n_layers"] + cfg["n_mtp_layers"]])
-    for k_ in ("kv_source_layers", "index_source_layers", "engram_layer_ids", "engram_num_embeddings", "dspark_target_layer_ids"):
-        if k_ in cfg and isinstance(cfg[k_], list):
-            cfg[k_] = tuple(cfg[k_])
+    cfg["n_mtp_layers"] = 0
+    cfg["compress_ratios"] = tuple(cfg["compress_ratios"][: cfg["n_layers"]])
+    for k_, v_ in list(cfg.items()):
+        if isinstance(v_, list):
+            cfg[k_] = tuple(v_)
+        elif k_.endswith("_block_size") and k_ != "candidate_block_size":
+            cfg[k_] = 0
     return ds_model.ModelArgs(**cfg)
 
 
@@ -298,7 +288,7 @@ def patch_engram_cpu(layer):
     emb.forward = fwd_cpu
 
 
-def reinit_buffers(layers, mtp_layers, args):
+def reinit_buffers(layers, args):
     ds_model.precompute_freqs_cis.cache_clear()
     for layer in layers:
         attn = layer.attn
@@ -319,13 +309,6 @@ def reinit_buffers(layers, mtp_layers, args):
         ).to(DEV)
         if attn.indexer is not None:
             attn.indexer.freqs_cis = attn.freqs_cis
-    for layer in mtp_layers:
-        attn = layer.attn
-        attn.window_kv_cache = torch.zeros(args.max_batch_size, args.window_size, attn.head_dim, dtype=torch.bfloat16, device=DEV)
-        attn.freqs_cis = ds_model.precompute_freqs_cis(
-            attn.rope_head_dim, args.max_seq_len + args.dspark_block_size + 8, 0, args.rope_theta,
-            args.rope_factor, args.beta_fast, args.beta_slow
-        ).to(DEV)
 
 
 def build_fast_experts(layers):
@@ -363,7 +346,7 @@ def build_fast_experts(layers):
 
 
 def run_fast_experts(ffn, x_flat, indices, weights):
-    """Bit-identical fast FP4 MoE routed experts dispatch (verbatim from router_deepseek_v41_pp.py)."""
+    """Bit-identical fast FP4 MoE routed experts dispatch."""
     n_tok, k_act = indices.shape
     flat_e = indices.reshape(-1)
     order = flat_e.argsort(stable=True)
@@ -501,10 +484,10 @@ def load_local_routers():
     return routers
 
 
-# ---------------------------------------------------------------- build & load stage (+ DSpark on last rank)
+# ---------------------------------------------------------------- build & load stage
 def load_stage(max_batch, max_seq):
     t0 = time.time()
-    args = make_model_args(max_batch, max_seq, with_mtp=CAPTURE_DSPARK)
+    args = make_model_args(max_batch, max_seq)
     orig_dist = ds_model.dist
     ds_model.dist = types.SimpleNamespace(is_initialized=lambda: False)
     try:
@@ -515,17 +498,13 @@ def load_stage(max_batch, max_seq):
                 with torch.no_grad():
                     for p in m.parameters():
                         p.normal_(0, 0.05)
-                embed = m.embed.to(DEV) if (IS_FIRST or (IS_LAST and CAPTURE_DSPARK)) else None
+                embed = m.embed.to(DEV) if IS_FIRST else None
                 norm = m.norm.to(DEV) if IS_LAST else None
                 head = m.head.to(DEV) if IS_LAST else None
                 layers = [m.layers[L].to(DEV) for L in range(L0, L1)]
-                mtp = [b.to(DEV) for b in m.mtp] if (IS_LAST and CAPTURE_DSPARK) else []
-                for b in mtp:
-                    b.embed = embed
-                    b.head = head
                 engram_hash = None
-                reinit_buffers(layers, mtp, args)
-                return args, embed, layers, norm, head, mtp, engram_hash
+                reinit_buffers(layers, args)
+                return args, embed, layers, norm, head, engram_hash
 
             tok = AutoTokenizer.from_pretrained(SRC, trust_remote_code=True)
             has_engram = any(L in args.engram_layer_ids for L in range(L0, L1))
@@ -538,8 +517,7 @@ def load_stage(max_batch, max_seq):
                 ds_model.NgramHashState = orig_nh
             engram_hash = ds_model.NgramHashState(args, m.engram_layout, tok) if (has_engram and m.engram_layout is not None) else None
 
-            need_embed = IS_FIRST or (IS_LAST and CAPTURE_DSPARK)
-            embed = m.embed if need_embed else None
+            embed = m.embed if IS_FIRST else None
             norm = m.norm if IS_LAST else None
             head = m.head if IS_LAST else None
             if embed is not None:
@@ -562,23 +540,13 @@ def load_stage(max_batch, max_seq):
                     e_mod.embed = e_emb
                     patch_engram_cpu(layer)
                 layers.append(layer)
-
-            mtp = []
-            if IS_LAST and CAPTURE_DSPARK:
-                for b in m.mtp:
-                    b.embed = None
-                    b.head = None
-                    b.to_empty(device=DEV)
-                    b.embed = embed
-                    b.head = head
-                    mtp.append(b)
             del m
             gc.collect()
 
-            for mod in ([embed, norm, head] + layers + mtp):
+            for mod in ([embed, norm, head] + layers):
                 if mod is not None:
                     reattach_scales(mod)
-            reinit_buffers(layers, mtp, args)
+            reinit_buffers(layers, args)
 
             # Map canonical checkpoint keys -> local parameters
             sd = {}
@@ -594,26 +562,16 @@ def load_stage(max_batch, max_seq):
             for idx, L in enumerate(range(L0, L1)):
                 for k_, p_ in layers[idx].named_parameters():
                     sd[f"layers.{L}.{k_}"] = p_
-            for idx, b in enumerate(mtp):
-                for k_, p_ in b.named_parameters():
-                    if k_.startswith("embed.") or k_.startswith("head."):
-                        continue
-                    sd[f"mtp.{idx}.{k_}"] = p_
 
             wm = json.load(open(os.path.join(SRC, "model.safetensors.index.json"), encoding="utf-8"))["weight_map"]
             need_shards = {}
             for k, fn in wm.items():
                 name = k[len("model."):] if k.startswith("model.") else k
-                # Handle HF naming differences in mtp.* if any
-                if name.startswith("mtp."):
-                    name_m = name.replace("self_attn", "attn").replace("mlp", "ffn").replace("weight_scale_inv", "scale").replace("e_score_correction_bias", "bias")
-                else:
-                    name_m = name
-                if name_m in sd or (
-                    (name_m.endswith("wo_a.weight") or name_m.endswith("wo_a.scale"))
-                    and (name_m.rsplit(".", 1)[0] + ".weight") in sd
+                if name in sd or (
+                    (name.endswith("wo_a.weight") or name.endswith("wo_a.scale"))
+                    and (name.rsplit(".", 1)[0] + ".weight") in sd
                 ):
-                    need_shards.setdefault(fn, []).append((k, name_m))
+                    need_shards.setdefault(fn, []).append((k, name))
 
             expected = set(sd.keys())
             loaded = set()
@@ -679,16 +637,14 @@ def load_stage(max_batch, max_seq):
             missing = expected - loaded
             assert not missing, f"rank {RANK} missing {len(missing)} params: {sorted(missing)[:10]}"
             build_fast_experts(layers)
-            if mtp:
-                build_fast_experts(mtp)
             t_s = round(time.time() - t0, 1)
             all_t = [None] * WORLD_SIZE
             if WORLD_SIZE > 1:
-                dist.all_gather_object(all_t, {"rank": RANK, "s": t_s, "mtp": len(mtp), "n_params": len(loaded)})
+                dist.all_gather_object(all_t, {"rank": RANK, "s": t_s, "n_params": len(loaded)})
             else:
-                all_t = [{"rank": 0, "s": t_s, "mtp": len(mtp), "n_params": len(loaded)}]
+                all_t = [{"rank": 0, "s": t_s, "n_params": len(loaded)}]
             log("LOADED_TRACE_MODEL", max_s=max(x["s"] for x in all_t), per_rank=all_t)
-            return args, embed, layers, norm, head, mtp, engram_hash
+            return args, embed, layers, norm, head, engram_hash
     finally:
         ds_model.dist = orig_dist
 
@@ -775,7 +731,6 @@ def run_stage_forward(
     local_pred_p = {n: torch.empty((B, S, LAYERS_PER_RANK, TOP_M), dtype=torch.float16) for n in ROUTER_NAMES} if capture_routers else {}
     local_pre_e = {n: torch.empty((B, S, LAYERS_PER_RANK, 16), dtype=torch.int16) for n in ROUTER_NAMES} if (capture_routers and capture_pre_only) else {}
     last_hs = {}
-    main_hiddens = []
     emb_fp32 = emb_f.float()
 
     for idx, L in enumerate(range(L0, L1)):
@@ -783,8 +738,6 @@ def run_stage_forward(
         with ds_model.set_dtype(torch.bfloat16):
             if layer.engram is not None:
                 h = layer.engram(h, engram_hashes[:, :, layer.engram.layer_hash_index, :], None)
-            if IS_LAST and CAPTURE_DSPARK and L in args.dspark_target_layer_ids:
-                main_hiddens.append(h.mean(dim=2))
 
             # Attention sub-block (model.py's get_window_topk_idxs uses default device for torch.arange)
             residual = h
@@ -858,45 +811,13 @@ def run_stage_forward(
         else:
             for t in send_tensors:
                 dist.send(t, dst=RANK + 1)
-        return local_true_e, local_true_w, local_pred_e, local_pred_p, local_pre_e, last_hs, None, None
+        return local_true_e, local_true_w, local_pred_e, local_pred_p, local_pre_e, last_hs, None
 
     # Last rank: final norm + head
     h_final = layers[-1].hc_pre(h, pre_mix)
     logits = head(norm(h_final))  # [B, V] fp32 (last position)
     next_tok = logits.argmax(dim=-1)  # greedy
-    main_hidden = torch.cat(main_hiddens, dim=-1) if main_hiddens else None
-    return local_true_e, local_true_w, local_pred_e, local_pred_p, local_pre_e, last_hs, next_tok, main_hidden
-
-
-@torch.inference_mode()
-def run_dspark_spec(args, mtp, input_ids, main_hidden, start_pos):
-    # inference/model.py's get_dspark_topk_idxs uses default device and fp8_gemm uses default dtype bf16
-    with torch.device(DEV), ds_model.set_dtype(torch.bfloat16):
-        h, main_x = mtp[0].forward_embed(main_hidden, input_ids)
-        pre_mix = ds_model.make_identity_pre_mix(h, args.hc_mult)
-        for layer in mtp:
-            if start_pos == 0:
-                layer.attn(h, start_pos, main_x)
-            else:
-                residual = h
-                attn_pre, attn_post, attn_comb = layer.hc_mixes(h, layer.hc_attn_fn, layer.hc_attn_scale, layer.hc_attn_base)
-                xa = layer.attn_norm(layer.hc_pre(h, pre_mix))
-                xa = layer.attn(xa, start_pos, main_x)
-                h = layer.hc_post(xa, residual, attn_post, attn_comb)
-
-                residual = h
-                ffn_pre, ffn_post, ffn_comb = layer.hc_mixes(h, layer.hc_ffn_fn, layer.hc_ffn_scale, layer.hc_ffn_base)
-                xm = layer.ffn_norm(layer.hc_pre(h, attn_pre))
-                B_, S_, D_ = xm.shape
-                xm_flat = xm.reshape(-1, D_)
-                tw, te = exact_gate(layer.ffn, xm_flat)
-                yr = run_fast_experts(layer.ffn, xm_flat, te, tw).view(B_, S_, D_)
-                ys = layer.ffn.shared_experts(xm)
-                h = layer.hc_post(yr + ys, residual, ffn_post, ffn_comb)
-                pre_mix = ffn_pre
-        if start_pos == 0:
-            return None
-        return mtp[-1].forward_head(h, pre_mix, input_ids)
+    return local_true_e, local_true_w, local_pred_e, local_pred_p, local_pre_e, last_hs, next_tok
 
 
 def gather_layer_arrays(arr_cpu):
@@ -913,11 +834,11 @@ def gather_layer_arrays(arr_cpu):
 def main():
     os.makedirs(OUT_DIR, exist_ok=True)
     log("CAPTURE_START", world_size=WORLD_SIZE, tiny=TINY, n_win=N_WIN, seq=SEQ,
-        prompt_len=PROMPT_LEN, gen_len=GEN_LEN, routers=ROUTER_NAMES, dspark=CAPTURE_DSPARK)
+        prompt_len=PROMPT_LEN, gen_len=GEN_LEN, routers=ROUTER_NAMES)
 
     max_batch = max(len(DOMAINS), 5)
     max_seq = max(SEQ, PROMPT_LEN + GEN_LEN + 8)
-    args, embed, layers, norm, head, mtp, engram_hash = load_stage(max_batch, max_seq)
+    args, embed, layers, norm, head, engram_hash = load_stage(max_batch, max_seq)
     in_spec, out_spec = build_stage_boundary_specs(args)
     routers = load_local_routers()
     log("ROUTERS_LOADED", n=len(ROUTER_NAMES))
@@ -937,16 +858,15 @@ def main():
     # Part A: Long multi-domain teacher-forced traces (5 domains x N_WIN x SEQ)
     # ================================================================
     tA = time.time()
-    # Run N_WIN batches of B=5 (one window from each domain per batch)
     all_tok = []
     all_te, all_tw = [], []
     all_pe = {n: [] for n in ROUTER_NAMES}
     all_pp = {n: [] for n in ROUTER_NAMES}
 
     for wi in range(N_WIN):
-        reinit_buffers(layers, mtp, args)
+        reinit_buffers(layers, args)
         xb = torch.stack([eval_seqs[d][wi, :SEQ] for d in DOMAINS], dim=0)  # [5, SEQ]
-        lte, ltw, lpe, lpp, _, _, _, _ = run_stage_forward(
+        lte, ltw, lpe, lpp, _, _, _ = run_stage_forward(
             args, embed, layers, norm, head, engram_hash, in_spec, out_spec,
             xb, start_pos=0, routers=routers, hs_prev_token=None, capture_routers=True, capture_pre_only=False,
         )
@@ -964,7 +884,6 @@ def main():
                 all_pp[n].append(pp)
 
     if IS_FIRST:
-        # Shape: [5 domains, N_WIN, SEQ, ...] -> flatten windows per domain to [5, N_WIN*SEQ, ...]
         tok_arr = np.transpose(np.stack(all_tok, axis=0), (1, 0, 2))               # [5, N_WIN, SEQ]
         te_arr = np.transpose(np.stack(all_te, axis=0), (1, 0, 2, 3, 4))           # [5, N_WIN, SEQ, NL, K]
         tw_arr = np.transpose(np.stack(all_tw, axis=0), (1, 0, 2, 3, 4))
@@ -984,31 +903,24 @@ def main():
             mb=round(os.path.getsize(partA_path) / 1e6, 1), shape=list(te_arr.shape))
 
     # ================================================================
-    # Part B: Real autoregressive greedy decode + native DSpark 5-token drafts
+    # Part B: Real autoregressive greedy decode
     # ================================================================
     tB = time.time()
-    reinit_buffers(layers, mtp, args)
-    # Pick a distinct eval window (window index N_WIN) for each domain's prompt
+    reinit_buffers(layers, args)
     p_idx = min(N_WIN, eval_seqs[DOMAINS[0]].shape[0] - 1)
     prompts = torch.stack([eval_seqs[d][p_idx, :PROMPT_LEN] for d in DOMAINS], dim=0)  # [5, PROMPT_LEN]
 
-    # Prefill prompt (start_pos = 0)
-    _, _, _, _, _, last_hs, first_tok, main_hidden = run_stage_forward(
+    _, _, _, _, _, last_hs, first_tok = run_stage_forward(
         args, embed, layers, norm, head, engram_hash, in_spec, out_spec,
         prompts, start_pos=0, routers=routers, hs_prev_token=None, capture_routers=False,
     )
-    if IS_LAST and CAPTURE_DSPARK:
-        run_dspark_spec(args, mtp, first_tok, main_hidden, start_pos=0)
 
-    # Broadcast first_tok from IS_LAST to all ranks
     cur_tok = first_tok.to(DEV) if IS_LAST else torch.empty((len(DOMAINS),), dtype=torch.long, device=DEV)
     if WORLD_SIZE > 1:
         dist.broadcast(cur_tok, src=WORLD_SIZE - 1)
 
     gen_toks = np.zeros((len(DOMAINS), PROMPT_LEN + GEN_LEN), dtype=np.int32)
     gen_toks[:, :PROMPT_LEN] = prompts.numpy().astype(np.int32)
-    dspark_drafts = np.zeros((len(DOMAINS), GEN_LEN, args.dspark_block_size if CAPTURE_DSPARK else 1), dtype=np.int32)
-    dspark_conf = np.zeros((len(DOMAINS), GEN_LEN, args.dspark_block_size if CAPTURE_DSPARK else 1), dtype=np.float16)
 
     dec_te_steps, dec_tw_steps = [], []
     dec_pe_steps = {n: [] for n in ROUTER_NAMES}
@@ -1020,19 +932,12 @@ def main():
         pos = PROMPT_LEN + step
         gen_toks[:, pos] = cur_tok.cpu().numpy().astype(np.int32)
         xb_step = cur_tok.cpu().unsqueeze(1)  # [5, 1]
-        lte, ltw, lpe, lpp, lpre, next_hs, next_tok, mh = run_stage_forward(
+        lte, ltw, lpe, lpp, lpre, next_hs, next_tok = run_stage_forward(
             args, embed, layers, norm, head, engram_hash, in_spec, out_spec,
             xb_step, start_pos=pos, routers=routers, hs_prev_token=hs_prev,
             capture_routers=True, capture_pre_only=True,
         )
         hs_prev = next_hs
-
-        # Run native DSpark on last rank
-        if IS_LAST and CAPTURE_DSPARK:
-            out_ids, _, conf = run_dspark_spec(args, mtp, next_tok, mh, start_pos=pos)
-            # out_ids: [5, block_size + 1], out_ids[:, 0] == next_tok, out_ids[:, 1:] are 5 drafted tokens!
-            dspark_drafts[:, step, :] = out_ids[:, 1:].cpu().numpy().astype(np.int32)
-            dspark_conf[:, step, :] = conf.float().cpu().numpy().astype(np.float16)
 
         dec_te_steps.append(lte)
         dec_tw_steps.append(ltw)
@@ -1048,52 +953,18 @@ def main():
         if (step + 1) % 64 == 0:
             log("DECODE_PROGRESS", step=step + 1, total=GEN_LEN, s=round(time.time() - tB, 1))
 
-    # Gather decode arrays across ranks
     te_dec = gather_layer_arrays(torch.cat(dec_te_steps, dim=1))   # [5, GEN_LEN, NL, K]
     tw_dec = gather_layer_arrays(torch.cat(dec_tw_steps, dim=1))
     pe_dec = {n: gather_layer_arrays(torch.cat(dec_pe_steps[n], dim=1)) for n in ROUTER_NAMES}
     pp_dec = {n: gather_layer_arrays(torch.cat(dec_pp_steps[n], dim=1)) for n in ROUTER_NAMES}
     pre_dec = {n: gather_layer_arrays(torch.cat(dec_pre_steps[n], dim=1)) for n in ROUTER_NAMES}
 
-    # Send DSpark arrays from IS_LAST to IS_FIRST
-    if WORLD_SIZE > 1:
-        box = [(dspark_drafts, dspark_conf) if IS_LAST else None]
-        dist.broadcast_object_list(box, src=WORLD_SIZE - 1)
-        dspark_drafts, dspark_conf = box[0]
-
     if IS_FIRST:
-        # Compute exact greedy DSpark acceptance lengths per domain!
-        # At decode step `step` (position pos = PROMPT_LEN + step), backbone predicted next_tok = gen_toks[pos + 1]
-        # and DSpark drafted `dspark_drafts[:, step, 0..4]` for positions pos+2 .. pos+6!
-        # Let's check BOTH offset alignments (pos+1 vs pos+2) in the summary so we verify alignment empirically!
-        acc_stats = {}
-        for off_name, off in (("next_after_tok", 2), ("at_next_tok", 1)):
-            per_dom = {}
-            for di, d in enumerate(DOMAINS):
-                lens = []
-                for step in range(GEN_LEN - args.dspark_block_size - 2):
-                    pos = PROMPT_LEN + step
-                    a = 0
-                    for j in range(args.dspark_block_size):
-                        if int(dspark_drafts[di, step, j]) == int(gen_toks[di, pos + off + j]):
-                            a += 1
-                        else:
-                            break
-                    lens.append(a)
-                per_dom[d] = {
-                    "mean_accepted_drafts": round(float(np.mean(lens)), 3),
-                    "mean_tokens_per_verify": round(1.0 + float(np.mean(lens)), 3),
-                    "hist": [int(sum(1 for x in lens if x == k)) for k in range(args.dspark_block_size + 1)],
-                }
-            acc_stats[off_name] = per_dom
-
         save_b = {
             "domains": np.array(DOMAINS),
             "prompt_len": np.int64(PROMPT_LEN),
             "gen_len": np.int64(GEN_LEN),
             "tokens": gen_toks,
-            "dspark_drafts": dspark_drafts,
-            "dspark_conf": dspark_conf,
             "true_experts": te_dec,
             "true_weights": tw_dec,
         }
@@ -1101,11 +972,10 @@ def main():
             save_b[f"pred_e__{n}"] = pe_dec[n]
             save_b[f"pred_p__{n}"] = pp_dec[n]
             save_b[f"pred_pre__{n}"] = pre_dec[n]
-        partB_path = os.path.join(OUT_DIR, "trace_decode_dspark.npz")
+        partB_path = os.path.join(OUT_DIR, "trace_decode.npz")
         np.savez(partB_path + ".tmp.npz", **save_b)
         os.replace(partB_path + ".tmp.npz", partB_path)
 
-        # Print decoded snippet of domain 0 (wiki) and domain 3 (code) if not TINY
         snippets = {}
         if not TINY:
             tok = AutoTokenizer.from_pretrained(SRC, trust_remote_code=True)
@@ -1115,14 +985,13 @@ def main():
         summary = {
             "part_a": partA_path,
             "part_b": partB_path,
-            "dspark_acceptance": acc_stats,
             "snippets": snippets,
             "part_b_s": round(time.time() - tB, 1),
             "done_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         }
         with open(os.path.join(OUT_DIR, "summary.json"), "w", encoding="utf-8") as fh:
             json.dump(summary, fh, indent=2)
-        log("PART_B_DONE", s=summary["part_b_s"], dspark_acceptance=acc_stats)
+        log("PART_B_DONE", s=summary["part_b_s"])
         if DONE_FILE:
             with open(DONE_FILE + ".tmp", "w", encoding="utf-8") as fh:
                 json.dump(summary, fh, indent=2)

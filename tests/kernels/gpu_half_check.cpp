@@ -48,7 +48,7 @@ static size_t make_kind(uint8_t* p, Weight::Kind kind, int R, int K, std::mt1993
   w.kind = kind;
   w.rows = R;
   w.cols = K;
-  if (kind == Weight::NVFP4 || kind == Weight::NVFP4_MSB2) {
+  if (kind == Weight::NVFP4) {
     const size_t cb = (size_t)R * (K / 2), sb = (size_t)R * (K / 16);
     for (size_t i = 0; i < cb; i++) p[i] = (uint8_t)code(rng);
     for (size_t i = 0; i < sb; i++) p[cb + i] = (uint8_t)(0x28 + (code(rng) & 0x1F));  // positive finite E4M3 scales
@@ -57,7 +57,7 @@ static size_t make_kind(uint8_t* p, Weight::Kind kind, int R, int K, std::mt1993
     w.gmul = 0.03f;
     return (cb + sb + 255) & ~size_t(255);
   }
-  if (kind == Weight::MXFP4 || kind == Weight::MXFP4_MSB2) {
+  if (kind == Weight::MXFP4) {
     const size_t cb = (size_t)R * (K / 2), sb = (size_t)R * (K / 32);
     for (size_t i = 0; i < cb; i++) p[i] = (uint8_t)code(rng);
     for (size_t i = 0; i < sb; i++) p[cb + i] = (uint8_t)(122 + (code(rng) & 7));  // UE8M0 ~ 2^-5..2^2
@@ -99,24 +99,21 @@ static size_t make(uint8_t* p, int bits, int R, int K, std::mt19937& rng, Weight
 
 static double wv(const Weight& w, int r, int k) {
   static constexpr double E2M1[16] = {0, 0.5, 1, 1.5, 2, 3, 4, 6, 0, -0.5, -1, -1.5, -2, -3, -4, -6};
-  static constexpr double E2M1_M2[16] = {1, 1, 1, 1, 4, 4, 4, 4, -1, -1, -1, -1, -4, -4, -4, -4};
-  if (w.kind == Weight::NVFP4 || w.kind == Weight::NVFP4_MSB2) {
+  if (w.kind == Weight::NVFP4) {
     const uint8_t by = w.c[(size_t)r * (w.cols / 2) + k / 2];
     const int nib = (k & 1) ? by >> 4 : by & 15;
     const uint8_t cb = ((const uint8_t*)w.s)[(size_t)r * (w.cols / 16) + k / 16];
     const int exp = (cb >> 3) & 15, man = cb & 7;
     const double sgn = (cb & 0x80) ? -1.0 : 1.0;
     const double sc = exp ? sgn * std::ldexp(1.0 + man / 8.0, exp - 7) : sgn * std::ldexp(man / 8.0, -6);
-    const double v = (w.kind == Weight::NVFP4_MSB2) ? E2M1_M2[nib] : E2M1[nib];
-    return v * sc * (double)w.gmul;
+    return E2M1[nib] * sc * (double)w.gmul;
   }
-  if (w.kind == Weight::MXFP4 || w.kind == Weight::MXFP4_MSB2) {
+  if (w.kind == Weight::MXFP4) {
     const uint8_t by = w.c[(size_t)r * (w.cols / 2) + k / 2];
     const int nib = (k & 1) ? by >> 4 : by & 15;
     const uint8_t e = ((const uint8_t*)w.s)[(size_t)r * (w.cols / 32) + k / 32];
     const double sc = e < 255 ? std::ldexp(1.0, (int)e - 127) : 0.0;
-    const double v = (w.kind == Weight::MXFP4_MSB2) ? E2M1_M2[nib] : E2M1[nib];
-    return v * sc;
+    return E2M1[nib] * sc;
   }
   if (w.kind == Weight::MXFP8) {
     const uint8_t cb = w.c[(size_t)r * w.cols + k], e = ((const uint8_t*)w.s)[(size_t)r * (w.cols / 32) + k / 32];
@@ -129,8 +126,7 @@ static double wv(const Weight& w, int r, int k) {
   if (w.kind == Weight::AFF8) c = w.c[(size_t)r * w.cols + k];
   else {
     const uint8_t by = w.c[(size_t)r * (w.cols / 2) + k / 2];
-    const int nib = (k & 1) ? by >> 4 : by & 15;
-    c = (w.kind == Weight::AFF4_MSB2) ? ((nib & 12) + 1.5) : (double)nib;
+    c = (double)((k & 1) ? by >> 4 : by & 15);
   }
   return c * s + b;
 }
@@ -346,17 +342,9 @@ static int ds_model_check() {
       long cbs = 0, passes = 0, most = 0;  // command buffers
       bool ok = false;
     };
-    std::vector<int32_t> seq[2];  // the tokens (without, with the compensator)
-    // comp: fast mode with a compensator (nothing left out: every miss read)
-    auto open = [&](Engine& e, bool ref, int gpu, int slots, bool comp) {
+    std::vector<int32_t> seq;
+    auto open = [&](Engine& e, bool ref, int gpu, int slots) {
       if (!made || !e.open(dir, ref, gpu, slots)) return fprintf(stderr, "ds_model: %s\n", e.err.c_str()), false;
-      if (!comp) return true;
-      auto& c = e.C.comp;
-      std::mt19937 r(3);
-      std::normal_distribution<float> nd(0.f, .06f);
-      c.nl = NL, c.d = H, c.inter = 32, c.w.resize((size_t)NL * 3 * 32 * H), c.loaded = true;
-      for (size_t i = 0; i < c.w.size(); i++) c.w.data()[i] = (_Float16)nd(r);
-      e.C.ns.on = true, e.C.ns.read_w = 0, e.C.ns.read_mass = 0;
       return true;
     };
     // random tokens at which no layer of the reference is about to pick another expert, group, candidate block or token: half precision moves
@@ -411,41 +399,42 @@ static int ds_model_check() {
         gap(v, f->topk, scale, side);
       }
     };
-    for (int comp = 0; comp < 2; comp++) {
+    {
       Engine e;
       Margin h;
-      if (!open(e, true, 0, NL * NE, comp)) break;
-      h.f = &e.F(), h.s = static_cast<deepseek_v41::Sequence*>(e.S.get()), e.C.hook = &h;
-      std::vector<uint8_t> before(e.M->fixed_bytes(*e.S));
-      for (int p = 0, tries = 0; p < T && tries < 100 * T; tries++) {
-        const int32_t t = (int32_t)(rng() % V);
-        e.M->save_fixed(*e.S, before.data());
-        h.least = INFINITY;
-        e.M->step(*e.S, t, Want::LAST);
-        std::vector<float> lg = e.M->logits();  // (nor another first token)
-        double ss = 0;
-        for (float x : lg) ss += (double)x * x;
-        std::partial_sort(lg.begin(), lg.begin() + 2, lg.end(), std::greater<float>());
-        h.least = std::min(h.least, (lg[0] - lg[1]) / (2e-2 * std::sqrt(ss / V)));
-        if (h.least > 1) seq[comp].push_back(t), p++;
-        else e.M->load_fixed(*e.S, before.data(), p);
+      if (open(e, true, 0, NL * NE)) {
+        h.f = &e.F(), h.s = static_cast<deepseek_v41::Sequence*>(e.S.get()), e.C.hook = &h;
+        std::vector<uint8_t> before(e.M->fixed_bytes(*e.S));
+        for (int p = 0, tries = 0; p < T && tries < 100 * T; tries++) {
+          const int32_t t = (int32_t)(rng() % V);
+          e.M->save_fixed(*e.S, before.data());
+          h.least = INFINITY;
+          e.M->step(*e.S, t, Want::LAST);
+          std::vector<float> lg = e.M->logits();  // (nor another first token)
+          double ss = 0;
+          for (float x : lg) ss += (double)x * x;
+          std::partial_sort(lg.begin(), lg.begin() + 2, lg.end(), std::greater<float>());
+          h.least = std::min(h.least, (lg[0] - lg[1]) / (2e-2 * std::sqrt(ss / V)));
+          if (h.least > 1) seq.push_back(t), p++;
+          else e.M->load_fixed(*e.S, before.data(), p);
+        }
+        e.C.hook = nullptr;
       }
-      e.C.hook = nullptr;
     }
-    auto run = [&](bool ref, int gpu, int slots, bool verify, bool comp, bool head) {
+    auto run = [&](bool ref, int gpu, int slots, bool verify, bool head) {
       Out o;
       Engine e;
-      const std::vector<int32_t>& ids = seq[comp];
-      if ((int)ids.size() != T || !open(e, ref, gpu, slots, comp)) return o;
+      const std::vector<int32_t>& ids = seq;
+      if ((int)ids.size() != T || !open(e, ref, gpu, slots)) return o;
       if (head && !(e.M->set_option("fast_head", "1", e.err))) return fprintf(stderr, "ds_model: %s\n", e.err.c_str()), o;
       GpuHalf* g = nullptr;
-      auto took = [&](auto&& f) {  // the command buffers of a pass; on the GPU it is never the CPU path's
+      auto took = [&](bool expect_gpu, auto&& f) {  // Metal is used only for multi-position verify (n > 1)
         const long a = g ? g->dec_cbs : 0;
         f();
         g = e.F().gpu.half();
         const long n = g ? g->dec_cbs - a : 0;
         o.cbs += n, o.passes++, o.most = std::max(o.most, n);
-        return !gpu || (e.F().gc_.ok && n >= 1 && n <= 2 * NL + 1);
+        return !expect_gpu ? (n == 0) : (e.F().gc_.ok && n >= 1 && n <= 2 * NL + 1);
       };
       const Want want = head ? Want::GREEDY : Want::LAST;
       auto keep = [&](int i) {
@@ -457,7 +446,7 @@ static int ds_model_check() {
       for (int p = 0, w = 2; p < T;) {
         const int n = std::min(w, T - p);
         if (!verify) {
-          o.ok = took([&] { e.M->step(*e.S, ids[p], want); }) && o.ok;
+          o.ok = took(false, [&] { e.M->step(*e.S, ids[p], want); }) && o.ok;
           if (head) o.lg.push_back((float)e.M->greedy());
           keep(-1), p++;
           continue;
@@ -465,7 +454,7 @@ static int ds_model_check() {
         std::vector<int32_t> d(ids.begin() + p, ids.begin() + p + n);
         const int bad = w % 3 == 0 && n > 2 ? 2 : 0;  // the last drafts wrong: rolled back
         for (int j = 0; j < bad; j++) d[n - 1 - j] = (d[n - 1 - j] + 11) % V;
-        o.ok = took([&] { o.ok = e.M->verify(*e.S, d.data(), n, want) && o.ok; }) && o.ok;
+        o.ok = took(gpu && n > 1, [&] { o.ok = e.M->verify(*e.S, d.data(), n, want) && o.ok; }) && o.ok;
         for (int i = 0; i < n - bad; i++) {
           if (head) o.lg.push_back((float)e.F().ver.best[i]);
           keep(i);
@@ -485,33 +474,29 @@ static int ds_model_check() {
     };
     const int all = NL * NE;
     const double tol = 1e-2;
-    const Out r = run(true, 0, all, false, false, false), rc = run(true, 0, all, false, true, false);
-    line("cpu step", r, run(false, 0, all, false, false, false), tol);
-    line("gpu step", r, run(false, 1, all, false, false, false), tol);
-    line("gpu verify", r, run(false, 1, all, true, false, false), tol);
-    line("gpu step, few slots", r, run(false, 1, 24, false, false, false), tol);
-    line("gpu verify, few slots", r, run(false, 1, 24, true, false, false), tol);
-    line("gpu step, compensator", rc, run(false, 1, all, false, true, false), tol);
-    line("gpu verify, compensator, few slots", rc, run(false, 1, 24, true, true, false), tol);
-    const Out plain = [&] { std::swap(seq[0], seq[1]); Out x = run(true, 0, all, false, false, false); std::swap(seq[0], seq[1]); return x; }();  // rc's tokens without it
-    if (rel(plain.lg, rc.lg, V) < 5 * tol) fail++, printf("{\"ds_model\":\"the compensator adds too little to be seen\",\"ok\":false}\n");
+    const Out r = run(true, 0, all, false, false);
+    line("cpu step", r, run(false, 0, all, false, false), tol);
+    line("gpu step (cpu decode)", r, run(false, 1, all, false, false), tol);
+    line("gpu verify", r, run(false, 1, all, true, false), tol);
+    line("gpu step, few slots", r, run(false, 1, 24, false, false), tol);
+    line("gpu verify, few slots", r, run(false, 1, 24, true, false), tol);
     if (q8) {  // the screened head's argmax
       Out b = r;
       b.lg.clear();
       for (int i = 0; i < T; i++) b.lg.push_back((float)(std::max_element(r.lg.begin() + (size_t)i * V, r.lg.begin() + (size_t)(i + 1) * V) - (r.lg.begin() + (size_t)i * V)));
-      line("gpu step, screened head", b, run(false, 1, all, false, false, true), tol, true);
-      line("gpu verify, screened head", b, run(false, 1, all, true, false, true), tol, true);
+      line("gpu step, screened head", b, run(false, 1, all, false, true), tol, true);
+      line("gpu verify, screened head", b, run(false, 1, all, true, true), tol, true);
     }
     for (int split = 0; split <= (q8 ? 1 : 0); split++) {  // Model::head_argmax_n with gpu_decode=0: on the GPU, as head_argmax
       Engine e;
       const int n = 7;
-      bool ok = (int)seq[0].size() == T && open(e, false, 0, all, false) && (!split || e.M->set_option("fast_head", "1", e.err));
+      bool ok = (int)seq.size() == T && open(e, false, 0, all) && (!split || e.M->set_option("fast_head", "1", e.err));
       std::vector<float> hn;
       int32_t id[n];
       float cf[n];
       double err = 0;
       for (int i = 0; ok && i < n; i++) {
-        e.M->step(*e.S, seq[0][i], Want::LAST);
+        e.M->step(*e.S, seq[i], Want::LAST);
         hn.insert(hn.end(), e.M->final_hidden(-1), e.M->final_hidden(-1) + H);
       }
       ok = ok && e.M->head_argmax_n(hn.data(), n, id, cf) == n;
@@ -879,13 +864,13 @@ static int routing_check(GpuHalf& g) {
   int fail = 0;
   {  // resolve_layer against the published presets' tables, written out
     Approx a;
-    bool ok = a.preset("drop:w=0.12:mass=0.13:beta=0.15:depth=1:dynk=0.60:k1=5:prog=2:gate=0.9:bdrop=1");
+    bool ok = a.preset("drop:w=0.12:mass=0.13:beta=0.15:depth=1:dynk=0.60:k1=5:gate=0.9:bdrop=1");
     const float sc[NL] = {.70f, .70f, .85f, .85f, .85f, 1.35f, 1.35f, 1.f, 1.f, 1.f};
     const double ds[NL] = {.5, .5, .5, 1, 1, 1.5, 1.5, 1.5, 1, 1};
     for (int l = 0; l < NL; l++) {
       const RoutingPolicy p = resolve_layer(l, NL, a, K), f = resolve_layer(l, NL, a, K, true);
       ok = ok && p.approx_on && p.sticky_on && p.sticky_unbiasw && p.bdrop && p.bL == (float)(0.15 * sc[l]) && p.tau_L == std::min(.995, .60 / ds[l]) &&
-           p.k_base == 5 && p.prog_fine == 2 && p.gate_keep == 2 && p.read_w == .12 && p.read_mass == .13 && p.gate_thr == .9 && !f.sticky_on && f.bL == 0;
+           p.k_base == 5 && p.gate_keep == 1 && p.read_w == .12 && p.read_mass == .13 && p.gate_thr == .9 && !f.sticky_on && f.bL == 0;
       a.sticky_depth = 0;
       const RoutingPolicy u = resolve_layer(l, NL, a, K);
       ok = ok && u.bL == .15f && u.tau_L == .60;
@@ -893,9 +878,8 @@ static int routing_check(GpuHalf& g) {
     }
     a.on = false;
     const RoutingPolicy e = resolve_layer(3, NL, a, K);
-    ok = ok && !e.approx_on && !e.sticky_on && !e.bdrop && e.k_base == K && e.prog_fine == 0 && e.tau_L == 0;
-    // an easy position (the first pick over gate): its missing tail (ranks from gate_keep) is never read, even where it weighs
-    // more than the light miss that has to be (a router bias can order them so); not easy: the heaviest is
+    ok = ok && !e.approx_on && !e.sticky_on && !e.bdrop && e.k_base == K && e.tau_L == 0;
+    // an easy position (the first pick over gate): its missing tail (ranks from gate_keep = 1) is never read; not easy: the heaviest is
     a.on = true, a.read_w = .5, a.read_mass = .15, a.gate_thr = .4;
     const float w[4] = {.45f, .20f, .30f, .05f};
     const bool miss[4] = {false, true, true, true};
@@ -903,7 +887,7 @@ static int routing_check(GpuHalf& g) {
     resolve_layer(0, NL, a, 4).must_read(w, 1.f, 4, miss, nullptr, m1);
     a.gate_thr = .5, a.read_mass = .30;
     resolve_layer(0, NL, a, 4).must_read(w, 1.f, 4, miss, nullptr, m2);
-    ok = ok && !m1[0] && m1[1] && !m1[2] && !m1[3] && !m2[0] && !m2[1] && m2[2] && !m2[3];
+    ok = ok && !m1[0] && !m1[1] && !m1[2] && !m1[3] && !m2[0] && !m2[1] && m2[2] && !m2[3];
     fail += !ok;
     printf("{\"routing_policy\":\"depth tables, gate\",\"ok\":%s}\n", ok ? "true" : "false");
   }
@@ -939,8 +923,8 @@ static int routing_check(GpuHalf& g) {
       "approx:drop:w=0.30:beta=0.60:depth=1:unbiasw=0:dynk=0.70",
       "approx:drop:w=0.30:beta=0.30:depth=1:dynk=0.80:bdrop=1",
       "approx:drop:w=0.40:beta=0.30:depth=1:k1=4",
-      "approx:drop:w=0.25:mass=0.10:beta=0.30:depth=1:dynk=0.95:prog=3:gate=0.20:bdrop=1",
-      "approx:drop:w=0.50:mass=0.05:beta=0.30:depth=1:prog=3:gate=0.15",  // easy positions, their light misses over the mass
+      "approx:drop:w=0.25:mass=0.10:beta=0.30:depth=1:dynk=0.95:gate=0.20:bdrop=1",
+      "approx:drop:w=0.50:mass=0.05:beta=0.30:depth=1:gate=0.15",  // easy positions, their light misses over the mass
   };
   std::mt19937 rng(23);
   std::normal_distribution<float> nd(0.f, 1.f);
@@ -993,7 +977,7 @@ static int routing_check(GpuHalf& g) {
             tab[e] = s >= 0 && cb.cache.ready(l, s) ? e : -1;
             ran = ran && (tab[e] >= 0) == (held[l * NE + e] != 0);
           }
-          const size_t sb = GpuHalf::dec_route_scratch(n, H, NE, K, I, 0, 0);
+          const size_t sb = GpuHalf::dec_route_scratch(n, H, NE, K, I, 0);
           ran = ran && g.dec_begin_pass(sb + ((size_t)4 << 20));
           if (!ran) break;
           const size_t ol = g.dec_alloc((size_t)n * (NE + 1) * 4), ox = g.dec_alloc((size_t)n * H * 2), oy = g.dec_alloc((size_t)n * H * 4),
@@ -1003,8 +987,8 @@ static int routing_check(GpuHalf& g) {
           GpuHalf::DecRouteCfg q{};
           q.layer = l, q.W = n, q.H = H, q.NE = NE, q.K = K, q.I = I, q.renorm = true;
           q.sigmoid = rule > 0, q.sqrtsoftplus = rule == 2, q.route_scale = v.route_scale, q.router_bias = v.router_bias;
-          resolve_layer(l, NL, cb.ns, K).to_gpu(q, true);  // (as the models do)
-          q.exp_fmt = 24, q.exp_fmt_coarse = 22, q.exp_gmul = 1.f, q.fused_gu = F.fused;
+          resolve_layer(l, NL, cb.ns, K).to_gpu(q);  // (as the models do)
+          q.exp_fmt = 24, q.exp_gmul = 1.f, q.fused_gu = F.fused;
           q.slab_base = slab, q.slab_bytes = NE * F.rec, q.rec_bytes = F.rec;
           q.gu_c = F.gu_c, q.gu_s = F.gu_s, q.dn_c = F.dn_c, q.dn_s = F.dn_s;
           q.slot_tab = tab.data(), q.rlog_f_off = ol, q.x_h_off = ox, q.y_f_off = oy, q.picked_out_off = op, q.scratch_off = os, q.scratch_end = os + sb;
@@ -1017,9 +1001,8 @@ static int routing_check(GpuHalf& g) {
           // ---- the batched step
           std::vector<Core::MoeGpuExp> ex;
           std::vector<float> pw, shw;
-          bool hb = false;
           const uint64_t r0 = cb.miss_step[l];
-          if (!cb.moe_chunk_gpu_prepare(l, n, lgl, xp.data(), v, ex, pw, shw, nullptr, hb)) { ran = false; break; }
+          if (!cb.moe_chunk_gpu_prepare(l, n, lgl, xp.data(), v, ex, pw, shw)) { ran = false; break; }
           cb.moe_chunk_gpu_finish(l, n, v);
           const bool reads = cb.miss_step[l] != r0;
           std::vector<uint8_t> kept((size_t)n * K, 0);
@@ -1196,13 +1179,10 @@ int main(int argc, char** argv) {
   } cases[] = {
       {Weight::AFF8, 2048, 2048, 1}, {Weight::AFF8, 2048, 2048, 2}, {Weight::AFF8, 2048, 2048, 4}, {Weight::AFF8, 2048, 2048, 8},
       {Weight::AFF4, 2048, 2048, 1}, {Weight::AFF4, 2048, 2048, 4}, {Weight::AFF4, 512, 640, 2},
-      {Weight::AFF4_MSB2, 2048, 2048, 1}, {Weight::AFF4_MSB2, 2048, 2048, 4},
       {Weight::NVFP4, 2048, 2048, 1}, {Weight::NVFP4, 2048, 2048, 2}, {Weight::NVFP4, 2048, 2048, 4}, {Weight::NVFP4, 2048, 2048, 8}, {Weight::NVFP4, 512, 640, 1},
-      {Weight::NVFP4_MSB2, 2048, 2048, 1}, {Weight::NVFP4_MSB2, 2048, 2048, 4},
       {Weight::MXFP4, 2048, 2048, 1}, {Weight::MXFP4, 2048, 2048, 4}, {Weight::MXFP4, 2048, 2048, 8},
-      {Weight::MXFP4_MSB2, 2048, 2048, 1}, {Weight::MXFP4_MSB2, 2048, 2048, 4},
-      {Weight::NVFP4, 2048, 2048, 256}, {Weight::NVFP4_MSB2, 2048, 2048, 256},
-      {Weight::MXFP4, 2048, 2048, 256}, {Weight::MXFP4_MSB2, 2048, 2048, 256},
+      {Weight::NVFP4, 2048, 2048, 256},
+      {Weight::MXFP4, 2048, 2048, 256},
       {Weight::AFF8, 10240, 2560, 256}, {Weight::AFF8, 2560, 6144, 256}, {Weight::AFF8, 320, 10240, 256}, {Weight::AFF8, 10240, 320, 256},
       {Weight::AFF4, 640, 2560, 37}, {Weight::AFF8, 1024, 2560, 9}, {Weight::AFF8, 2560, 640, 300}};
   for (const Case& c : cases) {
@@ -1530,9 +1510,9 @@ int main(int argc, char** argv) {
     off += make(reg + off, 8, LOW, N, rng, dn);
     off += make(reg + off, 8, HC, N, rng, inj);
     for (int b = 0; b < 2; b++) off += make(reg + off, b ? 4 : 8, N, LOW, rng, up[b]);
-    std::vector<float> nw(N), hy0((size_t)n * N), blk((size_t)n * H), bias((size_t)n * H), ij((size_t)n * HC);
+    std::vector<float> nw(N), hy0((size_t)n * N), blk((size_t)n * H), ij((size_t)n * HC);
     for (auto& v : nw) v = 1.f + 0.1f * nd(rng);
-    for (auto* a : {&hy0, &blk, &bias, &ij})
+    for (auto* a : {&hy0, &blk, &ij})
       for (auto& v : *a) v = nd(rng);
     g.dec_const_reset();
     const size_t nwc = g.dec_const(nw.data(), nw.size() * 4);
@@ -1545,10 +1525,9 @@ int main(int argc, char** argv) {
     const size_t xh = g.dec_alloc((size_t)n * N * 2), y1 = g.dec_alloc((size_t)n * LOW * 4), y2 = g.dec_alloc((size_t)n * HC * 4),
                  lo = g.dec_alloc((size_t)n * LOW * 2), ig = g.dec_alloc((size_t)n * HC * 4);
     for (size_t i = 0; i < (size_t)n * N; i++) ((_Float16*)g.dec_ptr(xh))[i] = (_Float16)nd(rng);
-    const size_t ob = put(blk), obi = put(bias), oi = put(ij);
-    size_t hy[2][2], nf[2][2], nh[2][2];
-    for (int b = 0; b < 2; b++)
-      for (int f = 0; f < 2; f++) hy[b][f] = put(hy0), nf[b][f] = g.dec_alloc((size_t)n * N * 4), nh[b][f] = g.dec_alloc((size_t)n * N * 2);
+    const size_t ob = put(blk), oi = put(ij);
+    size_t hy[2], nf[2], nh[2];
+    for (int f = 0; f < 2; f++) hy[f] = put(hy0), nf[f] = g.dec_alloc((size_t)n * N * 4), nh[f] = g.dec_alloc((size_t)n * N * 2);
     const size_t uf = g.dec_alloc((size_t)n * N * 4);
     size_t mh[2][2], mf[2][2];
     for (int b = 0; b < 2; b++)
@@ -1558,19 +1537,18 @@ int main(int argc, char** argv) {
     ran = ran && g.dec_mat(dn, LOW, n, xh, y1, LOW) && g.dec_mat(inj, HC, n, xh, y2, HC);
     ran = ran && g.dec_mat(dn, LOW, n, xh, lo, LOW, true, GpuHalf::POST_HC_LO, (float)HC) &&
           g.dec_mat(inj, HC, n, xh, ig, HC, true, GpuHalf::POST_HC_INJ, (float)HC);
-    for (int b = 0; ran && b < 2; b++)
-      for (int f = 0; f < 2; f++) {
-        g.dec_hc_add(n, HC, H, hy[b][f], ob, H, oi, b ? obi : ~(size_t)0);
-        if (!f) ran = ran && g.dec_mat(inj, HC, n, xh, y2, HC);  // (anything between them: the add on its own)
-        g.dec_barrier();
-        g.dec_hc_norm(n, HC, H, 1e-6f, hy[b][f], nwc, nf[b][f], nh[b][f]);
-      }
+    for (int f = 0; ran && f < 2; f++) {
+      g.dec_hc_add(n, HC, H, hy[f], ob, H, oi);
+      if (!f) ran = ran && g.dec_mat(inj, HC, n, xh, y2, HC);  // (anything between them: the add on its own)
+      g.dec_barrier();
+      g.dec_hc_norm(n, HC, H, 1e-6f, hy[f], nwc, nf[f], nh[f]);
+    }
     for (int b = 0; ran && b < 2; b++) {
       g.dec_barrier();
       ran = g.dec_mat(up[b], N, n, lo, uf, N);
       g.dec_barrier();
-      g.dec_hc_mix(n, HC, H, nf[b][1], uf, N, mh[b][0], mf[b][0]);
-      g.dec_hc_up_mix(up[b], n, HC, H, lo, nf[b][1], uf, mh[b][1], mf[b][1]);
+      g.dec_hc_mix(n, HC, H, nf[1], uf, N, mh[b][0], mf[b][0]);
+      g.dec_hc_up_mix(up[b], n, HC, H, lo, nf[1], uf, mh[b][1], mf[b][1]);
     }
     ran = g.dec_cb_commit_wait() && ran;
     bool mixed = true;
@@ -1585,20 +1563,19 @@ int main(int argc, char** argv) {
       el = worst(el, std::fabs(r - (double)((_Float16*)g.dec_ptr(lo))[i]) / (std::fabs(r) + 0.05));
     }
     for (int i = 0; i < n * HC; i++) ei = worst(ei, std::fabs(2 / (1 + std::exp(-(double)((float*)g.dec_ptr(y2))[i] / HC)) - (double)((float*)g.dec_ptr(ig))[i]));
-    bool same = true, moved = std::memcmp(g.dec_ptr(hy[0][1]), hy0.data(), hy0.size() * 4) != 0;
-    for (int b = 0; b < 2; b++)
-      same = same && !std::memcmp(g.dec_ptr(hy[b][0]), g.dec_ptr(hy[b][1]), (size_t)n * N * 4) &&
-             !std::memcmp(g.dec_ptr(nf[b][0]), g.dec_ptr(nf[b][1]), (size_t)n * N * 4) && !std::memcmp(g.dec_ptr(nh[b][0]), g.dec_ptr(nh[b][1]), (size_t)n * N * 2);
+    bool same = !std::memcmp(g.dec_ptr(hy[0]), g.dec_ptr(hy[1]), (size_t)n * N * 4) &&
+                !std::memcmp(g.dec_ptr(nf[0]), g.dec_ptr(nf[1]), (size_t)n * N * 4) && !std::memcmp(g.dec_ptr(nh[0]), g.dec_ptr(nh[1]), (size_t)n * N * 2);
+    bool moved = std::memcmp(g.dec_ptr(hy[1]), hy0.data(), hy0.size() * 4) != 0;
     double en = 0;  // the fused norm against fp64
     for (int s = 0; s < n * HC; s++) {
       double ss = 0;
       std::vector<double> v(H);
       for (int i = 0; i < H; i++) {
-        v[i] = (double)hy0[(size_t)s * H + i] + (double)ij[s] * ((double)blk[(size_t)(s / HC) * H + i] + (double)bias[(size_t)(s / HC) * H + i]);
+        v[i] = (double)hy0[(size_t)s * H + i] + (double)ij[s] * (double)blk[(size_t)(s / HC) * H + i];
         ss += v[i] * v[i];
       }
       for (int i = 0; i < H; i++)
-        en = worst(en, std::fabs(v[i] / std::sqrt(ss / H + 1e-6) * nw[(size_t)(s % HC) * H + i] - (double)((float*)g.dec_ptr(nf[1][1]))[(size_t)s * H + i]));
+        en = worst(en, std::fabs(v[i] / std::sqrt(ss / H + 1e-6) * nw[(size_t)(s % HC) * H + i] - (double)((float*)g.dec_ptr(nf[1]))[(size_t)s * H + i]));
     }
     const bool ok = ran && same && mixed && moved && el < 1e-3 && ei < 1e-5 && en < 1e-4;
     fail += !ok;
@@ -1761,11 +1738,10 @@ int main(int argc, char** argv) {
     g.dec_state_reset();
     for (St& s : st) munmap(s.K, kvb), munmap(s.V, kvb), munmap(s.ixk, ixb), munmap(s.ixp, ipb);
   }
-  // ---- the routing on the GPU: the coarse tier of a 2-plane store (ranks from prog_fine on), left-out picks, the released
-  // picks and weights, and the stop at an expert that is not held as it is needed
+  // ---- the routing on the GPU: left-out picks, the released picks and weights, and the stop at an expert that is not held
   for (Weight::Kind kind : {Weight::AFF4, Weight::NVFP4, Weight::MXFP4})
     for (int n : {1, 2, 8}) {
-      const int H = 512, I = 256, NE = 48, K = 6, PF = 2;
+      const int H = 512, I = 256, NE = 48, K = 6;
       off = (off + 16383) & ~size_t(16383);
       uint8_t* slab = reg + off;
       std::vector<std::array<Weight, 3>> ex(NE);
@@ -1799,20 +1775,17 @@ int main(int argc, char** argv) {
         for (int j = 0; j < K; j++) t += std::exp((double)l[o[j]]);
         for (int j = 0; j < K; j++) pk[i * K + j] = o[j], pw[i * K + j] = std::exp((double)l[o[j]]) / t, rank[o[j]] = std::min(rank[o[j]], j);
       }
-      int top = pk[0], low = -1;  // an expert that needs both planes, one that does not
+      int top = pk[0], low = pk[K - 1];
       for (int e = 0; e < NE; e++)
-        if (rank[e] >= PF && rank[e] < K) low = e;
-      // full: every record whole. coarse: Plane 0 only where that is enough. drop: `low` not held, left out by fast mode's rule.
-      // top_coarse, exact_coarse, missing: the pass must stop
-      const char* names[] = {"exact", "full", "coarse", "drop", "top_coarse", "exact_coarse", "missing"};
-      for (int t = 0; t < 7; t++) {
-        const int pf = t == 0 || t == 5 || t == 6 ? 0 : PF;
+        if (rank[e] >= 2 && rank[e] < K) low = e;
+      // exact: every record held. drop: `low` not held, left out by fast mode's rule. missing: the pass must stop
+      const char* names[] = {"exact", "drop", "missing"};
+      for (int t = 0; t < 3; t++) {
         std::vector<int32_t> tab(NE);
-        for (int e = 0; e < NE; e++) tab[e] = e | (t == 2 && rank[e] >= PF ? GpuHalf::SLOT_COARSE : 0);
-        if (t == 3) tab[low] = -1;
-        if (t == 4 || t == 5) tab[top] |= GpuHalf::SLOT_COARSE;
-        if (t == 6) tab[top] = -1;
-        const size_t sb = GpuHalf::dec_route_scratch(n, H, NE, K, I, I, 0);
+        for (int e = 0; e < NE; e++) tab[e] = e;
+        if (t == 1) tab[low] = -1;
+        if (t == 2) tab[top] = -1;
+        const size_t sb = GpuHalf::dec_route_scratch(n, H, NE, K, I, I);
         bool ran = g.dec_begin_pass(sb + ((size_t)4 << 20));
         const size_t ol = g.dec_alloc(lg.size() * 4), ox = g.dec_alloc(x.size() * 2), oy = g.dec_alloc(x.size() * 4), op = g.dec_alloc((size_t)n * K * 12),
                      os = g.dec_alloc(sb);
@@ -1820,8 +1793,8 @@ int main(int argc, char** argv) {
         for (size_t i = 0; i < x.size(); i++) ((_Float16*)g.dec_ptr(ox))[i] = (_Float16)x[i];
         GpuHalf::DecRouteCfg c{};
         c.layer = 6, c.W = n, c.H = H, c.NE = NE, c.K = K, c.I = I, c.SI = I, c.k_base = K, c.renorm = true, c.sh_scalar_gate = true;
-        c.approx_on = pf > 0, c.read_w = 1.f, c.read_mass = 1e9f, c.gate_keep = 1, c.prog_fine = pf;
-        c.exp_fmt = kind == Weight::AFF4 ? 4 : kind == Weight::NVFP4 ? 14 : 24, c.exp_fmt_coarse = kind == Weight::AFF4 ? 2 : kind == Weight::NVFP4 ? 12 : 22;
+        c.approx_on = t == 1, c.read_w = 1.f, c.read_mass = 1e9f, c.gate_keep = 1;
+        c.exp_fmt = kind == Weight::AFF4 ? 4 : kind == Weight::NVFP4 ? 14 : 24;
         c.exp_gmul = ex[0][0].gmul, c.slab_base = slab, c.slab_bytes = (size_t)NE * rec, c.rec_bytes = rec;
         auto at = [&](const void* p) { return p ? (size_t)((const uint8_t*)p - slab) : (size_t)0; };
         c.gu_c = at(ex[0][0].c), c.gu_s = at(ex[0][0].s), c.gu_b = at(ex[0][0].b), c.up_c = at(ex[0][1].c), c.up_s = at(ex[0][1].s), c.up_b = at(ex[0][1].b);
@@ -1831,9 +1804,9 @@ int main(int argc, char** argv) {
         ran = ran && g.dec_cb_open() && g.dec_route_moe(c);
         ran = g.dec_cb_commit_wait() && ran;
         const uint32_t ab = g.dec_abort_flag();
-        bool ok = ran && ab == (t >= 4 ? 7u : 0u);
+        bool ok = ran && ab == (t == 2 ? 7u : 0u);
         double err = 0;
-        if (ok && t < 4) {
+        if (ok && t < 2) {
           const int32_t* p = (const int32_t*)g.dec_ptr(op);
           const float* rw = (const float*)(p + n * K);
           for (int r = 0; r < n * K; r++)
@@ -1856,9 +1829,7 @@ int main(int argc, char** argv) {
             for (int j = 0; j < K; j++) {
               const int e = pk[i * K + j];
               if (tab[e] < 0) continue;
-              std::array<Weight, 3> w = ex[e];
-              if (pf && rank[e] >= pf)
-                for (Weight& m : w) m.kind = Weight::msb2_of(m.kind);
+              const std::array<Weight, 3>& w = ex[e];
               mlp(w[0], w[1], w[2], xi, pw[i * K + j], o);
             }
             mlp(sg, su, sd, xi, 1 / (1 + std::exp(-(double)lg[(size_t)i * (NE + 1) + NE])), o);
@@ -2202,7 +2173,7 @@ int main(int argc, char** argv) {
           for (int e = 0; e < NE; e++) tab[e] = e;
           const int gone = pk[K - 1];
           if (t) tab[gone] = -1;
-          const size_t sb = GpuHalf::dec_route_scratch(n, H, NE, K, I, 0, 0);
+          const size_t sb = GpuHalf::dec_route_scratch(n, H, NE, K, I, 0);
           bool ran = g.dec_begin_pass(sb + ((size_t)4 << 20));
           const size_t ol = put(lg), ox = g.dec_alloc(x.size() * 2), oy = g.dec_alloc(x.size() * 4), op = g.dec_alloc((size_t)n * K * 12), os = g.dec_alloc(sb);
           const size_t after = put(std::vector<float>((size_t)n * H, 7.f)), ax = put(x);

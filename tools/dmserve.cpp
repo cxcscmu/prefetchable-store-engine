@@ -132,6 +132,7 @@ struct Args {
                                     // low -1: the start rule's (watch_low_pct: headroom 20, free_level its floor - 2)
   double mem_grow_s = 30, mem_retry_s = 600;
   std::string evict = "auto", xtok, layer_caps, sticky_gates;
+  bool no_sticky_gates = false;
   double rt_tau = -1, xtok_tau = 0.5;
   int rd_prio = -1, rt_cand = 16, name_gate = 0;
   // the user-facing surface (include/dmeng/presets.h)
@@ -166,7 +167,8 @@ profiles and modes (docs/MANIFEST-PRESETS.md)
                          built-in values). A default fills only what the command line leaves unset; --routers or --xtok
                          makes the early address entirely the command line's (--routers none: no names)
   --mode exact|fast|lossless|approx:drop[:w=W]   default: the profile's
-  --sticky-gates F       load DMG1 temporal cache-sticky router gates (fast mode only; or DMENG_STICKY_GATES)
+  --sticky-gates F       load DMG2 cache-sticky router bias (fast mode; auto-loads derived/sticky.dmg2.bin)
+  --no-sticky-gates      disable auto-loading derived/sticky.dmg2.bin (or DMENG_STICKY_GATES=0)
   --drafts 0|1           1 = --draft lookup (no early names) (as in dmeng); default: the profile's drafts {lookup, head} (off)
   --print-defaults       print the resolved profile defaults as JSON and exit
   --model-opt NAME=V     a model or engine option (Model::set_option, then Core::set_option: chunk_aff4, prefill_*)
@@ -194,7 +196,7 @@ prompt path
                          a prediction extending the live sequence by fewer than --ahead-min positions is left to the request)
   --hotset F|none        saved hot set (default DIR/.dmeng/hotset.bin)
 draft and verify (greedy and sampled requests; the ids are plain decoding's for the request's seed)
-  --draft none|lookup|fixed|head|both|dflash|comp --dflash F --draft-max N (7) --early N (0) --probe-every N (48) --verify-names 0|1 (default 1)
+  --draft none|lookup|fixed|head|both|dflash --dflash F --draft-max N (7) --early N (0) --probe-every N (48) --verify-names 0|1 (default 1)
   --draft-cost F|none (default DIR/.dmeng/draft_cost.txt under a profile) --copy-free 0|1 (1)
   --draft-thr P --head-backoff B,M        the model's draft head (--draft head|both), as dmeng (0.9; 32,256)
 measurement
@@ -453,6 +455,7 @@ int main(int argc, char** argv) {
     else if (k == "--draft-margin") a.draft_margin = std::stod(v());
     else if (k == "--dflash") a.dflash_path = v();
     else if (k == "--sticky-gates") a.sticky_gates = v();
+    else if (k == "--no-sticky-gates") a.no_sticky_gates = true;
     else if (k == "--probe-every") a.probe_every = std::stoi(v());
     else if (k == "--ahead-span") a.ahead_span = std::stoi(v());
     else if (k == "--ahead-park") a.ahead_park = std::stoi(v()) != 0;
@@ -617,7 +620,10 @@ int main(int argc, char** argv) {
     return 2;
   }
   {
-    const std::string sg = !a.sticky_gates.empty() ? a.sticky_gates : (StickyGates::env_path() ? StickyGates::env_path() : "");
+    const std::string sg = !a.sticky_gates.empty()
+        ? a.sticky_gates
+        : (C.ns.on && !a.no_sticky_gates ? StickyGates::auto_path(a.model)
+           : (StickyGates::env_path() && std::strcmp(StickyGates::env_path(), "0") != 0 ? StickyGates::env_path() : ""));
     if (!sg.empty() && !M->set_option("sticky_gates", sg, err)) {
       fprintf(stderr, "sticky_gates: %s\n", err.c_str());
       return 1;

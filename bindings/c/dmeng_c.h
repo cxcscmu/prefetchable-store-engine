@@ -255,7 +255,7 @@ int32_t dm_argmax(const float* logits, int vocab);
 /* Drafting (docs/ADVANCED.md, "Drafting"): one pass verifies several tokens and keeps exactly the tokens plain decoding
  * would produce; the controller, its sources and its statistics are dmeng's and dmserve's (include/dmeng/draft.h).
  * Whether it is on is resolved at dm_open as in dmeng and dmserve: model_options "run:draft=MODE" (none | lookup | head |
- * both | fixed | dflash | comp; "run:drafts=1" = lookup, "run:drafts=0" = none) > the profile's declared "drafts" {"lookup", "head"} >
+ * both | fixed | dflash; "run:drafts=1" = lookup, "run:drafts=0" = none) > the profile's declared "drafts" {"lookup", "head"} >
  * off. lookup: copy drafts from text already in the sequence (the prompt, the reply so far, earlier replies of the
  * session) plus the fragments of dm_set_draft_fragments; head: the model's own draft head (Inkling's mtp.safetensors);
  * both: the two; dflash: the DFlash drafter of the file DMENG_DFLASH_PATH names (which also takes the head's place in
@@ -287,7 +287,7 @@ int32_t dm_argmax(const float* logits, int vocab);
  * in every case. dm_sync and dm_step always compute every logit. It is built at dm_open (a model that cannot split its
  * head, e.g. a mapped resident, keeps the full head: resolved.screened_head false, policy.screened_head_why says why);
  * model_options "run:fast-head=0" (or the environment's DMENG_CAPI_FAST_HEAD=0) leaves it off for measurement.
- * model_options "sticky_gates=FILE" (or DMENG_STICKY_GATES) loads DMG1/DMG2 sticky router gates in fast mode only.
+ * model_options "sticky_gates=FILE" (or DMENG_STICKY_GATES) loads DMG2 sticky router bias in fast mode only (auto-loads derived/sticky.dmg2.bin; DMENG_STICKY_GATES=0 disables).
  * dm_stats_json policy.head_calls counts the decode calls by head (full, screened). */
 int dm_step_n(dm_engine* e, int32_t id, const dm_sampler* s, const int32_t* history, int n_history, const int32_t* stop,
               int n_stop, int max_out, int32_t* out, int* n_out, float* logits);

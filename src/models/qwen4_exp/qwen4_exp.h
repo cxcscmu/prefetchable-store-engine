@@ -258,10 +258,10 @@ struct Flash : Model {
   int gpu_decode = -1;
   GpuDecodeStats gpu_stats;
   struct DecConst {
-    bool ready = false, ok = false, rc_ok = false;
+    bool ready = false, ok = false;
     std::string why;  // !ok: what the GPU does not take
     size_t fin_nw = 0;
-    struct L { size_t ahc_nw = 0, mhc_nw = 0, g_conv = 0, g_A = 0, g_dt = 0, g_gn = 0, qn = 0, kn = 0, ixqn = 0, ixkn = 0; Weight rc_g, rc_u, rc_d; };
+    struct L { size_t ahc_nw = 0, mhc_nw = 0, g_conv = 0, g_A = 0, g_dt = 0, g_gn = 0, qn = 0, kn = 0, ixqn = 0, ixkn = 0; };
     std::vector<L> lw;
   } dc_;
   uint64_t gpu_state_ = 0;  // the state (FState::uid) whose memory the GPU's buffers wrap

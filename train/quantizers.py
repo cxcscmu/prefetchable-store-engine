@@ -1,6 +1,5 @@
 """The quantizers of the stores and of the engine's in-memory weights, in PyTorch, and the store readers (pure functions,
-no side effects at import). Used by router_qwen4_exp.py QUANT=1 (the loss of Qwen3.8-Flash-Next as the store ships it)
-and by the calibrated 4-bit exporters (q4c_*.py: the plain MLX 4-bit candidate, round half away from zero).
+no side effects at import). Used by store quantization checks and calibrated 4-bit exporters.
 
 Every quantizer returns the DEQUANTIZED values in float32 (the caller rounds them to the model's bf16), so a stage of
 the QUANT=1 run replaces a weight in place by what the shipped store or the engine computes from it:

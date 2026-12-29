@@ -22,7 +22,6 @@ struct DraftSessionOpts {
   int head_backoff0 = 32, head_backoff_max = 256;
   bool head_exact = false, head_q8 = true;
   double tight_cache_gb = 1.5;  // an expert cache under this: the neural drafters' memory is weighed against it (guard_memory)
-  bool comp_ram = false;      // comp: stop at the first predicted miss
   std::string light_path, light_dump;  // LightHeadSource
   bool light_q8 = true, light_backoff = true;
   double light_thr = 0;
@@ -35,7 +34,7 @@ class DraftSession {
   DraftSession& operator=(const DraftSession&) = delete;
   ~DraftSession() { release_df_pins(); }
 
-  // The mode and the DFlash file in force. mode: none | lookup | fixed | head | both | dflash | comp. dflash_path: the
+  // The mode and the DFlash file in force. mode: none | lookup | fixed | head | both | dflash. dflash_path: the
   // front end's explicit file, which turns drafting on (none -> lookup); without one DMENG_DFLASH_PATH names the file of a
   // run that drafts, and is ignored with drafting off.
   static bool resolve(std::string& mode, std::string& dflash_path, std::string& err);
@@ -53,7 +52,6 @@ class DraftSession {
   bool has_head() const { return hs.M != nullptr; }
 
   Drafter dr;
-  CompDraft comp;
   DFlashSource df;
   LightHeadSource lh;
   HeadSource hs;

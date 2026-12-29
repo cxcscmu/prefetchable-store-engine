@@ -41,16 +41,13 @@ inline int hmv_fmt_idx(uint32_t fmt) {
   switch (fmt) {
     case 4: return 0;
     case 8: return 1;
-    case 2: return 2;
-    case 14: return 3;
-    case 12: return 4;
-    case 24: return 5;
-    case 22: return 6;
-    case 16: return 7;
-    case 32: return 8;
-    case 15: return 9;
-    case 28: return 10;
-    case 9: return 11;
+    case 14: return 2;
+    case 24: return 3;
+    case 16: return 4;
+    case 32: return 5;
+    case 15: return 6;
+    case 28: return 7;
+    case 9: return 8;
     default: return 0;
   }
 }
@@ -63,7 +60,7 @@ struct HImpl {
   id<MTLCommandQueue> q;
   id<MTLLibrary> lib = nil;
   id<MTLComputePipelineState> ps[3][4];          // hg [mode][variant 0..3]
-  id<MTLComputePipelineState> ps_hmv[12][5][3];  // hmv_k [fmt_idx][mode][wb_idx 0..2] (lazy function-constant)
+  id<MTLComputePipelineState> ps_hmv[9][5][3];   // hmv_k [fmt_idx][mode][wb_idx 0..2] (lazy function-constant)
   id<MTLComputePipelineState> comb, qa, gd, df_norm, df_add, df_silu, df_attn, df_tap_copy;
   id<MTLComputePipelineState> hc_norm, hc_mix, hc_add, hc_add_norm, gd_conv, gd_dec, gd_dec1, route_pick;
   id<MTLComputePipelineState> qsa_prep, qsa_pool, qsa_score, qsa_select;
@@ -136,7 +133,7 @@ struct HImpl {
       bool on = false;
       int W = 0, HC = 0, H = 0;
       uint32_t ld_blk = 0;
-      size_t hyp = 0, blk = 0, inj = 0, bias = 0;
+      size_t hyp = 0, blk = 0, inj = 0;
     } padd;  // (on: pmats is empty)
     bool bad = false;  // a product could not be encoded: the command buffer's results are not to be used
     double t0 = 0;
@@ -162,7 +159,7 @@ struct HImpl {
       const size_t nb = (size_t)w.rows * w.cols * (w.kind == Weight::F32 ? 4 : 2);
       return find(w.w, nb);
     }
-    if (w.kind == Weight::NVFP4 || w.kind == Weight::NVFP4_MSB2) {
+    if (w.kind == Weight::NVFP4) {
       if (w.cols % 64) return -1;
       const size_t cb = (size_t)w.rows * (w.cols / 2), sb = (size_t)w.rows * (w.cols / 16);
       for (size_t i = 0; i < wb.size(); i++) {
@@ -171,7 +168,7 @@ struct HImpl {
       }
       return -1;
     }
-    if (w.kind == Weight::MXFP4 || w.kind == Weight::MXFP4_MSB2 || (allow_dense && w.kind == Weight::MXFP8)) {
+    if (w.kind == Weight::MXFP4 || (allow_dense && w.kind == Weight::MXFP8)) {
       if (w.cols % 64) return -1;
       const size_t cb = (size_t)w.rows * (w.kind == Weight::MXFP8 ? w.cols : w.cols / 2), sb = (size_t)w.rows * (w.cols / 32);
       for (size_t i = 0; i < wb.size(); i++) {
@@ -180,7 +177,7 @@ struct HImpl {
       }
       return -1;
     }
-    if ((w.kind != Weight::AFF8 && w.kind != Weight::AFF4 && w.kind != Weight::AFF4_MSB2) || w.cols % 64) return -1;
+    if ((w.kind != Weight::AFF8 && w.kind != Weight::AFF4) || w.cols % 64) return -1;
     const size_t cb = (size_t)w.rows * (w.kind == Weight::AFF8 ? w.cols : w.cols / 2), sb = (size_t)w.rows * (w.cols / 64) * 2;
     for (size_t i = 0; i < wb.size(); i++) {
       auto in = [&](const void* p, size_t nb) { return (const uint8_t*)p >= wb[i].base && (const uint8_t*)p + nb <= wb[i].base + wb[i].len; };
@@ -220,11 +217,8 @@ struct HImpl {
       }
       std::memcpy(&j.pad0, &g.gmul, 4);
       j.fmt = g.kind == Weight::AFF8 ? 8
-            : g.kind == Weight::AFF4_MSB2 ? 2
             : g.kind == Weight::NVFP4 ? 14
-            : g.kind == Weight::NVFP4_MSB2 ? 12
             : g.kind == Weight::MXFP4 ? 24
-            : g.kind == Weight::MXFP4_MSB2 ? 22
             : 4;
     }
     j.R = (uint32_t)R;

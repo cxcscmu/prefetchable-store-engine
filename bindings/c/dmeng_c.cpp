@@ -549,8 +549,11 @@ dm_engine* dm_open(const char* model_dir, const dm_open_opts* opts) {
     g_err = "mode: exact|fast|lossless|approx:drop[:w=W], got " + mode;
     return nullptr;
   }
-  if (const char* sg = StickyGates::env_path()) {
-    if (model_opts.find("sticky_gates=") == std::string::npos && !e->M->set_option("sticky_gates", sg, err)) {
+  if (model_opts.find("sticky_gates=") == std::string::npos) {
+    const std::string sg = e->C->ns.on
+        ? StickyGates::auto_path(model_dir)
+        : (StickyGates::env_path() && std::strcmp(StickyGates::env_path(), "0") != 0 ? StickyGates::env_path() : "");
+    if (!sg.empty() && !e->M->set_option("sticky_gates", sg, err)) {
       g_err = "sticky_gates: " + err;
       return nullptr;
     }
@@ -1115,7 +1118,6 @@ const char* dm_stats_json(dm_engine* e) {
       << ",\"wall_s\":" << wall << ",\"busy_s\":" << busy_s
       << ",\"busy_pct\":" << 100.0 * busy_s / std::max(1e-9, wall) << ",\"gb_per_s_busy\":" << dl(by, e->rs_bytes) / 1e9 / std::max(1e-9, busy_s)
       << ",\"gb_per_s_wall\":" << dl(by, e->rs_bytes) / 1e9 / std::max(1e-9, wall) << "}";
-    if (Cm.two_plane) s << ",\"two_plane\":" << Cm.tp_json();
     e->rs_busy = bw; e->rs_bytes = by; e->rs_steps = stp;
     e->rs_t = std::chrono::steady_clock::now();
   }

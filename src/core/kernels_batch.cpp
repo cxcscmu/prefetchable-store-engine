@@ -429,13 +429,12 @@ void mv_aff8_multi(const uint8_t* codes, const _Float16* scales, const _Float16*
   }
 }
 
-// ------------------------------------------------------------------------------------------------ AFF4 / AFF4_MSB2, I16 & I8
-template <bool MSB2, bool I16>
+// ------------------------------------------------------------------------------------------------ AFF4, I16 & I8
+template <bool I16>
 static void mv_aff4_multi_impl(const uint8_t* codes, const _Float16* scales, const _Float16* biases, int K, int r0, int r1,
                                const XQ* const* xs, int n, float* const* ys) {
   const int NG = K / XB, rb = K / 2;
-  const uint8x16_t m_lo = vdupq_n_u8(MSB2 ? 0x0C : 0x0F), m_hi = vdupq_n_u8(MSB2 ? 0xC0 : 0xF0);
-  const float32x4_t v15 = vdupq_n_f32(1.5f);
+  const uint8x16_t m_lo = vdupq_n_u8(0x0F), m_hi = vdupq_n_u8(0xF0);
   for (int r = r0; r < r1; r++) {
     const uint8_t* c = codes + (size_t)r * rb;
     const _Float16* s = scales + (size_t)r * NG;
@@ -454,7 +453,6 @@ static void mv_aff4_multi_impl(const uint8_t* codes, const _Float16* scales, con
         nb[q][3] = vreinterpretq_s8_u8(vshrq_n_u8(vandq_u8(v1, m_hi), 4));
       }
       const float32x4_t sv = mvm_f16x4(s + g), bv = mvm_f16x4(bi + g);
-      const float32x4_t bterm = MSB2 ? vfmaq_f32(bv, sv, v15) : bv;
       for (int i = 0; i < n; i++) {
         const XQ& x = *xs[i];
         int32x4_t a[4];
@@ -473,7 +471,7 @@ static void mv_aff4_multi_impl(const uint8_t* codes, const _Float16* scales, con
         }
         float32x4_t dots = vcvtq_f32_s32(vpaddq_s32(vpaddq_s32(a[0], a[1]), vpaddq_s32(a[2], a[3])));
         acc[i] = vfmaq_f32(acc[i], dots, vmulq_f32(sv, vld1q_f32(x.d + g)));
-        acc[i] = vfmaq_f32(acc[i], bterm, vld1q_f32(x.gsum + g));
+        acc[i] = vfmaq_f32(acc[i], bv, vld1q_f32(x.gsum + g));
       }
     }
     for (int i = 0; i < n; i++) {
@@ -496,8 +494,7 @@ static void mv_aff4_multi_impl(const uint8_t* codes, const _Float16* scales, con
         } else {
           dot = vaddvq_s32(hi);
         }
-        const float sc = (float)s[gg];
-        t += (float)dot * sc * x.d[gg] + ((MSB2 ? 1.5f * sc : 0.f) + (float)bi[gg]) * x.gsum[gg];
+        t += (float)dot * (float)s[gg] * x.d[gg] + (float)bi[gg] * x.gsum[gg];
       }
       ys[i][r - r0] = t;
     }
@@ -506,19 +503,11 @@ static void mv_aff4_multi_impl(const uint8_t* codes, const _Float16* scales, con
 
 void mv_aff4_multi(const uint8_t* codes, const _Float16* scales, const _Float16* biases, int K, int r0, int r1, const XQ* const* xs,
                    int n, float* const* ys) {
-  mv_aff4_multi_impl<false, true>(codes, scales, biases, K, r0, r1, xs, n, ys);
-}
-void mv_aff4_msb2_multi(const uint8_t* codes, const _Float16* scales, const _Float16* biases, int K, int r0, int r1, const XQ* const* xs,
-                        int n, float* const* ys) {
-  mv_aff4_multi_impl<true, true>(codes, scales, biases, K, r0, r1, xs, n, ys);
+  mv_aff4_multi_impl<true>(codes, scales, biases, K, r0, r1, xs, n, ys);
 }
 void mv_aff4_multi_i8(const uint8_t* codes, const _Float16* scales, const _Float16* biases, int K, int r0, int r1, const XQ* const* xs,
                       int n, float* const* ys) {
-  mv_aff4_multi_impl<false, false>(codes, scales, biases, K, r0, r1, xs, n, ys);
-}
-void mv_aff4_msb2_multi_i8(const uint8_t* codes, const _Float16* scales, const _Float16* biases, int K, int r0, int r1, const XQ* const* xs,
-                           int n, float* const* ys) {
-  mv_aff4_multi_impl<true, false>(codes, scales, biases, K, r0, r1, xs, n, ys);
+  mv_aff4_multi_impl<false>(codes, scales, biases, K, r0, r1, xs, n, ys);
 }
 
 void mv_aff8_multi_i8(const uint8_t* codes, const _Float16* scales, const _Float16* biases, int K, int r0, int r1, const XQ* const* xs,
@@ -563,7 +552,6 @@ void mv_aff8_multi_i8(const uint8_t* codes, const _Float16* scales, const _Float
   }
 }
 static const int8_t MVM_E2M1X2[16] = {0, 1, 2, 3, 4, 6, 8, 12, 0, -1, -2, -3, -4, -6, -8, -12};
-static const int8_t MVM_E2M1X2_MSB2[16] = {2, 2, 2, 2, 8, 8, 8, 8, -2, -2, -2, -2, -8, -8, -8, -8};
 static inline float32x4_t mvm_e4m3x4(const uint8_t* p) {
   uint32_t w;
   std::memcpy(&w, p, 4);
@@ -605,12 +593,12 @@ static inline int32x4_t mvm_nv_dot(const MvmNvBlk& q, const int8_t* xh, const in
   return vpaddq_s32(a, b);
 }
 
-template <bool MSB2, bool I16>
+template <bool I16>
 static void mv_nvfp4_multi_impl(const uint8_t* codes, const uint8_t* sc, float gmul, int K, int r0, int r1, const XQ* const* xs,
                                 int n, float* const* ys) {
   const float post = gmul * 128.f;
   const int NB = K / XB, rb = K / 2, rs = K / 16;
-  const int8x16_t lut = vld1q_s8(MSB2 ? MVM_E2M1X2_MSB2 : MVM_E2M1X2);
+  const int8x16_t lut = vld1q_s8(MVM_E2M1X2);
   for (int r = r0; r < r1; r++) {
     const uint8_t* c = codes + (size_t)r * rb;
     const uint8_t* s = sc + (size_t)r * rs;
@@ -645,27 +633,19 @@ static void mv_nvfp4_multi_impl(const uint8_t* codes, const uint8_t* sc, float g
 
 void mv_nvfp4_multi(const uint8_t* codes, const uint8_t* sc, float gmul, int K, int r0, int r1, const XQ* const* xs, int n,
                     float* const* ys) {
-  mv_nvfp4_multi_impl<false, true>(codes, sc, gmul, K, r0, r1, xs, n, ys);
+  mv_nvfp4_multi_impl<true>(codes, sc, gmul, K, r0, r1, xs, n, ys);
 }
 void mv_nvfp4_multi_i8(const uint8_t* codes, const uint8_t* sc, float gmul, int K, int r0, int r1, const XQ* const* xs, int n,
                        float* const* ys) {
-  mv_nvfp4_multi_impl<false, false>(codes, sc, gmul, K, r0, r1, xs, n, ys);
-}
-void mv_nvfp4_msb2_multi(const uint8_t* codes, const uint8_t* sc, float gmul, int K, int r0, int r1, const XQ* const* xs, int n,
-                         float* const* ys) {
-  mv_nvfp4_multi_impl<true, true>(codes, sc, gmul, K, r0, r1, xs, n, ys);
-}
-void mv_nvfp4_msb2_multi_i8(const uint8_t* codes, const uint8_t* sc, float gmul, int K, int r0, int r1, const XQ* const* xs, int n,
-                            float* const* ys) {
-  mv_nvfp4_multi_impl<true, false>(codes, sc, gmul, K, r0, r1, xs, n, ys);
+  mv_nvfp4_multi_impl<false>(codes, sc, gmul, K, r0, r1, xs, n, ys);
 }
 
-// ------------------------------------------------------------------------------------------------ MXFP4 / MXFP4_MSB2, I16 & I8
-template <bool MSB2, bool I16>
+// ------------------------------------------------------------------------------------------------ MXFP4, I16 & I8
+template <bool I16>
 static void mv_mxfp4_multi_impl(const uint8_t* codes, const uint8_t* sc, int K, int r0, int r1, const XQ* const* xs, int n,
                                 float* const* ys) {
   const int NB = K / XB, rb = K / 2, rs = K / 32;
-  const int8x16_t lut = vld1q_s8(MSB2 ? MVM_E2M1X2_MSB2 : MVM_E2M1X2);
+  const int8x16_t lut = vld1q_s8(MVM_E2M1X2);
   auto mx4_s = [](uint8_t e) { return e < 255 ? std::ldexp(1.f, (int)e - 127) : 0.f; };
   for (int r = r0; r < r1; r++) {
     const uint8_t* c = codes + (size_t)r * rb;
@@ -687,16 +667,10 @@ static void mv_mxfp4_multi_impl(const uint8_t* codes, const uint8_t* sc, int K, 
 }
 
 void mv_mxfp4_multi(const uint8_t* codes, const uint8_t* sc, int K, int r0, int r1, const XQ* const* xs, int n, float* const* ys) {
-  mv_mxfp4_multi_impl<false, true>(codes, sc, K, r0, r1, xs, n, ys);
+  mv_mxfp4_multi_impl<true>(codes, sc, K, r0, r1, xs, n, ys);
 }
 void mv_mxfp4_multi_i8(const uint8_t* codes, const uint8_t* sc, int K, int r0, int r1, const XQ* const* xs, int n, float* const* ys) {
-  mv_mxfp4_multi_impl<false, false>(codes, sc, K, r0, r1, xs, n, ys);
-}
-void mv_mxfp4_msb2_multi(const uint8_t* codes, const uint8_t* sc, int K, int r0, int r1, const XQ* const* xs, int n, float* const* ys) {
-  mv_mxfp4_multi_impl<true, true>(codes, sc, K, r0, r1, xs, n, ys);
-}
-void mv_mxfp4_msb2_multi_i8(const uint8_t* codes, const uint8_t* sc, int K, int r0, int r1, const XQ* const* xs, int n, float* const* ys) {
-  mv_mxfp4_multi_impl<true, false>(codes, sc, K, r0, r1, xs, n, ys);
+  mv_mxfp4_multi_impl<false>(codes, sc, K, r0, r1, xs, n, ys);
 }
 
 // ------------------------------------------------------------------------------------------------ MXFP8 (fp16 plane)

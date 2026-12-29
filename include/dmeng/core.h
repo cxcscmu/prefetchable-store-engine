@@ -15,7 +15,6 @@
 #include <functional>
 
 #include "dmeng/expert_step.h"
-#include "dmeng/pagevec.h"
 #include <memory>
 #include <string>
 #include <vector>
@@ -113,8 +112,7 @@ struct Approx {
   int sticky_depth = 0;    // depth-weighted quartile scale (:depth=0|1)
   int k1 = 0;              // Paper 2 decoupled routing gain: active experts kept (0 = all K; 1..K)
   int sticky_unbiasw = 1;  // 1: bias selection only, compute weights from raw logits; 0: legacy biased weights
-  int prog_fine = 0;       // Paper 2 progressive: ranks < prog_fine use full AFF4; >= prog_fine use 2-bit MSB Plane 0
-  double gate_thr = 0;     // Paper 2 confidence gate: if frac[0] >= gate_thr, skip uncached tail at j >= max(1, prog_fine)
+  double gate_thr = 0;     // Paper 2 confidence gate: if frac[0] >= gate_thr, skip uncached tail at j >= 1
   double dynk_thr = 0;     // Paper 2 dynamic k: keep fewest top picks reaching cumulative mass >= tau_L (:dynk=T)
   // NVFP4 routed experts with I8 activations (:nvi8=1; fast mode only, never lossless): one SDOT plane instead of I16's
   // two for the expert input and the down projection's input. Applies at steps whose routed format is NVFP4 with the
@@ -146,7 +144,7 @@ struct Approx {
   // (and :mass=M); false if the name, a key or a value is unknown
   bool preset(const std::string& spec);
   // the preset's levers as JSON members for a front end's "approx" object (no braces): beta, depth, unbiasw, dynk, k1,
-  // prog_fine, gate_thr, bdrop, nvi8 (0 when fast mode is off) and i8_experts (n_i8 since the last reset)
+  // gate_thr, bdrop, nvi8 (0 when fast mode is off) and i8_experts (n_i8 since the last reset)
   std::string approx_json() const;
   // the engine's mode string: "lossless" (nothing left out) or "approx:" + a preset; false if it is neither (every front
   // end's --mode / mode, after resolve_run)
@@ -349,7 +347,7 @@ class Core {
   };
   bool moe_chunk_gpu_prepare(int step, int n, const float* router_lg, const float* const* x, const MoeView& v,
                              std::vector<MoeGpuExp>& ex_out, std::vector<float>& pw_out, std::vector<float>& shw_out,
-                             float* bias_out, bool& has_bias, int off = 0);
+                             int off = 0);
   void moe_chunk_gpu_finish(int step, int n, const MoeView& v, int off = 0);
   // a step the GPU routed and computed itself (GpuHalf::dec_route_moe) for positions pos + i, i < n: the bookkeeping, statistics and
   // hook calls of moe_chunk_gpu_prepare / _finish afterwards. pk, w, kept [n][K]: the released picks and weights, the picks
@@ -417,15 +415,6 @@ class Core {
   long next_use(int step) const;      // the next application of the step's physical layer after this one
   bool looped(int step) const { return mi.step_pass[step] >= 0; }
   void reset_stats();                 // cache, approximate mode, per-step counters, times
-
-  // Optional Resident SwiGLU Compensator (comp.bin or DMENG_COMP_PATH): adds compact dense compensation in approx mode.
-  struct ResComp {
-    bool loaded = false;
-    int nl = 0, d = 0, inter = 0;
-    PageVec<_Float16> w;  // [nl] layers of: gate [inter, d], up [inter, d], down [d, inter]
-    bool load(const std::string& path, int expect_nl, int expect_d);
-    void add(int L, const float* x, float* y) const;
-  } comp;
 
  private:
   using ExpJob = ExpertJob;

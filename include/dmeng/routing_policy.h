@@ -1,5 +1,5 @@
 // Fast mode's routing rule at one layer, resolved once from the preset (Approx): the one place where the sticky bias, its
-// depth scale, the dynamic-k mass, the leave-out thresholds, the confidence gate and the coarse tier's first rank are derived.
+// depth scale, the dynamic-k mass, the leave-out thresholds and the confidence gate are derived.
 // The single step (src/core/moe.cpp), the batched one (src/core/moe_chunk.cpp) and the models' GPU routing
 // (GpuHalf::dec_route_moe, through to_gpu) all take their values from here; the GPU's kernel (route_pick_k in
 // src/core/gpu_half_shaders.mm) restates keep_count and must_read, and gpu_half_check compares the three.
@@ -16,13 +16,10 @@ struct RoutingPolicy {
   bool sticky_unbiasw = false;  // ... and the weights come from the scores without it (softmax rule; the others' always do)
   bool bdrop = false;           // a missing pick two or more positions of the pass chose is read whatever its weight
   int k_base = 0;               // picks considered, before the dynamic k
-  int prog_fine = 0;            // > 0: ranks from it on run from the coarse tier; 0: none do
   int gate_keep = 1;            // the first rank an easy position (gate_thr) leaves out when missing
   float bL = 0.f;               // sticky_beta x the layer's depth scale
   double tau_L = 0;             // > 0: the fewest top picks whose share of the top K's weight reaches it
   double read_w = 0, read_mass = 0, gate_thr = 0;
-
-  bool coarse(int rank) const { return prog_fine > 0 && rank >= prog_fine; }
 
   // the picks a position keeps under the dynamic k (at least 1, at most k_base); w [K] in rank order, summing to wscale
   int keep_count(const float* w, int K, float wscale) const {
@@ -61,11 +58,11 @@ struct RoutingPolicy {
     }
   }
 
-  // the rule's fields of a GpuHalf::DecRouteCfg; coarse_tier: the experts' format has one (Weight::msb2_of)
+  // the rule's fields of a GpuHalf::DecRouteCfg
   template <class Cfg>
-  void to_gpu(Cfg& q, bool coarse_tier) const {
+  void to_gpu(Cfg& q) const {
     q.approx_on = approx_on, q.sticky_on = sticky_on, q.sticky_unbiasw = sticky_unbiasw, q.bdrop = bdrop;
-    q.k_base = k_base, q.gate_keep = gate_keep, q.prog_fine = coarse_tier ? prog_fine : 0;
+    q.k_base = k_base, q.gate_keep = gate_keep;
     q.bL = bL, q.tau_L = (float)tau_L;
     q.read_w = (float)read_w, q.read_mass = (float)read_mass, q.gate_thr = (float)gate_thr;
   }
@@ -93,8 +90,7 @@ inline RoutingPolicy resolve_layer(int L, int NL, const Approx& ns, int top_k, b
     p.tau_L = std::min(0.995, ns.dynk_thr / ds);
   }
   p.bdrop = ns.bdrop != 0;
-  p.prog_fine = std::max(0, ns.prog_fine);
-  p.gate_keep = std::max(1, ns.prog_fine);
+  p.gate_keep = 1;
   p.read_w = ns.read_w, p.read_mass = ns.read_mass, p.gate_thr = ns.gate_thr;
   return p;
 }

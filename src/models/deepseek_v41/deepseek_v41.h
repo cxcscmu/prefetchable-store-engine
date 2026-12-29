@@ -123,9 +123,8 @@ struct Flash final : Model {
   int gpu_decode = -1;
   bool gpu_dec_tried = false;
   GpuDecodeStats gpu_stats;
-  GpuHalf* step_gh = nullptr;
   GpuHalf* dec_gpu(int n = 1);
-  // ---- a step or a verify pass (n <= TMAX) in persistent command buffers (deepseek_v41.cpp, "the pass on the GPU"); false:
+  // ---- a verify pass (n <= TMAX) in persistent command buffers (deepseek_v41.cpp, "the pass on the GPU"); false:
   // nothing of the state has changed, the CPU path computes it
   bool gpu_pass(Sequence& s, const int32_t* ids, int n, Want want, bool verify);
   bool gpu_const(GpuHalf&);
@@ -133,11 +132,9 @@ struct Flash final : Model {
     bool ready = false, ok = false;
     std::string why;   // !ok: what the GPU does not take
     double bytes = 0;  // resident bytes a pass reads (the head aside)
-    const void* rc = nullptr;  // the compensator's weights rc_* views (null: not on the GPU)
     struct L {
       size_t norm[2]{}, qn = 0, kn = 0, sink = 0, cn = 0, ikn = 0, eng = 0;
       std::vector<Weight> oa;      // wo_a's rows by group
-      Weight rc_g, rc_u, rc_d;
     };
     std::vector<L> lw;
     size_t fnorm = 0;

@@ -31,7 +31,6 @@
 #include "dmeng/sticky_gates.h"
 #include "dmeng/presets.h"
 #include "dmeng/sampler.h"
-#include "../src/models/inkling2_loop/ink_draft.h"
 #include "../src/serving/memwatch.h"
 
 using namespace dm;
@@ -104,7 +103,8 @@ generation
   --n N --temp T --top-k K --top-p P --seed S --stop-eos ID
   --fast-head 0|1|2      screened head (every family; default 1): the exact argmax (temperature 0, no drafting) or the exact
                          top-k logits (--top-k 1..64); 0 = the full head; 2 also checks it against the full head
-  --sticky-gates F       load DMG1/DMG2 cache-sticky router gates (fast mode only; or DMENG_STICKY_GATES)
+  --sticky-gates F       load DMG2 cache-sticky router bias (fast mode; auto-loads derived/sticky.dmg2.bin)
+  --no-sticky-gates      disable auto-loading derived/sticky.dmg2.bin (or DMENG_STICKY_GATES=0)
   --start-pos P          timing of long contexts: the first token sits at position P
 
 early address (lossless: names only schedule reads; the released router decides)
@@ -146,7 +146,7 @@ modes
 
 outputs
   --json F --out-ids F --steps-out F --record F --dump-names F
-  --teacher F --dump-logits F --dump-from P --nll-out F --ref-nll F --qual-out F --ref-qual F --taps-out F
+  --teacher F --dump-logits F --dump-from P --nll-out F --ref-nll F --qual-out F --ref-qual F
   --skip-reads --force-routing F   timing without reads, with a recorded routing forced
   --drive-gbs X          bench only: the readers' combined drive rate capped at X GB/s (one clock across the reader
                          threads, prompt and decode reads alike; the wait counts as a slow read's), a slower drive's
@@ -178,21 +178,13 @@ outputs
                          from the model's own steps). lookup / head / both: a controller picks the source and the draft
                          length from running acceptance and measured step costs (or a plain step); fixed: the whole
                          lookup draft every step
-  --draft comp           RAM-only self-speculation (draft.h CompDraft): the lookup's drafts, each chain cut where its
-                         positions' predicted experts (the released picks of the copied positions) are not in memory:
-                         at the first draft whose predicted misses cost more than its expected gain (the EVICT utility
-                         rule), or with --comp-ram 1 at the first predicted miss; lossless (--mode lossless: the ids are
-                         plain decoding's)
-  --draft-q8 0|1         the draft head's matrices in the engine's 8-bit format (AFF8; default 1) or bf16 as released (0);
-                         drafts only propose, so the ids do not depend on it
   --draft-thr P          head drafts are used only while their top-1 probability is >= P (default 0.9: the best measured on the
-                         Pittsburgh generation, within 0.1% of the best on the coding answer; results/ink_draft/DRAFT-HEAD.md;
+                         Pittsburgh generation, within 0.1% of the best on the coding answer;
                          a model whose manifest declares drafting.head_rule "cost", Qwen4's MTP: 0, the cost rule ending
                          each chain where the next draft would not pay, draft.h HeadSource::cost_rule)
   --head-backoff B,M     after a lost head try (no draft over the threshold, its draft not chosen, none accepted, or the
                          step plus the head slower per token than a plain step) the
                          head is not run for B tokens, doubling on each further loss up to M (default 32,256)
-  --draft-exact 0|1      the head's output layer as the MLX reference computes it (bf16 unembedding; slow, checks only)
   --draft-fixed 1         with --draft head|both: every proposal's whole draft verified every step (a test of the verify
                          with the head's drafts, as --draft fixed is for the lookup's; not a policy)
   --draft-dump F [--draft-dump-depths D]  with --teacher: after every position p, the model's draft head run on ids[p + 1]
@@ -202,12 +194,6 @@ outputs
                          at the positions p with p % N == N - 1 (the head fed the others as committed positions only);
                          --draft-dump-probs 1: each draft's probability (float [D]) in place of the logits (a match-rate
                          table by depth from a greedy generation's ids, bench/q4/draft_match.py)
-  --draft-check TAPS --prompt-file IDS --draft-check-start P --draft-check-out PREFIX [--draft-check-logits N]
-                         the head's port check on recorded features (TAPS: per position int32 + float [4, H], as
-                         --taps-out writes): for every committed position p >= P, the 7 drafts after IDS[p+1] without a
-                         threshold and their probabilities (PREFIX.drafts: int32 p, int32 [7], float [7]) and draft 1's
-                         logits for the first N positions (PREFIX.logits; default 200); no decoding. Compare with
-                         tests/inkling2_loop/draft_ref_mlx_run.py + draft_compare.py
   --early N              with --draft: before each step, name the released picks recorded at the lookup match's source
                          positions for the step's own positions and N positions past them, so their reads start before
                          the step (0 = off, the default); names only schedule reads, the ids do not change
@@ -244,7 +230,7 @@ outputs
 
 struct Args {
   std::string model, resident, embeddings, family, prompt_ids, prompt_file, teacher, dump_logits, record, oracle, routers, out_ids, json,
-      steps_out, force, pool_share, nll_out, ref_nll, qual_out, ref_qual, dump_names, taps_out, plan_routers, evict_trace;
+      steps_out, force, pool_share, nll_out, ref_nll, qual_out, ref_qual, dump_names, plan_routers, evict_trace;
   std::string prefetch = "none", mem = "mlock", res_mem = "mlock", prec = "i16", lead = "4", mode = "lossless", evict = "auto",
               plan_calib = "rank", evict_policy, router_heavy, layer_caps;
   int reader_io_low = -1;  // -1: CoreOpts' platform default
@@ -259,6 +245,7 @@ struct Args {
   double draft_margin = 0.05;
   double prefill_gpu_frac = 0, prefill_gpu_experts = 0;
   std::string xtok, xtok_bg, skeleton, draft_light, draft_light_dump, dflash_path, sticky_gates;
+  bool no_sticky_gates = false;
   int draft_light_q8 = 1, draft_light_backoff = 1, dflash_vocab = 0;
   double draft_light_thr = 0;
   int verify_check = 0;
@@ -267,11 +254,9 @@ struct Args {
   double xtok_tau = 0.5;
   std::string draft = "none";  // none | lookup | head | both (controller) | fixed (the whole lookup draft every step)
   double draft_thr = -1;  // -1: the head's rule's default (0.9; under the cost rule, 0: the rule alone ends the chain)
-  int backoff0 = 32, backoff_max = 256, draft_exact = 0, draft_q8 = 1, check_start = 0, check_logits = 200;
-  std::string draft_check, check_out, draft_dump;
+  int backoff0 = 32, backoff_max = 256;
+  std::string draft_dump;
   int draft_dump_depths = 3, draft_dump_every = 1, draft_fixed = 0, draft_dump_probs = 0;
-  int draft_bench = 0;
-  int comp_ram = 0;  // --draft comp: stop at the first predicted miss (0: the EVICT utility rule)
   int file_check = 1, file_hint = 0, file_skip_resident = 1, file_prefault = 1, file_adapt = 0;
   double file_min_gb = 1.0, file_core_gb = 0;
   double ra_budget = 0;
@@ -466,6 +451,7 @@ int main(int argc, char** argv) {
     else if (k == "--force-routing") a.force = v();
     else if (k == "--fast-head") a.fast_head = std::stoi(v());
     else if (k == "--sticky-gates") a.sticky_gates = v();
+    else if (k == "--no-sticky-gates") a.no_sticky_gates = true;
     else if (k == "--evict-policy") a.evict_policy = v();
     else if (k == "--evict-trace") a.evict_trace = v();
     else if (k == "--router-heavy") a.router_heavy = v();
@@ -492,22 +478,14 @@ int main(int argc, char** argv) {
     else if (k == "--qual-out") a.qual_out = v();
     else if (k == "--ref-qual") a.ref_qual = v();
     else if (k == "--dump-names") a.dump_names = v();
-    else if (k == "--taps-out") a.taps_out = v();
     else if (k == "--state-check") a.state_check = true;
     else if (k == "--xtok-bg") a.xtok_bg = v();
     else if (k == "--draft-thr") a.draft_thr = std::stod(v());
-    else if (k == "--draft-exact") a.draft_exact = std::stoi(v());
-    else if (k == "--draft-q8") a.draft_q8 = std::stoi(v());
-    else if (k == "--draft-check") a.draft_check = v();
     else if (k == "--draft-dump") a.draft_dump = v();
     else if (k == "--draft-dump-depths") a.draft_dump_depths = std::max(1, std::min(7, std::stoi(v())));
     else if (k == "--draft-dump-every") a.draft_dump_every = std::max(1, std::stoi(v()));
     else if (k == "--draft-dump-probs") a.draft_dump_probs = std::stoi(v());
     else if (k == "--draft-fixed") a.draft_fixed = std::stoi(v());
-    else if (k == "--draft-bench") a.draft_bench = std::stoi(v());
-    else if (k == "--draft-check-start") a.check_start = std::stoi(v());
-    else if (k == "--draft-check-out") a.check_out = v();
-    else if (k == "--draft-check-logits") a.check_logits = std::stoi(v());
     else if (k == "--head-backoff") {
       auto b = split_list(v());
       a.backoff0 = std::stoi(b.at(0));
@@ -520,7 +498,6 @@ int main(int argc, char** argv) {
     else if (k == "--draft-cost") a.draft_cost = v();
     else if (k == "--draft-margin") a.draft_margin = std::stod(v());
     else if (k == "--skeleton") a.skeleton = v();
-    else if (k == "--comp-ram") a.comp_ram = std::stoi(v());
     else if (k == "--draft-light") a.draft_light = v();
     else if (k == "--dflash") a.dflash_path = v();
     else if (k == "--dflash-vocab") a.dflash_vocab = std::stoi(v());
@@ -545,11 +522,6 @@ int main(int argc, char** argv) {
       fprintf(stderr, "unknown flag %s (dmeng --help)\n", k.c_str());
       return 2;
     }
-  }
-  if (a.draft_bench > 0) {  // the draft head's bf16 products on synthetic weights (no model)
-    Pool pool(a.threads);
-    printf("%s\n", ink_draft_bench(pool, a.draft_bench).c_str());
-    return 0;
   }
   if (a.model.empty()) {
     fprintf(stderr, "usage: dmeng --model DIR (--prompt-ids IDS | --prompt-file F | --teacher F) [options]  (dmeng --help)\n");
@@ -781,7 +753,7 @@ int main(int argc, char** argv) {
   if (fh_auto) a.fast_head = 1;  // every family's own set_option says whether it can (a model without one keeps the full head)
   // (drafting too: plain steps and verify passes then screen the same way; the verify check compares the full logits
   // unless --fast-head is given, then the screened ones)
-  const bool fh_greedy_ok = a.temp <= 0 && a.draft_check.empty() && (a.dump_logits.empty() || !fh_auto) && (a.verify_check <= 0 || !fh_auto);
+  const bool fh_greedy_ok = a.temp <= 0 && (a.dump_logits.empty() || !fh_auto) && (a.verify_check <= 0 || !fh_auto);
   bool head_topk = a.fast_head > 0 && a.temp > 0 && a.top_k > 0 && a.top_k <= 64;
   if (a.fast_head > 0 && (fh_greedy_ok || head_topk) && a.teacher.empty()) {
     std::string e2;
@@ -792,8 +764,10 @@ int main(int argc, char** argv) {
   } else if (fh_auto) {
     a.fast_head = 0;
   }
-  if (!a.taps_out.empty() && !M->set_option("taps", "1", err)) return die("model", err);
-  const std::string sg = !a.sticky_gates.empty() ? a.sticky_gates : (StickyGates::env_path() ? StickyGates::env_path() : "");
+  const std::string sg = !a.sticky_gates.empty()
+      ? a.sticky_gates
+      : (C.ns.on && !a.no_sticky_gates ? StickyGates::auto_path(a.model)
+         : (StickyGates::env_path() && std::strcmp(StickyGates::env_path(), "0") != 0 ? StickyGates::env_path() : ""));
   if (!sg.empty() && !M->set_option("sticky_gates", sg, err)) return die("sticky_gates", err);
   if (a.run_ahead > 0 && !M->set_option("run_ahead", std::to_string(a.run_ahead), err)) return die("model", err);
   C.ra_budget = a.ra_budget;
@@ -805,15 +779,12 @@ int main(int argc, char** argv) {
     return die("draft", "drafting is not supported for this family (" + family + "): the model has no multi-position verify pass");
   if (a.early < 0 || (a.early > 0 && a.draft == "none")) return die("early", "--early N (N >= 0) goes with drafting");
   // before the prompt: the heads' features are taken from every committed position
-  double head_load_s = 0;
   DraftSession ds;
-  if (!a.draft_check.empty() || !a.teacher.empty()) {
-    if (!a.draft_check.empty() || !a.draft_dump.empty()) {  // the model's draft head alone, for its checks
-      auto th = clk::now();
-      if (!DraftSession::load_head(*M, a.ctx, a.draft_exact != 0, a.draft_q8 != 0, err) ||
-          (!a.draft_dump.empty() && !M->set_option("draft_logits_depths", std::to_string(a.draft_dump_depths), err)))
+  if (!a.teacher.empty()) {
+    if (!a.draft_dump.empty()) {  // the model's draft head alone, for its checks
+      if (!DraftSession::load_head(*M, a.ctx, false, true, err) ||
+          !M->set_option("draft_logits_depths", std::to_string(a.draft_dump_depths), err))
         return die("draft head", err);
-      head_load_s = ms_since(th) / 1000;
     }
   } else {
     DraftSessionOpts dso;
@@ -832,9 +803,6 @@ int main(int argc, char** argv) {
     dso.head_thr = a.draft_thr;
     dso.head_backoff0 = a.backoff0;
     dso.head_backoff_max = a.backoff_max;
-    dso.head_exact = a.draft_exact != 0;
-    dso.head_q8 = a.draft_q8 != 0;
-    dso.comp_ram = a.comp_ram != 0;
     dso.light_path = a.draft_light;
     dso.light_dump = a.draft_light_dump;
     dso.light_q8 = a.draft_light_q8 != 0;
@@ -927,7 +895,6 @@ int main(int argc, char** argv) {
        << ",\"weight_mb_touched_per_token\":{\"resident\":" << per(T.bytes_res / 1e6) << ",\"experts\":" << per(T.bytes_exp / 1e6) << "}"
        << ",\"mb_read_per_token\":" << per((CS.bytes_urgent + CS.bytes_pf) / 1e6) << ",\"mb_read_urgent_per_token\":" << per(CS.bytes_urgent / 1e6)
        << ",\"mb_read_prefetch_per_token\":" << per(CS.bytes_pf / 1e6)
-       << (C.cache.two_plane ? ",\"two_plane\":" + C.cache.tp_json() : std::string())
        << [&] {  // the drive per token: wall time with no read in flight / exactly one; bytes over the loop's wall time
             uint64_t d1[7];
             RD.depth_times(d1);
@@ -1141,49 +1108,11 @@ int main(int argc, char** argv) {
        << a.res_mem << "\",\"prec\":\"" << a.prec << "\",\"skip_reads\":" << (a.skip_reads ? "true" : "false") << ",\"loop_hold\":"
        << (a.loop_hold ? "true" : "false") << ",\"ctx\":" << a.ctx << ",\"temp\":" << a.temp << ",\"load_s\":" << load_s;
   };
-  if (!a.draft_check.empty()) {
-    // ---------------------------------------------------------------- the head's port check on recorded features
-    std::vector<int> ids = parse_ids(slurp(a.prompt_file));
-    const int N = (int)ids.size(), H = mi.hidden;
-    const size_t rec = 4 + (size_t)16 * H;
-    std::vector<uint8_t> raw(rec * N);
-    FILE* tf = fopen(a.draft_check.c_str(), "rb");
-    if (!tf || fread(raw.data(), 1, raw.size(), tf) != raw.size()) return die("draft check", "features file shorter than the ids");
-    fclose(tf);
-    FILE* fd = fopen((a.check_out + ".drafts").c_str(), "wb");
-    FILE* fl = fopen((a.check_out + ".logits").c_str(), "wb");
-    if (!fd || !fl) return die("draft check", "cannot write " + a.check_out);
-    std::vector<float> feats((size_t)4 * H), lg(VO);
-    int fed = 0, done = 0;
-    auto t0 = clk::now();
-    for (int p = a.check_start; p < N - 2; p++) {
-      for (; fed <= p; fed++) {
-        std::memcpy(feats.data(), raw.data() + (size_t)fed * rec + 4, feats.size() * 4);
-        M->draft_head_feed(feats.data(), 1, fed);
-      }
-      int32_t d[7] = {0};
-      float pr[7] = {0};
-      const int nd = M->draft_head(ids[p + 1], 7, 0.f, d, pr, done < a.check_logits ? lg.data() : nullptr);
-      if (nd != 7) return die("draft check", "position " + std::to_string(p) + ": " + std::to_string(nd) + " drafts");
-      const int32_t pp = p;
-      fwrite(&pp, 4, 1, fd);
-      fwrite(d, 4, 7, fd);
-      fwrite(pr, 4, 7, fd);
-      if (done < a.check_logits) fwrite(lg.data(), 4, VO, fl);
-      done++;
-    }
-    fclose(fd);
-    fclose(fl);
-    const MemStat m1 = memstat();
-    js << "{\"engine\":\"dmeng\",\"mode\":\"draft_check\",\"positions\":" << done << ",\"exact\":" << a.draft_exact << ",\"s\":" << ms_since(t0) / 1000
-       << ",\"head_load_s\":" << head_load_s << ",\"head_memory_gb\":" << M->draft_head_bytes() / 1e9 << ",\"footprint_peak_gb\":" << m1.footprint_peak_gb
-       << ",\"model\":" << M->stats_json(done) << "}";
-  } else if (!a.teacher.empty()) {
+  if (!a.teacher.empty()) {
     // ---------------------------------------------------------------- teacher forcing
     std::vector<int> ids = parse_ids(slurp(a.teacher));
     FILE* df = a.dump_logits.empty() ? nullptr : fopen(a.dump_logits.c_str(), "wb");
     FILE* qf = a.qual_out.empty() ? nullptr : fopen(a.qual_out.c_str(), "wb");
-    FILE* tf = a.taps_out.empty() ? nullptr : fopen(a.taps_out.c_str(), "wb");  // per position: argmax int32, taps float [4, H]
     FILE* ddf = a.draft_dump.empty() ? nullptr : fopen(a.draft_dump.c_str(), "wb");
     std::vector<float> dd_lg((size_t)a.draft_dump_depths * mi.vocab);
     std::vector<QRec> ref;
@@ -1222,7 +1151,7 @@ int main(int argc, char** argv) {
     reset_stats();
     auto t0 = clk::now();
     for (size_t p = tpf > 0 ? tpf - 1 : 0; p < ids.size(); p++) {
-      const bool want = (int)p >= a.dump_from || qf || tf || !a.nll_out.empty() || !a.ref_nll.empty();
+      const bool want = (int)p >= a.dump_from || qf || !a.nll_out.empty() || !a.ref_nll.empty();
       auto ts = clk::now();
       if (tpf == 0 || (int)p >= tpf) M->step(*S, ids[p], want ? Want::LAST : Want::NONE);
       const double model_ms = ms_since(ts);
@@ -1233,10 +1162,6 @@ int main(int argc, char** argv) {
         const int b = argmax(lg.data(), VO);
         if ((int)p >= a.dump_from) am.push_back(b);
         if (df && (int)p >= a.dump_from) fwrite(lg.data(), 4, VO, df);
-        if (tf) {
-          fwrite(&b, 4, 1, tf);
-          fwrite(M->taps()->data(), 4, M->taps()->size(), tf);
-        }
         if (p + 1 < ids.size()) {  // NLL of the next text token: log-sum-exp over the vocabulary in double
           double z = 0;
           for (int i = 0; i < VO; i++) z += std::exp((double)lg[i] - lg[b]);
@@ -1275,7 +1200,6 @@ int main(int argc, char** argv) {
     if (ddf) fclose(ddf);
     if (df) fclose(df);
     if (qf) fclose(qf);
-    if (tf) fclose(tf);
     double nll = 0;
     for (auto& r : rows) nll += r.nll;
     if (!a.nll_out.empty()) {
@@ -1657,7 +1581,6 @@ int main(int argc, char** argv) {
       }
       if (ds.dflash()) dj.insert(dj.size() - 1, ",\"dflash\":" + ds.df.stats_json());
       if (!a.draft_light.empty()) dj.insert(dj.size() - 1, ",\"light\":" + ds.lh.stats_json());
-      if (a.draft == "comp") dj.insert(dj.size() - 1, ",\"comp\":" + ds.comp.stats_json());
       if (ds.lh.dump) fclose(ds.lh.dump), ds.lh.dump = nullptr;
       js << ",\"draft\":" << dj;
     }

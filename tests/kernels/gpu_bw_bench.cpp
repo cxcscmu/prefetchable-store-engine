@@ -32,15 +32,13 @@ struct BenchFmt {
   const char* name;
   Weight::Kind kind;
 };
-static const BenchFmt QUANT[] = {{"AFF4", Weight::AFF4},           {"AFF8", Weight::AFF8},
-                            {"NVFP4", Weight::NVFP4},         {"MXFP4", Weight::MXFP4},
-                            {"AFF4_MSB2", Weight::AFF4_MSB2}, {"NVFP4_MSB2", Weight::NVFP4_MSB2},
-                            {"MXFP4_MSB2", Weight::MXFP4_MSB2}};
+static const BenchFmt QUANT[] = {{"AFF4", Weight::AFF4}, {"AFF8", Weight::AFF8},
+                            {"NVFP4", Weight::NVFP4}, {"MXFP4", Weight::MXFP4}};
 static const BenchFmt DENSE[] = {{"BF16", Weight::BF16}, {"F16", Weight::F16}, {"F32", Weight::F32}};
 
 static bool is_dense(Weight::Kind k) { return k == Weight::BF16 || k == Weight::F16 || k == Weight::F32; }
-static bool is_aff(Weight::Kind k) { return k == Weight::AFF4 || k == Weight::AFF8 || k == Weight::AFF4_MSB2; }
-static bool is_nv(Weight::Kind k) { return k == Weight::NVFP4 || k == Weight::NVFP4_MSB2; }
+static bool is_aff(Weight::Kind k) { return k == Weight::AFF4 || k == Weight::AFF8; }
+static bool is_nv(Weight::Kind k) { return k == Weight::NVFP4; }
 
 // A page-aligned region wrapped once; matrices are laid out from its start for each format.
 struct Arena {
@@ -239,7 +237,6 @@ static int bench(GpuHalf& g, Arena& a, int reps, const std::string& only_fmt, co
 // ------------------------------------------------------------------------------------------------- the check
 static double wv(const Weight& w, int r, int k) {
   static constexpr double E2M1[16] = {0, 0.5, 1, 1.5, 2, 3, 4, 6, 0, -0.5, -1, -1.5, -2, -3, -4, -6};
-  static constexpr double E2M1_M2[16] = {1, 1, 1, 1, 4, 4, 4, 4, -1, -1, -1, -1, -4, -4, -4, -4};
   const size_t i = (size_t)r * w.cols + k;
   if (w.kind == Weight::F32) return ((const float*)w.w)[i];
   if (w.kind == Weight::F16) return (double)((const _Float16*)w.w)[i];
@@ -251,16 +248,16 @@ static double wv(const Weight& w, int r, int k) {
   }
   const int nib = w.kind == Weight::AFF8 ? 0 : (k & 1) ? w.c[i / 2] >> 4 : w.c[i / 2] & 15;
   if (is_aff(w.kind)) {
-    const double c = w.kind == Weight::AFF8 ? w.c[i] : w.kind == Weight::AFF4_MSB2 ? (nib & 12) + 1.5 : nib;
+    const double c = w.kind == Weight::AFF8 ? w.c[i] : nib;
     return c * (double)((const _Float16*)w.s)[i / 64] + (double)((const _Float16*)w.b)[i / 64];
   }
   if (is_nv(w.kind)) {
     const uint8_t cb = ((const uint8_t*)w.s)[i / 16];
     const int ex = (cb >> 3) & 15, man = cb & 7;
     const double sc = (cb & 0x80 ? -1.0 : 1.0) * (ex ? std::ldexp(1.0 + man / 8.0, ex - 7) : std::ldexp(man / 8.0, -6));
-    return (w.kind == Weight::NVFP4 ? E2M1 : E2M1_M2)[nib] * sc * (double)w.gmul;
+    return E2M1[nib] * sc * (double)w.gmul;
   }
-  return (w.kind == Weight::MXFP4 ? E2M1 : E2M1_M2)[nib] * std::ldexp(1.0, (int)((const uint8_t*)w.s)[i / 32] - 127);
+  return E2M1[nib] * std::ldexp(1.0, (int)((const uint8_t*)w.s)[i / 32] - 127);
 }
 
 static double ref_dot(const Weight& w, int r, const _Float16* x) {

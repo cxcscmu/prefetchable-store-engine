@@ -52,12 +52,9 @@ size_t Weight::bytes() const {
   switch (kind) {
     case AFF8:
     case AFF8S: return (size_t)rows * cols + (size_t)rows * (cols / 64) * 4;
-    case AFF4:
-    case AFF4_MSB2: return (size_t)rows * cols / 2 + (size_t)rows * (cols / 64) * 4;
-    case NVFP4:
-    case NVFP4_MSB2: return (size_t)rows * cols / 2 + (size_t)rows * (cols / 16);
-    case MXFP4:
-    case MXFP4_MSB2: return (size_t)rows * cols / 2 + (size_t)rows * (cols / 32);
+    case AFF4: return (size_t)rows * cols / 2 + (size_t)rows * (cols / 64) * 4;
+    case NVFP4: return (size_t)rows * cols / 2 + (size_t)rows * (cols / 16);
+    case MXFP4: return (size_t)rows * cols / 2 + (size_t)rows * (cols / 32);
     case MXFP8: return (size_t)rows * cols + (size_t)rows * (cols / 32);
     case FP8B: return (size_t)rows * cols + (size_t)(rows / 128) * (cols / 128) * (s32 ? 4 : 2);
     case BF16: return (size_t)rows * cols * 2;
@@ -71,9 +68,6 @@ void mv(const Weight& w, int r0, int r1, const XQ* xq, const float* xf, float* y
     case Weight::AFF4:
       if (ref && xf) kref_aff4(w, r0, r1, xf, y);
       else mv_aff4(w.c, (const _Float16*)w.s, (const _Float16*)w.b, w.cols, r0, r1, *xq, y);
-      break;
-    case Weight::AFF4_MSB2:
-      mv_aff4_msb2(w.c, (const _Float16*)w.s, (const _Float16*)w.b, w.cols, r0, r1, *xq, y);
       break;
     case Weight::AFF8S:
       if (!ref && xq && xq->prec == Prec::I16) {
@@ -95,12 +89,6 @@ void mv(const Weight& w, int r0, int r1, const XQ* xq, const float* xf, float* y
     case Weight::MXFP4:
       if (ref && xf) kref_mxfp4(w.c, (const uint8_t*)w.s, w.cols, r0, r1, xf, y);
       else mv_mxfp4(w.c, (const uint8_t*)w.s, w.cols, r0, r1, *xq, y);
-      break;
-    case Weight::NVFP4_MSB2:  // (as AFF4_MSB2: no reference path; the coarse tier is an approximation by design)
-      mv_nvfp4_msb2(w.c, (const uint8_t*)w.s, w.gmul, w.cols, r0, r1, *xq, y);
-      break;
-    case Weight::MXFP4_MSB2:
-      mv_mxfp4_msb2(w.c, (const uint8_t*)w.s, w.cols, r0, r1, *xq, y);
       break;
     case Weight::MXFP8:
       if (ref && xf) kref_mxfp8(w.c, (const uint8_t*)w.s, w.cols, r0, r1, xf, y);
@@ -599,7 +587,7 @@ void mv_multi(const Weight& w, int r0, int r1, const XQ* const* xq, const float*
   const bool i16 = !ref && n > 1 && xq && xq[0]->prec == Prec::I16;
   const bool i8 = !ref && n > 1 && xq && xq[0]->prec == Prec::I8;
   // AFF8/AFF4: up to 4 inputs per pass over the rows (5-8: two passes, the second from cache) in I16; I8/others: 8 per pass.
-  const bool aff_i16 = i16 && (w.kind == Weight::AFF8 || w.kind == Weight::AFF8S || w.kind == Weight::AFF4 || w.kind == Weight::AFF4_MSB2);
+  const bool aff_i16 = i16 && (w.kind == Weight::AFF8 || w.kind == Weight::AFF8S || w.kind == Weight::AFF4);
   const int per = !aff_i16 ? 8 : n <= 4 ? n : (n <= 8 ? (n + 1) / 2 : 4);
   for (int k0 = 0; k0 < n; k0 += per) {
     const int k = std::min(per, n - k0);
@@ -615,30 +603,18 @@ void mv_multi(const Weight& w, int r0, int r1, const XQ* const* xq, const float*
       mv_aff8_multi(w.c, (const _Float16*)w.s, (const _Float16*)w.b, w.cols, r0, r1, xq + k0, k, ys);
     } else if (i16 && w.kind == Weight::AFF4) {
       mv_aff4_multi(w.c, (const _Float16*)w.s, (const _Float16*)w.b, w.cols, r0, r1, xq + k0, k, ys);
-    } else if (i16 && w.kind == Weight::AFF4_MSB2) {
-      mv_aff4_msb2_multi(w.c, (const _Float16*)w.s, (const _Float16*)w.b, w.cols, r0, r1, xq + k0, k, ys);
     } else if (i8 && w.kind == Weight::AFF8) {
       mv_aff8_multi_i8(w.c, (const _Float16*)w.s, (const _Float16*)w.b, w.cols, r0, r1, xq + k0, k, ys);
     } else if (i8 && w.kind == Weight::AFF4) {
       mv_aff4_multi_i8(w.c, (const _Float16*)w.s, (const _Float16*)w.b, w.cols, r0, r1, xq + k0, k, ys);
-    } else if (i8 && w.kind == Weight::AFF4_MSB2) {
-      mv_aff4_msb2_multi_i8(w.c, (const _Float16*)w.s, (const _Float16*)w.b, w.cols, r0, r1, xq + k0, k, ys);
     } else if (i16 && w.kind == Weight::NVFP4) {
       mv_nvfp4_multi(w.c, (const uint8_t*)w.s, w.gmul, w.cols, r0, r1, xq + k0, k, ys);
-    } else if (i16 && w.kind == Weight::NVFP4_MSB2) {
-      mv_nvfp4_msb2_multi(w.c, (const uint8_t*)w.s, w.gmul, w.cols, r0, r1, xq + k0, k, ys);
     } else if (i8 && w.kind == Weight::NVFP4) {
       mv_nvfp4_multi_i8(w.c, (const uint8_t*)w.s, w.gmul, w.cols, r0, r1, xq + k0, k, ys);
-    } else if (i8 && w.kind == Weight::NVFP4_MSB2) {
-      mv_nvfp4_msb2_multi_i8(w.c, (const uint8_t*)w.s, w.gmul, w.cols, r0, r1, xq + k0, k, ys);
     } else if (i16 && w.kind == Weight::MXFP4) {
       mv_mxfp4_multi(w.c, (const uint8_t*)w.s, w.cols, r0, r1, xq + k0, k, ys);
-    } else if (i16 && w.kind == Weight::MXFP4_MSB2) {
-      mv_mxfp4_msb2_multi(w.c, (const uint8_t*)w.s, w.cols, r0, r1, xq + k0, k, ys);
     } else if (i8 && w.kind == Weight::MXFP4) {
       mv_mxfp4_multi_i8(w.c, (const uint8_t*)w.s, w.cols, r0, r1, xq + k0, k, ys);
-    } else if (i8 && w.kind == Weight::MXFP4_MSB2) {
-      mv_mxfp4_msb2_multi_i8(w.c, (const uint8_t*)w.s, w.cols, r0, r1, xq + k0, k, ys);
     } else if (i16 && w.kind == Weight::MXFP8) {
       mv_mxfp8_multi(w.c, (const uint8_t*)w.s, w.cols, r0, r1, xq + k0, k, ys);
     } else if (!ref && n > 1 && xq && w.kind == Weight::FP8B) {  // (the fp16 plane: every precision has it)

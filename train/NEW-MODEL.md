@@ -183,8 +183,7 @@ matrices to bf16 for `resident.safetensors`; `check.py` requires the record byte
 `precision` `fp8_e4m3_rows`, docs/FORMAT.md section 5; the dense weights stay the release's bf16, of which the engine
 makes its own 8-bit copy as for every store). 8-bit
 records are larger, so a token reads more bytes (section 8). The tokens then follow the stored experts, not the
-release's bf16 ones; the cost is measured separately (for Qwen3.8-Flash-Next:
-`results/flash_next/quantization_loss.json`, made by `train/router_qwen4_exp.py` with `QUANT=1`).
+release's bf16 ones; the quantization loss is measured separately against the release.
 
 ### The gate: `check.py`
 
@@ -351,7 +350,7 @@ Optional, each adding a capability:
 | `prefill(...)` | a batched prompt pass. The default (`Model::prefill`, `src/core/model_lm.cpp`) runs single steps and is exact, only slow | `Qwen35::prefill`, `Prefill::forward_chunk` (`prefill.cpp`) |
 | `verify`, `commit`, `logits_at` | up to 8 positions in one pass with rollback: drafting | `src/models/qwen3_5_moe/verify.cpp` |
 | `final_hidden`, `embed_row`, `head_argmax` | a light draft head trained outside the model (`dmeng --draft-light`) | `verify.cpp` |
-| `draft_head`, `draft_head_feed`, `draft_head_bytes`, `taps` | the model's own draft head (Inkling's MTP; Qwen4's MTP layer: `src/models/qwen4_exp/mtp.cpp`) | `src/models/inkling2_loop/ink_draft.cpp` |
+| `draft_head`, `draft_head_feed`, `draft_head_bytes`, `taps` | the model's own draft head (Qwen4's MTP layer: `src/models/qwen4_exp/mtp.cpp`) | `src/models/qwen4_exp/mtp.cpp` |
 
 ### The MoE block goes through the core
 
@@ -543,8 +542,8 @@ to move no bit.
   script's default); the 35B's and Qwen3.8-Flash-Next's scripts take one passed with `--mlx-run`. For a new family
   write the same comparison against a transformers or MLX implementation of the release, run on the stored weights
   ([tests/README.md](../tests/README.md)).
-- The stored weights against the release: the loss of the model as stored, measured in the trainer with the weights
-  replaced stage by stage (`QUANT=1` in `train/router_qwen4_exp.py`, [train/README.md](README.md)).
+- The stored weights against the release: measure the quantization loss of the stored experts and in-memory weights
+  against the release weights using the quantizers in `train/quantizers.py`.
 
 ### Measuring speed
 
@@ -578,8 +577,7 @@ The model's weight repository needs phone profiles in its manifest:
   `profiles.<p>.cache_slab` sizes the expert slab; the 35B's and Inkling's `phone-small` declare a footprint target
   measured on the device.
 - `resident_q4`, the 4-bit in-memory weights the built-in `phone-small` profile uses: `ms_derive resident DIR --bits 4`
-  (plain), or with `--from-calibrated FILE --out FILE` from a calibrated export (`train/q4c_qwen3_5_moe.py`,
-  `train/q4c_inkling2_loop.py`). `derive_resident` has a 4-bit recipe for `qwen3_5_moe`, `inkling2_loop` and the qwen4 families only; a new
+  (plain), or with `--from-calibrated FILE --out FILE` from a calibrated export. `derive_resident` has a 4-bit recipe for `qwen3_5_moe`, `inkling2_loop` and the qwen4 families only; a new
   family adds one.
 - `embeddings.safetensors`, the embedding table alone (`ms_derive embeddings DIR --out FILE`), so the phone does not
   hold the bf16 resident file.
@@ -671,7 +669,7 @@ The files a new family touches, in the order of the steps above (`F` is the fami
 | 10 | `src/core/core.h`, `moe.cpp`, `moe_chunk.cpp` | only for a router rule or activation `MoeView` lacks |
 | 11 | `src/models/registry.cpp` | declare `make_F` and dispatch on `F` in `make_model` |
 | 12 | `CMakeLists.txt` | the family's sources in `dmengcore` |
-| 13 | `train/router_F.py` | the router trainer, from the closest existing one ([train/README.md](README.md)) |
+| 13 | `train/common_hf.py`, `train/train_prefetch_router.py` | add family metadata/loader and MoE hook to the unified router trainer ([train/README.md](README.md)) |
 | 14 | `train/export_routers.py` | `FEATURES[F]` and `INDEX[F]` |
 | 15 | `python/serve/F/chat_format.py` | only if `python/serve/generic/` does not render the release's template exactly |
 | 16 | `python/run.py` | `F` in `FAMILIES` (for `--family`) |
