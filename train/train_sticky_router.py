@@ -622,13 +622,17 @@ def _load_deepseek_v41(args: argparse.Namespace):
         body = [n for n in ast.parse(f.read()).body if isinstance(n, ast.FunctionDef) and n.name in ds_funcs]
     exec(compile(ast.Module(body=body, type_ignores=[]), ds_script, "exec"), vals)
     ds_model.get_window_topk_idxs = vals["_get_window_topk_idxs"]
-    vals["model"], _ = vals["build_and_load_model"]()
+    vals["model"], margs = vals["build_and_load_model"]()
     ds_m = vals["model"]
     for p in ds_m.parameters():
         p.requires_grad_(False)
 
     has_cpu_layers = any(d.type == "cpu" for d in mdev)
     stream_dev = torch.device("cuda:0")
+    if has_cpu_layers:
+        vals["MDEV"] = [stream_dev if d.type == "cpu" else d for d in mdev]
+        vals["reinit_buffers"](ds_m, margs)
+        vals["MDEV"] = mdev
 
     def forward_fn(ids: torch.Tensor) -> torch.Tensor:
         if not has_cpu_layers:
@@ -669,16 +673,21 @@ def _load_deepseek_v41(args: argparse.Namespace):
                 if dev.type == "cpu":
                     layer.to(stream_dev)
                     vals["reattach_scales"](layer)
+                    if getattr(layer.attn, "freqs_cis", None) is not None and layer.attn.freqs_cis.device != stream_dev:
+                        layer.attn.freqs_cis = layer.attn.freqs_cis.to(stream_dev)
+                        if getattr(layer.attn, "indexer", None) is not None:
+                            layer.attn.indexer.freqs_cis = layer.attn.freqs_cis
                 if layer.engram is not None:
                     eh = engram_hashes[:, :, layer.engram.layer_hash_index, :]
                     h = layer.engram(h, eh, None)
                 h, pre_mix = layer(h, 0, pre_mix, None)
+                if L == len(ds_m.layers) - 1:
+                    h = layer.hc_pre(h, pre_mix)
                 if dev.type == "cpu":
                     layer.to("cpu")
             torch.cuda.set_device(out_dev)
             if h.device != out_dev:
-                h, pre_mix = h.to(out_dev), pre_mix.to(out_dev)
-            h = ds_m.layers[-1].hc_pre(h, pre_mix)
+                h = h.to(out_dev)
             h = ds_m.norm(h)
             return F.linear(h.float(), ds_m.head.weight.float())
 
