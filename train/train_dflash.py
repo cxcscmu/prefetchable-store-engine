@@ -154,20 +154,24 @@ def load_dmdf1_header(path: str):
 def dflash_loss(logits: torch.Tensor, target_ids: torch.Tensor, union_logits: torch.Tensor = None,
                 target_union_mask: torch.Tensor = None, alpha_router: float = 0.2,
                 draft_h: torch.Tensor = None, target_h: torch.Tensor = None, alpha_h: float = 0.2,
-                topk_ids: torch.Tensor = None, topk_lp: torch.Tensor = None):
+                topk_ids: torch.Tensor = None, topk_lp: torch.Tensor = None,
+                pos_mask: torch.Tensor = None):
     B, W, V = logits.shape
-    decay = torch.exp(-torch.arange(W, device=logits.device, dtype=torch.float32) / 3.0)
+    decay = torch.exp(-torch.arange(W, device=logits.device, dtype=torch.float32) / 3.0).unsqueeze(0)
+    w = decay * pos_mask if pos_mask is not None else decay.expand(B, W)
+    w_sum = w.sum().clamp_min(1e-6)
     ce = F.cross_entropy(logits.view(-1, V), target_ids.view(-1), reduction="none").view(B, W)
-    lm_loss = (ce * decay.unsqueeze(0)).mean()
+    lm_loss = (ce * w).sum() / w_sum
     if topk_ids is not None and topk_lp is not None:
         stu_lp = F.log_softmax(logits.float(), dim=-1).gather(-1, topk_ids)
         tk_p = topk_lp.exp()
         kl = (tk_p * (topk_lp - stu_lp)).sum(dim=-1)
-        total = 0.7 * (kl * decay.unsqueeze(0)).mean() + 0.3 * lm_loss
+        total = 0.7 * ((kl * w).sum() / w_sum) + 0.3 * lm_loss
     else:
         total = lm_loss
     if draft_h is not None and target_h is not None:
-        total = total + alpha_h * F.smooth_l1_loss(draft_h.float(), target_h.float())
+        h_err = F.smooth_l1_loss(draft_h.float(), target_h.float(), reduction="none").mean(dim=-1)
+        total = total + alpha_h * ((h_err * w).sum() / w_sum)
     if union_logits is None or target_union_mask is None:
         return total, lm_loss.item(), 0.0
     rloss = F.binary_cross_entropy_with_logits(union_logits, target_union_mask)
@@ -595,7 +599,11 @@ def _gather_windows(seq_idx, anc_idx, C: int, W: int, taps_seq, ids_seq, tgt_seq
         r_w = rout_seq[si_w, ai_w].long()  # [bs, W, n_moe, topk]
         um = torch.zeros((bs, W, r_w.size(2), n_exp), dtype=torch.float32)
         um.scatter_(-1, r_w, 1.0)
-    return taps, anc_ids, tgt, th, tkid, tklp, um
+    ids_w = ids_seq[si_w, ai_w].long()
+    onpolicy_mask = torch.ones((bs, W), dtype=torch.float32)
+    if W > 1:
+        onpolicy_mask[:, 1:] = (ids_w[:, 1:] == tgt[:, :-1]).float().cumprod(dim=1)
+    return taps, anc_ids, tgt, th, tkid, tklp, um, onpolicy_mask
 
 
 def eval_cached_tau(drafter, lm_w, emb_w, ev_pairs, C: int, W: int, ev_taps, ev_ids, ev_tgt):
@@ -604,7 +612,7 @@ def eval_cached_tau(drafter, lm_w, emb_w, ev_pairs, C: int, W: int, ev_taps, ev_
     with torch.no_grad(), torch.amp.autocast("cuda", dtype=torch.bfloat16):
         for i in range(0, n_blk, 32):
             p = ev_pairs[i:i + 32]
-            t_cpu, aids, tg_cpu, _, _, _, _ = _gather_windows(p[:, 0], p[:, 1], C, W, ev_taps, ev_ids, ev_tgt)
+            t_cpu, aids, tg_cpu, _, _, _, _, _ = _gather_windows(p[:, 0], p[:, 1], C, W, ev_taps, ev_ids, ev_tgt)
             t = t_cpu.to("cuda:0", dtype=torch.bfloat16)
             e = emb_w[aids.to("cuda:0").long()].unsqueeze(1)
             tg = tg_cpu.tolist()
@@ -831,7 +839,7 @@ def train_hf(args):
     rng_s = random.Random(7)
     online_cursor = 0
     online_chunk_seqs = max(pb, 8)
-    online_steps_per_chunk = max(4, (online_chunk_seqs * 16) // bs)
+    online_steps_per_chunk = max(16, (online_chunk_seqs * 64) // bs)
     online_cache = tr_wiki
     online_counts = torch.zeros(lm_w.size(0), dtype=torch.long)
     if online_mode:
@@ -856,7 +864,7 @@ def train_hf(args):
         s_taps, s_ids, s_tgt, s_th, s_tkid, s_tklp, s_rout = src
         si = torch.randint(0, s_taps.size(0), (bs,))
         ai = torch.randint(tr_roll_lo if use_roll else C, (tr_roll_seq_len if use_roll else SEQ) - W + 1, (bs,))
-        t_cpu, aids, tg_cpu, th_cpu, tkid_cpu, tklp_cpu, um_cpu = _gather_windows(
+        t_cpu, aids, tg_cpu, th_cpu, tkid_cpu, tklp_cpu, um_cpu, pm_cpu = _gather_windows(
             si, ai, C, W, s_taps, s_ids, s_tgt, s_th, s_tkid, s_tklp, s_rout, n_exp)
         if step % 10 < 3:
             s_ctx = rng_s.randint(16, C)
@@ -868,13 +876,15 @@ def train_hf(args):
         tkid = tkid_cpu.to("cuda:0")
         tklp = tklp_cpu.to("cuda:0", dtype=torch.float32)
         um = um_cpu.to("cuda:0") if um_cpu is not None else None
+        pm = None if use_roll else pm_cpu.to("cuda:0")
         opt.zero_grad()
         with torch.amp.autocast("cuda", dtype=torch.bfloat16):
             h, ulg = drafter.forward_hidden(e, [t], W)
             lg = F.linear(h, lm_w)
         loss, _, _ = dflash_loss(lg.float(), tg, union_logits=ulg.float() if ulg is not None else None,
                                  target_union_mask=um, alpha_router=0.1, draft_h=h.float(), target_h=th,
-                                 alpha_h=0.2 if th is not None else 0.0, topk_ids=tkid, topk_lp=tklp)
+                                 alpha_h=0.2 if th is not None else 0.0, topk_ids=tkid, topk_lp=tklp,
+                                 pos_mask=pm)
         loss.backward()
         torch.nn.utils.clip_grad_norm_(drafter.parameters(), 1.0)
         opt.step()
