@@ -334,75 +334,134 @@ def build_multidomain_sequences(tok, seq_len: int, n_train_seqs: int, n_eval_seq
     return train_s, eval_s
 
 
+def _format_chat_prompt(tok, user_msg: str, sys_msg: str = "You are a helpful, concise assistant.") -> list[int]:
+    msgs = [{"role": "system", "content": sys_msg}, {"role": "user", "content": user_msg}]
+    if hasattr(tok, "apply_chat_template") and getattr(tok, "chat_template", None):
+        try:
+            txt = tok.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True)
+            return tok.encode(txt, add_special_tokens=False)
+        except Exception:
+            pass
+    return tok.encode(f"System: {sys_msg}\nUser: {user_msg}\nAssistant:\n", add_special_tokens=False)
+
+
 def build_rollout_prompts(tok, wiki_seqs: list[list[int]], n_prompts: int, prompt_len: int, is_eval: bool):
-    """Build exact-length prompt prefixes (60% WikiText, 40% code/math/agentic), disjoint train/eval."""
+    """Build 100% unique, non-repeating prompts across chat/instruct + wiki/web/code (zero string tiling)."""
     import random
     if n_prompts <= 0:
         return []
-    train_prefixes = [
-        "def quicksort(arr):\n    if len(arr) <= 1:\n        return arr\n    pivot = arr[len(arr) // 2]\n",
-        "class LRUCache:\n    def __init__(self, capacity: int):\n        self.cap = capacity\n        self.cache = {}\n",
-        "template <typename T>\nvoid merge_sorted(const std::vector<T>& a, const std::vector<T>& b, std::vector<T>& out) {\n",
-        "fn dijkstra(adj: &[Vec<(usize, u64)>], src: usize) -> Vec<u64> {\n    let mut dist = vec![u64::MAX; adj.len()];\n",
-        "async function fetchWithRetry(url, retries = 3, backoffMs = 200) {\n  for (let i = 0; i < retries; i++) {\n",
-        "SELECT service_name, COUNT(*) AS requests, AVG(duration_ms) AS avg_ms FROM telemetry_spans WHERE status_code >= 500 ",
-        "Problem: Let f(x) = x^3 - 3x + 1. Find all real roots and determine the local extrema of f(x) on [-2, 2].\nSolution:\n",
-        "Question: Explain why speculative decoding with a parallel block drafter preserves the exact target distribution.\nAnswer:\n",
-        "Task: Refactor the C++ matrix-vector kernel so that 4-bit and 8-bit quantized weights share one NEON inner loop.\nPlan:\n1.",
-        "def topological_sort(n: int, edges: list[tuple[int, int]]) -> list[int]:\n    indeg = [0] * n\n    adj = [[] for _ in range(n)]\n",
-    ]
-    eval_prefixes = [
-        "int binary_search(const std::vector<int>& v, int target) {\n  int lo = 0, hi = (int)v.size() - 1;\n",
-        "def dijkstra_grid(grid: list[list[int]]) -> int:\n    import heapq\n    rows, cols = len(grid), len(grid[0])\n",
-        "Problem: Compute the eigenvalues of the 2x2 symmetric matrix [[4, 1], [1, 4]] and verify orthogonality.\nSolution:\n",
-        "Question: How does decoupled softmax renormalization prevent gain collapse when tail experts are omitted?\nAnswer:\n",
-        "Task: Diagnose why a batched prefill produces 1-ULP logit differences against single-step decoding in int16.\nSteps:\n1.",
-    ]
-    code_pool = eval_prefixes if is_eval else train_prefixes
     rng = random.Random(101 if is_eval else 99)
-    n_wiki = int(round(n_prompts * 0.6))
-    prompts = []
-    for i in range(n_wiki):
-        if wiki_seqs:
-            seq = wiki_seqs[i % len(wiki_seqs)]
-            off = (i * 17) % max(1, len(seq) - prompt_len)
+    n_chat_target = int(round(n_prompts * 0.4))
+    chat_prompts: list[list[int]] = []
+
+    try:
+        from datasets import load_dataset
+        split = "test_sft" if is_eval else "train_sft"
+        ds = load_dataset("HuggingFaceH4/ultrachat_200k", split=split, streaming=True)
+        for row in ds:
+            msgs = row.get("messages") or []
+            if not msgs:
+                continue
+            user_text = str(msgs[0].get("content", "")).strip()
+            if len(user_text) < 40:
+                continue
+            ids = _format_chat_prompt(tok, user_text)
+            if len(ids) >= prompt_len:
+                chat_prompts.append(ids[-prompt_len:])
+                if len(chat_prompts) >= n_chat_target:
+                    break
+    except Exception:
+        pass
+
+    if len(chat_prompts) < n_chat_target:
+        fallback_pool = [
+            ("Explain in clear detail how speculative decoding with a parallel block drafter preserves the exact "
+             "output distribution of the target language model while amortizing memory bandwidth across verification steps."),
+            ("Write a clean Python class implementing an LRU cache with O(1) get and put operations using an intrusive "
+             "doubly linked list and a hash map, including full type hints and edge-case handling for capacity zero."),
+            ("Compare B-trees and LSM-trees for write-heavy storage engines. Discuss write amplification, read "
+             "amplification, space amplification, compaction strategies, and how NVMe SSD parallelism affects each."),
+            ("Derive the time and space complexity of Dijkstra's shortest path algorithm using a binary heap versus "
+             "a Fibonacci heap, and explain why binary heaps often win in practice on modern CPU caches."),
+            ("Write a C++20 thread pool with a bounded work-stealing queue, graceful shutdown via std::stop_token, "
+             "and exception propagation through std::future without busy-waiting."),
+            ("Summarize the physical causes of Rayleigh scattering in Earth's atmosphere, why the sky appears blue "
+             "at midday yet red at sunset, and give two everyday optical examples of the same phenomenon."),
+            ("Design a PostgreSQL schema for a multi-tenant event ingestion pipeline handling 50,000 events per second "
+             "with time-based partitioning, idempotency keys, and efficient retention pruning."),
+            ("Explain how rotary position embeddings (RoPE) encode relative token distances in attention dot products, "
+             "and why scaling the base frequency theta extends effective context length."),
+        ] if not is_eval else [
+            ("Write a C++ binary search function for a sorted vector of integers that returns the lower bound index, "
+             "explain all loop invariants carefully, and trace an example with duplicate elements."),
+            ("Explain why decoupled softmax renormalization prevents branch gain collapse when low-weight experts "
+             "are omitted in Mixture-of-Experts routing, and contrast it with standard top-k renormalization."),
+            ("Describe how a lock-free single-producer single-consumer ring buffer uses acquire-release memory ordering "
+             "to avoid data races on ARM64 without issuing full sequential-consistency barriers."),
+            ("Solve the following problem step by step: find all real eigenvalues and orthogonal eigenvectors of the "
+             "3x3 symmetric tridiagonal matrix with 4 on the main diagonal and 1 on the subdiagonals."),
+        ]
+        for msg in fallback_pool:
+            if len(chat_prompts) >= n_chat_target:
+                break
+            ids = _format_chat_prompt(tok, msg)
+            if len(ids) >= prompt_len:
+                chat_prompts.append(ids[-prompt_len:])
+
+    prompts = list(chat_prompts)
+    if wiki_seqs:
+        idx = 0
+        while len(prompts) < n_prompts and idx < len(wiki_seqs) * 4:
+            seq = wiki_seqs[idx % len(wiki_seqs)]
+            stride = (idx // len(wiki_seqs)) * prompt_len
+            off = ((idx * 17) + stride) % max(1, len(seq) - prompt_len)
             p = seq[off:off + prompt_len]
             if len(p) == prompt_len:
                 prompts.append(p)
-    code_toks = [tok.encode(t, add_special_tokens=False) for t in code_pool]
-    filler = tok.encode("\n# Continue implementation step by step:\n", add_special_tokens=False) or [tok.eos_token_id or 0]
-    while len(prompts) < n_prompts:
-        base = list(code_toks[len(prompts) % len(code_toks)])
-        while len(base) < prompt_len:
-            base.extend(filler)
-        prompts.append(base[:prompt_len])
+            idx += 1
     rng.shuffle(prompts)
     return prompts[:n_prompts]
 
 
+def _ngram_unique_ratio(seq: list[int], n: int = 4) -> float:
+    if len(seq) < n:
+        return 1.0
+    grams = [tuple(seq[i:i + n]) for i in range(len(seq) - n + 1)]
+    return len(set(grams)) / max(1, len(grams))
+
+
 def generate_onpolicy_rollouts(model, tok, prompts: list[list[int]], new_tokens: int = 192, batch_size: int = 32):
-    """Generate greedy on-policy sequences from the frozen target model."""
+    """Generate greedy on-policy sequences from the frozen target model, filtering degenerate repetition."""
     if not prompts:
         return []
     pad_id = tok.pad_token_id if tok.pad_token_id is not None else (tok.eos_token_id if tok.eos_token_id is not None else 0)
     in_dev = model.get_input_embeddings().weight.device
     if in_dev.type == "meta":
         in_dev = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
-    out_seqs = []
+    prompt_len = len(prompts[0])
+    raw_seqs = []
     with torch.no_grad():
         for i in range(0, len(prompts), batch_size):
             inp = torch.tensor(prompts[i:i + batch_size], dtype=torch.long, device=in_dev)
+            attn = torch.ones_like(inp)
             gen = model.generate(
                 inp,
+                attention_mask=attn,
                 max_new_tokens=new_tokens,
                 min_new_tokens=new_tokens,
                 do_sample=False,
                 use_cache=True,
                 pad_token_id=pad_id,
             )
-            out_seqs.extend(gen.cpu().tolist())
+            raw_seqs.extend(gen.cpu().tolist())
             if (i // batch_size) % 4 == 3:
                 torch.cuda.empty_cache()
+    out_seqs = [s for s in raw_seqs if _ngram_unique_ratio(s[prompt_len:], 4) >= 0.55]
+    if not out_seqs:
+        out_seqs = raw_seqs
+    print(f"Rollouts repetition filter: kept {len(out_seqs)}/{len(raw_seqs)} (unique_4gram >= 0.55)", flush=True)
+    for k in range(min(2, len(out_seqs))):
+        print(f"  Sample rollout {k}: {tok.decode(out_seqs[k][:96])!r}", flush=True)
     return out_seqs
 
 
@@ -741,18 +800,24 @@ def train_hf(args):
     running_loss = 0.0
     best_tau = -1.0
     best_state = None
+    import random
+    rng_s = random.Random(7)
     for step in range(1, total_steps + 1):
         drafter.train()
-        use_roll = has_roll_tr and (step % 4 != 0)
+        use_roll = has_roll_tr and (step % 2 == 0)
         src = tr_roll if use_roll else tr_wiki
         s_taps, s_ids, s_tgt, s_th, s_tkid, s_tklp, s_rout = src
         si = torch.randint(0, s_taps.size(0), (bs,))
         ai = torch.randint(tr_roll_lo if use_roll else C, (tr_roll_seq_len if use_roll else SEQ) - W + 1, (bs,))
         t_cpu, aids, tg_cpu, th_cpu, tkid_cpu, tklp_cpu, um_cpu = _gather_windows(
             si, ai, C, W, s_taps, s_ids, s_tgt, s_th, s_tkid, s_tklp, s_rout, n_exp)
+        if step % 10 < 3:
+            s_ctx = rng_s.randint(16, C)
+            t_cpu = t_cpu[:, -s_ctx:, :]
         t = t_cpu.to("cuda:0", dtype=torch.bfloat16)
         e = emb_w[aids.to("cuda:0").long()].unsqueeze(1)
         tg = tg_cpu.to("cuda:0")
+        th = th_cpu.to("cuda:0", dtype=torch.float32) if th_cpu is not None else None
         tkid = tkid_cpu.to("cuda:0")
         tklp = tklp_cpu.to("cuda:0", dtype=torch.float32)
         um = um_cpu.to("cuda:0") if um_cpu is not None else None
@@ -761,8 +826,8 @@ def train_hf(args):
             h, ulg = drafter.forward_hidden(e, [t], W)
             lg = F.linear(h, lm_w)
         loss, _, _ = dflash_loss(lg.float(), tg, union_logits=ulg.float() if ulg is not None else None,
-                                 target_union_mask=um, alpha_router=0.1, draft_h=None, target_h=None,
-                                 alpha_h=0.0, topk_ids=tkid, topk_lp=tklp)
+                                 target_union_mask=um, alpha_router=0.1, draft_h=h.float(), target_h=th,
+                                 alpha_h=0.2 if th is not None else 0.0, topk_ids=tkid, topk_lp=tklp)
         loss.backward()
         torch.nn.utils.clip_grad_norm_(drafter.parameters(), 1.0)
         opt.step()
@@ -771,37 +836,41 @@ def train_hf(args):
         if step % 500 == 0 or step == total_steps:
             tr_acc0 = float((lg[:, 0].argmax(-1) == tg[:, 0]).float().mean().item())
             if has_roll_ev:
-                tau, acc0, acc1, acc2 = eval_cached_tau(drafter, lm_w, emb_w, ev_roll_pairs, C, W, ev_roll[0], ev_roll[1], ev_roll[2])
-                _, wiki_acc0, _, _ = eval_cached_tau(drafter, lm_w, emb_w, ev_wiki_pairs, C, W, ev_taps, ev_ids, ev_tgt)
+                r_tau, r_acc0, r_acc1, r_acc2 = eval_cached_tau(drafter, lm_w, emb_w, ev_roll_pairs, C, W, ev_roll[0], ev_roll[1], ev_roll[2])
+                w_tau, w_acc0, w_acc1, w_acc2 = eval_cached_tau(drafter, lm_w, emb_w, ev_wiki_pairs, C, W, ev_taps, ev_ids, ev_tgt)
+                score = 0.5 * r_tau + 0.5 * w_tau
             else:
-                tau, acc0, acc1, acc2 = eval_cached_tau(drafter, lm_w, emb_w, ev_wiki_pairs, C, W, ev_taps, ev_ids, ev_tgt)
-                wiki_acc0 = acc0
-            if tau >= best_tau:
-                best_tau = tau
+                r_tau, r_acc0, r_acc1, r_acc2 = eval_cached_tau(drafter, lm_w, emb_w, ev_wiki_pairs, C, W, ev_taps, ev_ids, ev_tgt)
+                w_tau, w_acc0, w_acc1, w_acc2 = r_tau, r_acc0, r_acc1, r_acc2
+                score = r_tau
+            if score >= best_tau:
+                best_tau = score
                 best_state = {k: v.detach().cpu().clone() for k, v in drafter.state_dict().items()}
             avg_l = running_loss / (500 if step % 500 == 0 else (step % 500))
             running_loss = 0.0
-            print(f"Step {step}/{total_steps}: loss={avg_l:.4f} train_acc@0={tr_acc0:.3f} eval_tau={tau:.2f}/{W} "
-                  f"acc@0={acc0:.3f} acc@1={acc1:.3f} acc@2={acc2:.3f} wiki_acc@0={wiki_acc0:.3f} ({time.time()-t1:.1f}s)", flush=True)
+            print(f"Step {step}/{total_steps}: loss={avg_l:.4f} tr_acc@0={tr_acc0:.3f} "
+                  f"roll_tau={r_tau:.2f}/{W} ({r_acc0:.3f}/{r_acc1:.3f}/{r_acc2:.3f}) "
+                  f"wiki_tau={w_tau:.2f}/{W} ({w_acc0:.3f}/{w_acc1:.3f}/{w_acc2:.3f}) ({time.time()-t1:.1f}s)", flush=True)
 
     if best_state is not None:
         drafter.load_state_dict({k: v.to("cuda:0") for k, v in best_state.items()})
-        print(f"Restored best eval_tau={best_tau:.2f}/{W} checkpoint for export", flush=True)
+        print(f"Restored best blended_tau={best_tau:.2f}/{W} checkpoint for export", flush=True)
         torch.save({"state_dict": best_state, "tap_ids": tap_ids, "block": W, "best_tau": best_tau}, args.out + ".pt")
 
     if has_roll_ev:
         final_tau, final_acc0, final_acc1, final_acc2 = eval_cached_tau(drafter, lm_w, emb_w, ev_roll_pairs, C, W, ev_roll[0], ev_roll[1], ev_roll[2])
-        _, final_wiki_acc0, _, _ = eval_cached_tau(drafter, lm_w, emb_w, ev_wiki_pairs, C, W, ev_taps, ev_ids, ev_tgt)
+        final_w_tau, final_wiki_acc0, _, _ = eval_cached_tau(drafter, lm_w, emb_w, ev_wiki_pairs, C, W, ev_taps, ev_ids, ev_tgt)
     else:
         final_tau, final_acc0, final_acc1, final_acc2 = eval_cached_tau(drafter, lm_w, emb_w, ev_wiki_pairs, C, W, ev_taps, ev_ids, ev_tgt)
-        final_wiki_acc0 = final_acc0
+        final_w_tau, final_wiki_acc0 = final_tau, final_acc0
     shortlist_ids = None
     if args.shortlist_vocab > 0 and args.shortlist_vocab < lm_w.size(0):
         all_toks = torch.cat([torch.as_tensor(t, dtype=torch.long).reshape(-1) for t in (train_s + roll_tr_s)])
         counts = torch.bincount(all_toks, minlength=lm_w.size(0))
         shortlist_ids = torch.topk(counts, k=args.shortlist_vocab).indices.tolist()
         print(f"Computed frequency shortlist: V_short={len(shortlist_ids)}/{lm_w.size(0)} "
-              f"(coverage={counts[shortlist_ids].sum().item()/max(1, counts.sum().item()):.4f})", flush=True)
+              f"(coverage={counts[shortlist_ids].sum().item()/max(1, counts.sum().item()):.4f}) "
+              f"top15={[tok.decode([tid]) for tid in shortlist_ids[:15]]}", flush=True)
     export_dmdf1(drafter, tap_ids, W, args.out, with_union=args.with_union, shortlist_ids=shortlist_ids)
     print(f"EXPORTED DMDF1 {args.out} ({os.path.getsize(args.out)} B) final_tau={final_tau:.2f}/{W} "
           f"acc@0={final_acc0:.3f} acc@1={final_acc1:.3f} acc@2={final_acc2:.3f} wiki_acc@0={final_wiki_acc0:.3f}", flush=True)

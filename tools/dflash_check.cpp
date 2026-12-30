@@ -92,6 +92,7 @@ double ms_of(F f) {
 
 struct Need {  // what a file's header asks of the model
   int max_tap = -1, n_moe = 0, n_exp = 0;
+  uint32_t flags = 0;
 };
 Need header_of(const char* path) {  // (a bad file: zeros; load() says why)
   Need n;
@@ -100,6 +101,7 @@ Need header_of(const char* path) {  // (a bad file: zeros; load() says why)
   FILE* f = fopen(path, "rb");
   if (!f) return n;
   if (fread(magic, 1, 5, f) == 5 && !std::memcmp(magic, "DMDF1", 5) && fread(h, 4, 9, f) == 9) {
+    n.flags = h[8];
     if (h[8] & 1u) n.n_moe = (int)h[6], n.n_exp = (int)h[7];
     int32_t t;
     for (uint32_t i = 0; i < h[1] && fread(&t, 4, 1, f) == 1; i++) n.max_tap = std::max(n.max_tap, (int)t);
@@ -180,11 +182,17 @@ int main(int argc, char** argv) {
   mi.layers = argc > 3 ? atoi(argv[3]) : std::max(need.max_tap + 1, need.n_moe);
   mi.steps = argc > 4 ? atoi(argv[4]) : need.n_moe;
   mi.experts = argc > 5 ? atoi(argv[5]) : need.n_exp;
+  if (need.flags & dm::DFlashSource::FLAG_SHORTLIST) mi.vocab = std::max(mi.vocab, 300000);
   if (!df.load(argv[1], mi, &pool, err)) {
     fprintf(stderr, "LOAD FAIL: %s\n", err.c_str());
     return 1;
   }
   const bool meta = refusals(argv[1], mi, need, pool);
+  if ((df.flags & dm::DFlashSource::FLAG_SHORTLIST) && df.shortlist_ids.empty()) {
+    fprintf(stderr, "LOAD FAIL: FLAG_SHORTLIST set but shortlist_ids empty\n");
+    return 1;
+  }
+  df.shortlist_ids.clear();  // synthetic head below uses VOCAB=256
   std::mt19937 rng(7);
   std::normal_distribution<float> nd;
   const bool cpu_only = df.cpu_only;  // DMENG_DFLASH_CPU
