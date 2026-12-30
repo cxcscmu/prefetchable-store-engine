@@ -10,7 +10,7 @@ Usage:
   python train/train_dflash.py --family qwen4_moe --model Qwen/Qwen4-35B-A3B --out dflash_q4.dmdf1.bin
 """
 from __future__ import annotations
-import argparse, json, os, struct, sys, time
+import argparse, datetime, json, os, signal, struct, sys, time
 sys.modules.setdefault("fla", None)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import torch
@@ -21,6 +21,16 @@ from torch.nn.parallel import DistributedDataParallel as DDP
 import common_hf as chf  # noqa: E402
 
 DMDF1_MAGIC = b"DMDF1"
+GOT_SIGTERM = False
+
+
+def _on_sigterm(_signum, _frame):
+    global GOT_SIGTERM
+    GOT_SIGTERM = True
+    print("[dflash] SIGTERM received; will checkpoint and exit cleanly", flush=True)
+
+
+signal.signal(signal.SIGTERM, _on_sigterm)
 
 
 def _apply_rope(t: torch.Tensor, pos_offset: int) -> torch.Tensor:
@@ -687,7 +697,7 @@ def train_hf(args):
     local_rank = int(os.environ.get("LOCAL_RANK", "0"))
     rank = 0
     if world > 1:
-        dist.init_process_group("nccl")
+        dist.init_process_group("nccl", timeout=datetime.timedelta(minutes=90))
         rank = dist.get_rank()
         torch.cuda.set_device(local_rank)
         dev = torch.device(f"cuda:{local_rank}")
@@ -796,9 +806,25 @@ def train_hf(args):
     ev_prompts = build_rollout_prompts(tok, eval_s, args.eval_rollout_seqs, args.rollout_prompt_len, is_eval=True)
     tr_prompts_rank = tr_prompts[rank::world] if world > 1 else tr_prompts
     ev_prompts_rank = ev_prompts if rank == 0 else []
+    roll_cache_dir = args.data_dir or os.path.dirname(os.path.abspath(args.out)) or "."
+    os.makedirs(roll_cache_dir, exist_ok=True)
+    roll_tr_cache = os.path.join(roll_cache_dir, f"rollouts_tr_r{rank}_w{world}_n{args.rollout_seqs}.pt")
+    roll_ev_cache = os.path.join(roll_cache_dir, f"rollouts_ev_n{args.eval_rollout_seqs}.pt")
     t_gen0 = time.time()
-    roll_tr_s = generate_onpolicy_rollouts(model, tok, tr_prompts_rank, new_tokens=args.rollout_new_tokens, batch_size=args.gen_batch)
-    roll_ev_s = generate_onpolicy_rollouts(model, tok, ev_prompts_rank, new_tokens=args.rollout_new_tokens, batch_size=args.gen_batch)
+    if args.rollout_seqs > 0 and os.path.exists(roll_tr_cache):
+        roll_tr_s = torch.load(roll_tr_cache, map_location="cpu", weights_only=False)
+    else:
+        roll_tr_s = generate_onpolicy_rollouts(model, tok, tr_prompts_rank, new_tokens=args.rollout_new_tokens, batch_size=args.gen_batch)
+        if args.rollout_seqs > 0:
+            torch.save(roll_tr_s, roll_tr_cache + ".tmp")
+            os.replace(roll_tr_cache + ".tmp", roll_tr_cache)
+    if rank == 0 and args.eval_rollout_seqs > 0 and os.path.exists(roll_ev_cache):
+        roll_ev_s = torch.load(roll_ev_cache, map_location="cpu", weights_only=False)
+    else:
+        roll_ev_s = generate_onpolicy_rollouts(model, tok, ev_prompts_rank, new_tokens=args.rollout_new_tokens, batch_size=args.gen_batch)
+        if rank == 0 and args.eval_rollout_seqs > 0:
+            torch.save(roll_ev_s, roll_ev_cache + ".tmp")
+            os.replace(roll_ev_cache + ".tmp", roll_ev_cache)
     if rank == 0:
         print(f"On-policy rollouts ready in {time.time()-t_gen0:.1f}s: rank_train={len(roll_tr_s)} eval={len(roll_ev_s)} "
               f"(len={len(roll_tr_s[0]) if roll_tr_s else 0})", flush=True)
@@ -813,6 +839,8 @@ def train_hf(args):
     tr_roll = precompute_teacher_seqs(model, roll_tr_s, tap_ids, batch_size=pb, with_union=args.with_union,
                                       n_moe=n_moe, n_exp=n_exp, topk=topk_u, soft_k=32, hidden_size=H)
     ev_roll = precompute_teacher_seqs(model, roll_ev_s, tap_ids, batch_size=pb, with_union=False, soft_k=32, hidden_size=H) if rank == 0 else (None,)*7
+    if world > 1:
+        dist.barrier()
     tr_taps, tr_ids, tr_tgt, tr_th, tr_tkid, tr_tklp, tr_rout = tr_wiki
     ev_taps, ev_ids, ev_tgt, ev_th, _, _, _ = ev_wiki
     if rank == 0:
@@ -845,6 +873,39 @@ def train_hf(args):
         if rank == 0:
             print(f"Teacher head sanity check: lm_head(th)==tgt match={match:.4f} rms_th={rms_th:.3f} (norm_from_base={has_base_norm})", flush=True)
             print(f"RMS-balanced tap_proj init: rms={[round(r, 4) for r in rms_list]}", flush=True)
+
+    shortlist_ids = None
+    if rank == 0 and args.shortlist_vocab > 0 and args.shortlist_vocab < lm_w.size(0):
+        if online_mode:
+            counts = online_counts.clone()
+            if roll_tr_s:
+                r_toks = torch.cat([torch.as_tensor(t, dtype=torch.long).reshape(-1) for t in roll_tr_s])
+                counts += torch.bincount(r_toks[r_toks < lm_w.size(0)], minlength=lm_w.size(0))
+        else:
+            all_toks = torch.cat([torch.as_tensor(t, dtype=torch.long).reshape(-1) for t in (train_s + roll_tr_s)])
+            counts = torch.bincount(all_toks[all_toks < lm_w.size(0)], minlength=lm_w.size(0))
+        shortlist_ids = torch.topk(counts, k=args.shortlist_vocab).indices.tolist()
+        print(f"Computed frequency shortlist: V_short={len(shortlist_ids)}/{lm_w.size(0)} "
+              f"(coverage={counts[shortlist_ids].sum().item()/max(1, counts.sum().item()):.4f}) "
+              f"top15={[tok.decode([tid]) for tid in shortlist_ids[:15]]}", flush=True)
+
+    ckpt_path = args.out + ".ckpt.pt"
+    start_step = 0
+    best_tau = -1.0
+    best_state = None
+    online_cursor = 0
+    resume_sched_state = None
+    if os.path.exists(ckpt_path):
+        ckpt = torch.load(ckpt_path, map_location=dev, weights_only=False)
+        drafter.load_state_dict(ckpt["state_dict"])
+        opt.load_state_dict(ckpt["opt"])
+        start_step = int(ckpt["step"])
+        best_tau = float(ckpt.get("best_tau", -1.0))
+        best_state = ckpt.get("best_state")
+        online_cursor = int(ckpt.get("online_cursor", 0))
+        resume_sched_state = ckpt.get("sched")
+        if rank == 0:
+            print(f"Resumed DFlash from {ckpt_path} at step={start_step} best_tau={best_tau:.3f}", flush=True)
 
     drafter_run = DDP(drafter, device_ids=[local_rank]) if world > 1 else (torch.compile(drafter) if getattr(args, "compile", False) else drafter)
 
@@ -880,6 +941,24 @@ def train_hf(args):
         import math
         return min_lr_ratio + 0.5 * (1.0 - min_lr_ratio) * (1.0 + math.cos(math.pi * min(1.0, prog)))
     sched = torch.optim.lr_scheduler.LambdaLR(opt, lr_lambda)
+    if resume_sched_state is not None:
+        sched.load_state_dict(resume_sched_state)
+
+    def _save_ckpt(cur_step: int):
+        if rank != 0:
+            return
+        os.makedirs(os.path.dirname(os.path.abspath(ckpt_path)) or ".", exist_ok=True)
+        payload = {
+            "step": cur_step,
+            "state_dict": {k: v.detach().cpu() for k, v in drafter.state_dict().items()},
+            "opt": opt.state_dict(),
+            "sched": sched.state_dict(),
+            "best_tau": best_tau,
+            "best_state": best_state,
+            "online_cursor": online_cursor,
+        }
+        torch.save(payload, ckpt_path + ".tmp")
+        os.replace(ckpt_path + ".tmp", ckpt_path)
 
     bs = args.batch_size
     has_roll_tr = tr_roll[0] is not None and tr_roll[0].size(1) > C + W
@@ -887,15 +966,12 @@ def train_hf(args):
     tr_roll_lo = max(C, args.rollout_prompt_len)
     t1 = time.time()
     running_loss = 0.0
-    best_tau = -1.0
-    best_state = None
     import random
     rng_s = random.Random(7)
-    online_cursor = 0
     online_chunk_seqs = max(pb, 8)
     online_steps_per_chunk = max(16, (online_chunk_seqs * 64) // bs)
     online_cache = tr_wiki
-    for step in range(1, total_steps + 1):
+    for step in range(start_step + 1, total_steps + 1):
         if online_mode and (step - 1) % online_steps_per_chunk == 0:
             if online_cursor >= len(tr_all_online):
                 perm_on = torch.randperm(len(tr_all_online), generator=torch.Generator().manual_seed(step + rank * 997))
@@ -953,11 +1029,25 @@ def train_hf(args):
             if score >= best_tau:
                 best_tau = score
                 best_state = {k: v.detach().cpu().clone() for k, v in drafter.state_dict().items()}
+                export_dmdf1(drafter, tap_ids, W, args.out + ".tmp", with_union=args.with_union, shortlist_ids=shortlist_ids)
+                os.replace(args.out + ".tmp", args.out)
+                _save_ckpt(step)
             avg_l = running_loss / (500 if step % 500 == 0 else (step % 500))
             running_loss = 0.0
             print(f"Step {step}/{total_steps}: loss={avg_l:.4f} tr_acc@0={tr_acc0:.3f} "
                   f"roll_tau={r_tau:.2f}/{W} ({r_acc0:.3f}/{r_acc1:.3f}/{r_acc2:.3f}) "
                   f"wiki_tau={w_tau:.2f}/{W} ({w_acc0:.3f}/{w_acc1:.3f}/{w_acc2:.3f}) ({time.time()-t1:.1f}s)", flush=True)
+        if step % 2000 == 0 and rank == 0:
+            _save_ckpt(step)
+        if step % 25 == 0:
+            stop_flag = torch.tensor([1 if GOT_SIGTERM else 0], device=dev, dtype=torch.int32)
+            if world > 1:
+                dist.all_reduce(stop_flag, op=dist.ReduceOp.MAX)
+            if int(stop_flag.item()) > 0:
+                if rank == 0:
+                    _save_ckpt(step)
+                    print(f"[dflash] Saved checkpoint at step={step} on SIGTERM; exiting cleanly.", flush=True)
+                break
 
     if rank == 0:
         if best_state is not None:
@@ -971,20 +1061,6 @@ def train_hf(args):
         else:
             final_tau, final_acc0, final_acc1, final_acc2 = eval_cached_tau(drafter, lm_w, emb_w, ev_wiki_pairs, C, W, ev_taps, ev_ids, ev_tgt)
             final_w_tau, final_wiki_acc0 = final_tau, final_acc0
-        shortlist_ids = None
-        if args.shortlist_vocab > 0 and args.shortlist_vocab < lm_w.size(0):
-            if online_mode:
-                counts = online_counts.clone()
-                if roll_tr_s:
-                    r_toks = torch.cat([torch.as_tensor(t, dtype=torch.long).reshape(-1) for t in roll_tr_s])
-                    counts += torch.bincount(r_toks[r_toks < lm_w.size(0)], minlength=lm_w.size(0))
-            else:
-                all_toks = torch.cat([torch.as_tensor(t, dtype=torch.long).reshape(-1) for t in (train_s + roll_tr_s)])
-                counts = torch.bincount(all_toks[all_toks < lm_w.size(0)], minlength=lm_w.size(0))
-            shortlist_ids = torch.topk(counts, k=args.shortlist_vocab).indices.tolist()
-            print(f"Computed frequency shortlist: V_short={len(shortlist_ids)}/{lm_w.size(0)} "
-                  f"(coverage={counts[shortlist_ids].sum().item()/max(1, counts.sum().item()):.4f}) "
-                  f"top15={[tok.decode([tid]) for tid in shortlist_ids[:15]]}", flush=True)
         export_dmdf1(drafter, tap_ids, W, args.out, with_union=args.with_union, shortlist_ids=shortlist_ids)
         print(f"EXPORTED DMDF1 {args.out} ({os.path.getsize(args.out)} B) final_tau={final_tau:.2f}/{W} "
               f"acc@0={final_acc0:.3f} acc@1={final_acc1:.3f} acc@2={final_acc2:.3f} wiki_acc@0={final_wiki_acc0:.3f}", flush=True)
