@@ -787,6 +787,7 @@ def train_hf(args):
     if best_state is not None:
         drafter.load_state_dict({k: v.to("cuda:0") for k, v in best_state.items()})
         print(f"Restored best eval_tau={best_tau:.2f}/{W} checkpoint for export", flush=True)
+        torch.save({"state_dict": best_state, "tap_ids": tap_ids, "block": W, "best_tau": best_tau}, args.out + ".pt")
 
     if has_roll_ev:
         final_tau, final_acc0, final_acc1, final_acc2 = eval_cached_tau(drafter, lm_w, emb_w, ev_roll_pairs, C, W, ev_roll[0], ev_roll[1], ev_roll[2])
@@ -796,7 +797,7 @@ def train_hf(args):
         final_wiki_acc0 = final_acc0
     shortlist_ids = None
     if args.shortlist_vocab > 0 and args.shortlist_vocab < lm_w.size(0):
-        all_toks = torch.cat([t.reshape(-1) for t in (train_s + roll_tr_s)]).to(torch.long)
+        all_toks = torch.cat([torch.as_tensor(t, dtype=torch.long).reshape(-1) for t in (train_s + roll_tr_s)])
         counts = torch.bincount(all_toks, minlength=lm_w.size(0))
         shortlist_ids = torch.topk(counts, k=args.shortlist_vocab).indices.tolist()
         print(f"Computed frequency shortlist: V_short={len(shortlist_ids)}/{lm_w.size(0)} "
