@@ -384,6 +384,14 @@
    "sha256": "5d5ed18e6bf6f87254bd0e02c8131446b0c44144c465cd2e48d5b3bbba70b47b",
    "role": "engram",
    "precision": "ue8m0_per_32"
+  },
+  {
+   "path": "derived/sticky.dmg2.bin",
+   "bytes": 30748,
+   "sha256": "d6b36ea253fd3972a19950c5ab38239c9cbd5e515ebac4b4436f324dabef4516",
+   "role": "sticky_gates",
+   "precision": "dmg2",
+   "optional": true
   }
  ],
  "model": {
@@ -502,6 +510,14 @@
    "sha256": "bf66d0ed8fbdebbb658a1ee7ae279a2fe55bc80d1d44b4a7b0dcc696b894da98",
    "note": "shipped: the converter writes the engine's resident file itself (no engine-side derivation rule for this family)",
    "bytes": 8317566976
+  },
+  {
+   "id": "sticky_gates",
+   "engine_format": "dmg2",
+   "optional": true,
+   "path": "derived/sticky.dmg2.bin",
+   "bytes": 30748,
+   "sha256": "d6b36ea253fd3972a19950c5ab38239c9cbd5e515ebac4b4436f324dabef4516"
   }
  ],
  "legacy": [],

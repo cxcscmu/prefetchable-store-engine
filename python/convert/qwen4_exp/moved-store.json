@@ -836,7 +836,7 @@
    "engine": "lossless"
   },
   "fast": {
-   "definition": "Cache-aware fast preset: sticky reuse, dynamic expert selection (dynk), and two-plane execution where configured; measured loss strictly below W3_g64 on the evaluation workload. Profile overrides still apply; this is not lossless.",
+   "definition": "Cache-aware fast preset: sticky reuse, dynamic expert selection (dynk), measured loss strictly below W3_g64 on the evaluation workload. Profile overrides still apply; this is not lossless.",
    "engine": "approx:drop:w=0.12:mass=0.13:late=-1:beta=0.15:depth=1:unbiasw=1:dynk=0.80",
    "read_if": {
     "missing_routing_weight_over": 0.13,
@@ -1456,5 +1456,10 @@
   "derived_dir": "derived/",
   "engine_cache_dir": ".dmeng/",
   "rule": "engine-ready files are in derived/ under the engine's own names (<id>.<engine_format>.<first 12 hex of the source part's sha256>.bin); the engine looks for them in DIR/derived/ as well as DIR/.dmeng/ and derives what is missing into DIR/.dmeng/"
+ },
+ "sticky_gates": {
+  "path": "derived/sticky.dmg2.bin",
+  "bytes": 49180,
+  "sha256": "f3b384b0b77d7b99ca5643ad4a62e29e580870137ac6cc28fb8e343928a55455"
  }
 }

@@ -490,6 +490,14 @@
    "role": "sticky_gates",
    "precision": "dmg2",
    "optional": true
+  },
+  {
+   "path": "derived/dflash.dmdf1.bin",
+   "bytes": 477980737,
+   "sha256": "cc40f769c100abd0ece6d2eefc236e4de3d3d3c49879b885528402dbde725679",
+   "role": "dflash",
+   "precision": "dmdf1",
+   "optional": true
   }
  ],
  "model": {
@@ -1090,6 +1098,14 @@
    "path": "derived/sticky.dmg2.bin",
    "bytes": 6172,
    "optional": true
+  },
+  {
+   "id": "dflash",
+   "engine_format": "dmdf1",
+   "optional": true,
+   "path": "derived/dflash.dmdf1.bin",
+   "bytes": 477980737,
+   "sha256": "cc40f769c100abd0ece6d2eefc236e4de3d3d3c49879b885528402dbde725679"
   }
  ],
  "legacy": [],
@@ -2219,5 +2235,10 @@
   },
   "note": "no measured pass costs declared: the draft controller starts from the neutral prior (a pass of n positions costs n steps) until a session's measured costs (DIR/.dmeng/draft_cost.txt) replace it. No Inkling measurement of pass costs is recorded.",
   "default_note": "profiles.<p>.drafts = {lookup, head}: drafting by default (lookup: the lookup and tool-call drafts; head: the release's draft head (mtp.safetensors, the mac profile's optional part, with resident.safetensors)), resolved once for dmeng, dmserve and the C API (the C API through dm_step_n); --drafts 0|1 and --draft none|lookup|fixed|head|both override it; off on every profile (not measured on the real model)"
+ },
+ "sticky_gates": {
+  "path": "derived/sticky.dmg2.bin",
+  "bytes": 6172,
+  "sha256": "0164a3e4dc043b10c8ffd3e7f603d6bf2c746cc6a22525b3d3775ab22aeaa2dc"
  }
 }

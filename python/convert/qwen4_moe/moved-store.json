@@ -657,6 +657,22 @@
    "role": "sticky_gates",
    "precision": "dmg2",
    "optional": true
+  },
+  {
+   "path": "derived/router.xtok_s39_h512.q8.dmr1.bin",
+   "bytes": 22282240,
+   "sha256": "277c1126c55b9db3df22fcd798c78bbe6ca6aaeea38b2a757bbff3f327e45ce5",
+   "role": "router",
+   "precision": "q8_g64",
+   "optional": true
+  },
+  {
+   "path": "derived/dflash.dmdf1.bin",
+   "bytes": 398671937,
+   "sha256": "d1dfa8a3d7041f23f085e82ce9c24b4140e001f43ff9bce8d937a33553c59c49",
+   "role": "dflash",
+   "precision": "dmdf1",
+   "optional": true
   }
  ],
  "model": {
@@ -872,6 +888,24 @@
    "path": "derived/sticky.dmg2.bin",
    "bytes": 20508,
    "sha256": "7224a2829c4af7cb75f0d48e68136a08cc9d8b108fc20a3bad0f556d8bba0043"
+  },
+  {
+   "id": "router.xtok_s39_h512.q8",
+   "source": "routers/xtok_s39_h512.safetensors",
+   "engine_format": "dmr1",
+   "bits": 8,
+   "optional": true,
+   "path": "derived/router.xtok_s39_h512.q8.dmr1.bin",
+   "bytes": 22282240,
+   "sha256": "277c1126c55b9db3df22fcd798c78bbe6ca6aaeea38b2a757bbff3f327e45ce5"
+  },
+  {
+   "id": "dflash",
+   "engine_format": "dmdf1",
+   "optional": true,
+   "path": "derived/dflash.dmdf1.bin",
+   "bytes": 398671937,
+   "sha256": "d1dfa8a3d7041f23f085e82ce9c24b4140e001f43ff9bce8d937a33553c59c49"
   }
  ],
  "legacy": [
@@ -1110,7 +1144,7 @@
    "engine": "lossless"
   },
   "fast": {
-   "definition": "Cache-aware fast preset: sticky reuse, dynamic expert selection (dynk), and two-plane execution where configured; measured loss strictly below W3_g64 on the evaluation workload. Profile overrides still apply; this is not lossless.",
+   "definition": "Cache-aware fast preset: sticky reuse, dynamic expert selection (dynk), measured loss strictly below W3_g64 on the evaluation workload. Profile overrides still apply; this is not lossless.",
    "engine": "approx:drop:w=0.15:beta=0.15:depth=1:unbiasw=1:dynk=0.80",
    "wait_if": {
     "routing_weight_over": 0.15,
@@ -1520,6 +1554,14 @@
      "bytes": 20508,
      "sha256": "7224a2829c4af7cb75f0d48e68136a08cc9d8b108fc20a3bad0f556d8bba0043",
      "optional": true
+    },
+    {
+     "path": "derived/router.xtok_s39_h512.q8.dmr1.bin",
+     "bytes": 22282240,
+     "sha256": "277c1126c55b9db3df22fcd798c78bbe6ca6aaeea38b2a757bbff3f327e45ce5",
+     "role": "router",
+     "precision": "q8_g64",
+     "optional": true
     }
    ],
    "bytes": 44719257139,
@@ -1921,6 +1963,14 @@
      "path": "derived/sticky.dmg2.bin",
      "bytes": 20508,
      "sha256": "7224a2829c4af7cb75f0d48e68136a08cc9d8b108fc20a3bad0f556d8bba0043",
+     "optional": true
+    },
+    {
+     "path": "derived/router.xtok_s39_h512.q8.dmr1.bin",
+     "bytes": 22282240,
+     "sha256": "277c1126c55b9db3df22fcd798c78bbe6ca6aaeea38b2a757bbff3f327e45ce5",
+     "role": "router",
+     "precision": "q8_g64",
      "optional": true
     }
    ],
@@ -2344,6 +2394,14 @@
      "bytes": 20508,
      "sha256": "7224a2829c4af7cb75f0d48e68136a08cc9d8b108fc20a3bad0f556d8bba0043",
      "optional": true
+    },
+    {
+     "path": "derived/router.xtok_s39_h512.q8.dmr1.bin",
+     "bytes": 22282240,
+     "sha256": "277c1126c55b9db3df22fcd798c78bbe6ca6aaeea38b2a757bbff3f327e45ce5",
+     "role": "router",
+     "precision": "q8_g64",
+     "optional": true
     }
    ],
    "bytes": 31455704036,
@@ -2401,5 +2459,10 @@
    ],
    "hidden": 512
   }
- ]
+ ],
+ "sticky_gates": {
+  "path": "derived/sticky.dmg2.bin",
+  "bytes": 20508,
+  "sha256": "7224a2829c4af7cb75f0d48e68136a08cc9d8b108fc20a3bad0f556d8bba0043"
+ }
 }

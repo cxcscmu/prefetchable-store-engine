@@ -17,7 +17,10 @@ Needs mlx and numpy.
 """
 import argparse, glob, json, os, sys
 
-import mlx.core as mx
+try:
+    import mlx.core as mx
+except ImportError:
+    mx = None
 import numpy as np
 
 ALIGN = 16384
@@ -114,16 +117,38 @@ stats = {"maxrel": 0.0}
 
 
 def q(name, w):
-    w = mx.array(w.astype(np.float16))
-    wq, s, b = mx.quantize(w, group_size=64, bits=a.bits)
-    deq = mx.dequantize(wq, s, b, group_size=64, bits=a.bits)
-    err = float(mx.abs(deq.astype(mx.float32) - w.astype(mx.float32)).max().item() / max(1e-30, mx.abs(w).max().item()))
-    stats["maxrel"] = max(stats["maxrel"], err)
     R, C = w.shape
-    codes = np.array(wq).view(np.uint8).reshape(R, C * a.bits // 8)
+    if mx is not None:
+        wm = mx.array(w.astype(np.float16))
+        wq, s, b = mx.quantize(wm, group_size=64, bits=a.bits)
+        deq = mx.dequantize(wq, s, b, group_size=64, bits=a.bits)
+        err = float(mx.abs(deq.astype(mx.float32) - wm.astype(mx.float32)).max().item() / max(1e-30, mx.abs(wm).max().item()))
+        codes = np.array(wq).view(np.uint8).reshape(R, C * a.bits // 8)
+        s_u16 = np.array(s).view(np.uint16)
+        b_u16 = np.array(b).view(np.uint16)
+    else:
+        assert C % 64 == 0, f"cols {C} must be divisible by 64"
+        wf = w.astype(np.float16).astype(np.float32).reshape(R, C // 64, 64)
+        lo = wf.min(axis=-1)
+        hi = wf.max(axis=-1)
+        qmax = float((1 << a.bits) - 1)
+        scale = np.where(hi > lo, (hi - lo) / qmax, 1.0).astype(np.float16)
+        bias = lo.astype(np.float16)
+        sf = scale.astype(np.float32)[..., None]
+        bf = bias.astype(np.float32)[..., None]
+        qi = np.clip(np.round((wf - bf) / sf), 0, int(qmax)).astype(np.uint8)
+        deq = qi.astype(np.float32) * sf + bf
+        err = float(np.abs(deq - wf).max() / max(1e-30, np.abs(wf).max()))
+        if a.bits == 8:
+            codes = qi.reshape(R, C)
+        else:
+            codes = (qi[..., 0::2] | (qi[..., 1::2] << 4)).reshape(R, C // 2)
+        s_u16 = scale.view(np.uint16)
+        b_u16 = bias.view(np.uint16)
+    stats["maxrel"] = max(stats["maxrel"], err)
     W.add(name + (".q" if a.bits == 8 else ".q4"), codes, "u8")
-    W.add(name + ".s", np.array(s).view(np.uint16), "f16")
-    W.add(name + ".b", np.array(b).view(np.uint16), "f16")
+    W.add(name + ".s", s_u16, "f16")
+    W.add(name + ".b", b_u16, "f16")
 
 
 kept = []
@@ -138,7 +163,8 @@ for i, t in enumerate(tg):
     q(f"{t}.m2", z[p + "mlp.2.weight"].astype(np.float32))
     W.add(f"{t}.m2_b", z[p + "mlp.2.bias"].astype(np.float32), "f32")
     kept.append(t)
-    mx.clear_cache()
+    if mx is not None:
+        mx.clear_cache()
 W.cfg += [("kind", "ink_xtok"), ("run", a.run), ("variant", str(z["__variant__"])), ("source_app", src), ("targets", ",".join(map(str, kept))),
           ("apps", int(z["__n_apps__"])), ("hidden", H), ("experts", NE), ("hidden_mlp", hid), ("bits", a.bits), ("source", os.path.basename(f))]
 W.close()
