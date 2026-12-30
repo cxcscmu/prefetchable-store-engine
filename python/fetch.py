@@ -77,7 +77,37 @@ def main():
             print(f"  {size}  {p['path']}")
         print("No model weights downloaded (the manifest may be cached from the Hub).")
         return
-    snapshot_download(repo, local_dir=a.dir, allow_patterns=[p["path"] for p in parts] + ["moved-store.json"])
+    patterns = []
+    for p in parts:
+        dst = os.path.join(a.dir, p["path"])
+        if p.get("chunks") and not (os.path.exists(dst) and (p.get("bytes") is None or os.path.getsize(dst) == p["bytes"])):
+            patterns.extend(p["chunks"])
+        else:
+            patterns.append(p["path"])
+    snapshot_download(repo, local_dir=a.dir, allow_patterns=patterns + ["moved-store.json"])
+    for p in parts:
+        chunks = p.get("chunks")
+        if not chunks:
+            continue
+        dst = os.path.join(a.dir, p["path"])
+        if os.path.exists(dst) and (p.get("bytes") is None or os.path.getsize(dst) == p["bytes"]):
+            continue
+        cpaths = [os.path.join(a.dir, c) for c in chunks]
+        if not all(os.path.exists(cp) for cp in cpaths):
+            continue
+        os.makedirs(os.path.dirname(dst) or ".", exist_ok=True)
+        tmp = dst + ".tmp"
+        with open(tmp, "wb") as out_f:
+            for cp in cpaths:
+                with open(cp, "rb") as in_f:
+                    while True:
+                        buf = in_f.read(16 * 1024 * 1024)
+                        if not buf:
+                            break
+                        out_f.write(buf)
+        os.replace(tmp, dst)
+        for cp in cpaths:
+            os.remove(cp)
     short = [p["path"] for p in parts if not os.path.exists(os.path.join(a.dir, p["path"])) or (p.get("bytes") is not None and os.path.getsize(os.path.join(a.dir, p["path"])) != p["bytes"])]
     if short:
         sys.exit("incomplete: " + ", ".join(short[:8]) + (" ..." if len(short) > 8 else "") + "\nrun the same command again")
