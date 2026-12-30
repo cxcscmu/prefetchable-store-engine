@@ -420,6 +420,7 @@ def load_hf_model_and_tok(
     trust_remote_code: bool = True,
     tok_subfolder: Optional[str] = None,
     experts_implementation: Optional[str] = None,
+    device_map_override: Optional[Any] = None,
 ) -> Tuple[Any, nn.Module]:
     """Shared HuggingFace model + tokenizer loader for qwen4_moe, inkling2_loop, and qwen4_exp."""
     if not use_kernels:
@@ -455,7 +456,7 @@ def load_hf_model_and_tok(
         try:
             from transformers.models.qwen4_moe.modeling_qwen4_moe import Qwen4MoeForCausalLM
 
-            dmap = build_qwen4_moe_device_map(tcfg, n_gpu)
+            dmap = device_map_override if device_map_override is not None else build_qwen4_moe_device_map(tcfg, n_gpu)
             kw: Dict[str, Any] = dict(
                 config=tcfg,
                 dtype=torch.bfloat16,
@@ -476,8 +477,8 @@ def load_hf_model_and_tok(
                 model_path,
                 config=tcfg,
                 dtype=torch.bfloat16,
-                device_map="auto" if n_gpu > 0 else "cpu",
-                max_memory=max_mem,
+                device_map=device_map_override if device_map_override is not None else ("auto" if n_gpu > 0 else "cpu"),
+                max_memory=None if device_map_override is not None else max_mem,
                 trust_remote_code=trust_remote_code,
             )
     elif family == "inkling2_loop":
@@ -491,8 +492,8 @@ def load_hf_model_and_tok(
         kw = dict(
             config=tcfg,
             dtype=torch.bfloat16,
-            device_map="auto" if n_gpu > 0 else "cpu",
-            max_memory=max_mem,
+            device_map=device_map_override if device_map_override is not None else ("auto" if n_gpu > 0 else "cpu"),
+            max_memory=None if device_map_override is not None else max_mem,
             trust_remote_code=trust_remote_code,
         )
         if not use_kernels:

@@ -34,6 +34,7 @@ from common_hf import (  # noqa: E402
     DMG2_MAGIC,
     FAMILIES,
     base_scores,
+    build_multidomain_corpus,
     find_router_modules,
     load_deepseek_v41,
     load_fineweb_edu_stream,
@@ -248,6 +249,8 @@ def train_real_hf_dmg2(args: argparse.Namespace) -> int:
         print(f"[sticky-dmg2] transformers required: {e}", file=sys.stderr)
         return 2
 
+    if torch.cuda.is_available():
+        torch.set_float32_matmul_precision("high")
     cfg_meta = FAMILIES[args.family]
     E, K, H, rule = cfg_meta["experts"], cfg_meta["topk"], cfg_meta["hidden"], cfg_meta["rule"]
     print(f"[sticky-dmg2] loading {args.model} ({args.family}: E={E}, H={H}, K={K}, rule={rule})", flush=True)
@@ -267,9 +270,26 @@ def train_real_hf_dmg2(args: argparse.Namespace) -> int:
         raise RuntimeError(f"no MoE router modules found in {args.model}")
     print(f"[sticky-dmg2] found {nl} MoE routers (first={routers[0][0]}, last={routers[-1][0]})", flush=True)
 
-    all_ids = load_fineweb_edu_stream(tok, args.n_train + args.n_test, args.seq_len)
-    train_ids = all_ids[: args.n_train]
-    test_ids = all_ids[args.n_train :]
+    if args.multidomain:
+        data_dir = args.data_dir or os.path.join(os.path.dirname(os.path.abspath(args.out or "sticky.bin")), f"dmg2_data_{args.family}")
+        n_held_per_part = max(8, (args.n_test + 4) // 5)
+        evals_dict, tr_all, _ = build_multidomain_corpus(
+            tok,
+            args.family,
+            data_dir=data_dir,
+            seq_len=args.seq_len,
+            train_tokens=max(args.n_train * args.seq_len, 2_000_000),
+            n_held=n_held_per_part,
+            seed=42,
+        )
+        train_ids = tr_all[: args.n_train].long()
+        ev_parts = [evals_dict[k][:n_held_per_part].long() for k in sorted(evals_dict.keys()) if len(evals_dict[k]) > 0]
+        test_ids = torch.cat(ev_parts, dim=0)[: args.n_test].long() if ev_parts else tr_all[args.n_train : args.n_train + args.n_test].long()
+        print(f"[sticky-dmg2] 5-domain corpus ready: train={tuple(train_ids.shape)} test={tuple(test_ids.shape)}", flush=True)
+    else:
+        all_ids = load_fineweb_edu_stream(tok, args.n_train + args.n_test, args.seq_len)
+        train_ids = all_ids[: args.n_train]
+        test_ids = all_ids[args.n_train :]
 
     # Capture per-layer pre-sticky router logits on train_ids (plus offload-safe router bias)
     train_lg: List[List[torch.Tensor]] = [[] for _ in range(nl)]
@@ -285,7 +305,7 @@ def train_real_hf_dmg2(args: argparse.Namespace) -> int:
                 else:
                     lg = output[0] if isinstance(output, tuple) else output
                 B, T = cur_shape
-                train_lg[idx].append(lg.detach().float().view(B, T, E).cpu())
+                train_lg[idx].append(lg.detach().to(torch.bfloat16).view(B, T, E).cpu())
                 if eb_list[idx] is None:
                     eb = getattr(module, "e_score_correction_bias", None)
                     if eb is None:
@@ -298,10 +318,12 @@ def train_real_hf_dmg2(args: argparse.Namespace) -> int:
         hooks.append(mod.register_forward_hook(make_cap(li)))
 
     with torch.inference_mode():
-        for b in range(0, args.n_train, args.batch_size):
-            batch = train_ids[b : b + args.batch_size].to(input_dev)
-            cur_shape[0], cur_shape[1] = batch.shape[0], batch.shape[1]
-            model_forward(batch)
+        amp_ctx = torch.amp.autocast("cuda", dtype=torch.bfloat16) if torch.cuda.is_available() else torch.no_grad()
+        with amp_ctx:
+            for b in range(0, args.n_train, args.batch_size):
+                batch = train_ids[b : b + args.batch_size].to(input_dev)
+                cur_shape[0], cur_shape[1] = batch.shape[0], batch.shape[1]
+                model_forward(batch)
     for h in hooks:
         h.remove()
     train_lg_cat = [torch.cat(train_lg[li], dim=0) for li in range(nl)]
@@ -383,7 +405,7 @@ def train_real_hf_dmg2(args: argparse.Namespace) -> int:
             eb_dev = eb_list[li].to(dev) if eb_list[li] is not None else None
             b_rows.append(
                 train_dmg2_layer(
-                    train_lg_cat[li].to(dev),
+                    train_lg_cat[li].float().to(dev),
                     K=K,
                     slots=slots,
                     rule=rule,
@@ -541,6 +563,8 @@ def main() -> int:
         action="store_true",
         help="Measure per-block KL sensitivity and concentrate DMG2 stickiness on KL-tolerant layers.",
     )
+    ap.add_argument("--multidomain", action="store_true", help="Use 5-domain corpus (wiki/web/chat/code/agent) instead of FineWeb-Edu only.")
+    ap.add_argument("--data-dir", default="", help="Optional cache directory for 5-domain corpus.")
     args = ap.parse_args()
 
     if args.tiny:

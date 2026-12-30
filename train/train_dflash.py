@@ -14,8 +14,10 @@ import argparse, json, os, struct, sys, time
 sys.modules.setdefault("fla", None)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import torch
+import torch.distributed as dist
 import torch.nn as nn
 import torch.nn.functional as F
+from torch.nn.parallel import DistributedDataParallel as DDP
 import common_hf as chf  # noqa: E402
 
 DMDF1_MAGIC = b"DMDF1"
@@ -98,8 +100,10 @@ class DFlashDrafter(nn.Module):
         union_logits = self.union_proj(h).view(B, block_len, self.n_moe, self.n_exp) if self.union_proj is not None else None
         return h, union_logits
 
-    def forward(self, anchor_emb: torch.Tensor, tapped_hs: list[torch.Tensor], block_len: int, lm_head: nn.Module):
+    def forward(self, anchor_emb: torch.Tensor, tapped_hs: list[torch.Tensor], block_len: int, lm_head: nn.Module = None):
         h, union_logits = self.forward_hidden(anchor_emb, tapped_hs, block_len)
+        if lm_head is None:
+            return h, union_logits
         logits = lm_head(h)
         return logits, union_logits
 
@@ -608,13 +612,14 @@ def _gather_windows(seq_idx, anc_idx, C: int, W: int, taps_seq, ids_seq, tgt_seq
 
 def eval_cached_tau(drafter, lm_w, emb_w, ev_pairs, C: int, W: int, ev_taps, ev_ids, ev_tgt):
     drafter.eval()
+    dev = lm_w.device
     acc_total, pos0_ok, pos1_ok, pos2_ok, n_blk = 0, 0, 0, 0, ev_pairs.size(0)
     with torch.no_grad(), torch.amp.autocast("cuda", dtype=torch.bfloat16):
         for i in range(0, n_blk, 32):
             p = ev_pairs[i:i + 32]
             t_cpu, aids, tg_cpu, _, _, _, _, _ = _gather_windows(p[:, 0], p[:, 1], C, W, ev_taps, ev_ids, ev_tgt)
-            t = t_cpu.to("cuda:0", dtype=torch.bfloat16)
-            e = emb_w[aids.to("cuda:0").long()].unsqueeze(1)
+            t = t_cpu.to(dev, dtype=torch.bfloat16)
+            e = emb_w[aids.to(dev).long()].unsqueeze(1)
             tg = tg_cpu.tolist()
             h, _ = drafter.forward_hidden(e, [t], W)
             pred = F.linear(h, lm_w).argmax(dim=-1).cpu().tolist()
@@ -678,7 +683,20 @@ class _DeepSeekDFlashTeacher(nn.Module):
 
 
 def train_hf(args):
-    print(f"Loading {args.model} ({args.family}) for DFlash training...", flush=True)
+    world = int(os.environ.get("WORLD_SIZE", "1"))
+    local_rank = int(os.environ.get("LOCAL_RANK", "0"))
+    rank = 0
+    if world > 1:
+        dist.init_process_group("nccl")
+        rank = dist.get_rank()
+        torch.cuda.set_device(local_rank)
+        dev = torch.device(f"cuda:{local_rank}")
+    else:
+        dev = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
+    if torch.cuda.is_available():
+        torch.set_float32_matmul_precision("high")
+    if rank == 0:
+        print(f"Loading {args.model} ({args.family}) for DFlash training (world={world})...", flush=True)
     if args.family == "deepseek_v41":
         bundle = chf.load_deepseek_v41(
             args.model,
@@ -689,7 +707,8 @@ def train_hf(args):
         tok = bundle.tok
         model = _DeepSeekDFlashTeacher(bundle)
     else:
-        tok, model = chf.load_hf_model_and_tok(args.family, args.model, use_kernels=False)
+        dmap_ov = {"": local_rank} if world > 1 else None
+        tok, model = chf.load_hf_model_and_tok(args.family, args.model, use_kernels=False, device_map_override=dmap_ov)
     cfg = model.config.text_config if hasattr(model.config, "text_config") else model.config
     H = cfg.hidden_size
     NH = min(16, cfg.num_attention_heads)
@@ -707,7 +726,7 @@ def train_hf(args):
             if n_exp > 0:
                 break
     n_moe = n_layers if (args.with_union and n_exp > 0) else 0
-    drafter = DFlashDrafter(H, NH, inter=inter, n_layers=args.layers, n_tap=len(tap_ids), n_moe=n_moe, n_exp=n_exp).to("cuda:0")
+    drafter = DFlashDrafter(H, NH, inter=inter, n_layers=args.layers, n_tap=len(tap_ids), n_moe=n_moe, n_exp=n_exp).to(dev)
     with torch.no_grad():
         res_scale = (2.0 * max(1, args.layers)) ** -0.5
         for blk in drafter.layers:
@@ -721,57 +740,83 @@ def train_hf(args):
             nw = chf.read_weight(base_m.norm, "weight").float()
             if nw.mean().item() < 0.5:
                 nw = 1.0 + nw
-            drafter.norm.weight.data.copy_(nw.to("cuda:0", dtype=torch.float32))
+            drafter.norm.weight.data.copy_(nw.to(dev, dtype=torch.float32))
             has_base_norm = True
     lm_head = model.get_output_embeddings()
-    lm_w = chf.read_weight(lm_head, "weight").to("cuda:0", dtype=torch.bfloat16)
-    emb_w = chf.read_weight(model.get_input_embeddings(), "weight").to("cuda:0", dtype=torch.bfloat16)
+    lm_w = chf.read_weight(lm_head, "weight").to(dev, dtype=torch.bfloat16)
+    emb_w = chf.read_weight(model.get_input_embeddings(), "weight").to(dev, dtype=torch.bfloat16)
     decay_params = [p for n, p in drafter.named_parameters() if p.ndim >= 2 and "emb" not in n]
     no_decay_params = [p for n, p in drafter.named_parameters() if p.ndim < 2 or "emb" in n]
-    opt = torch.optim.AdamW([
+    opt_groups = [
         {"params": decay_params, "weight_decay": 0.01},
         {"params": no_decay_params, "weight_decay": 0.0},
-    ], lr=args.lr)
+    ]
+    try:
+        opt = torch.optim.AdamW(opt_groups, lr=args.lr, fused=(dev.type == "cuda"))
+    except TypeError:
+        opt = torch.optim.AdamW(opt_groups, lr=args.lr)
 
     C, W, SEQ = 64, args.block, 512
     online_mode = args.online_tokens > 0
     tr_all_online = None
+    online_counts = torch.zeros(lm_w.size(0), dtype=torch.long)
     if online_mode:
         data_dir = args.data_dir or os.path.join(os.path.dirname(args.out) or ".", f"dflash_data_{args.family}")
-        evals_dict, tr_all_online, _ = chf.build_multidomain_corpus(
-            tok, args.family, data_dir=data_dir, seq_len=SEQ, train_tokens=args.online_tokens, n_held=16, seed=42
-        )
+        if world > 1:
+            if rank == 0:
+                evals_dict, tr_all_online, _ = chf.build_multidomain_corpus(
+                    tok, args.family, data_dir=data_dir, seq_len=SEQ, train_tokens=args.online_tokens, n_held=16, seed=42
+                )
+            dist.barrier()
+            if rank != 0:
+                evals_dict, tr_all_online, _ = chf.build_multidomain_corpus(
+                    tok, args.family, data_dir=data_dir, seq_len=SEQ, train_tokens=args.online_tokens, n_held=16, seed=42,
+                    readonly_data_dir=True,
+                )
+        else:
+            evals_dict, tr_all_online, _ = chf.build_multidomain_corpus(
+                tok, args.family, data_dir=data_dir, seq_len=SEQ, train_tokens=args.online_tokens, n_held=16, seed=42
+            )
+        flat_all = tr_all_online.reshape(-1).long()
+        online_counts += torch.bincount(flat_all[flat_all < lm_w.size(0)], minlength=lm_w.size(0))
         eval_s = []
         for p_name, p_ten in evals_dict.items():
             for row in p_ten[:16].tolist():
                 eval_s.append([int(x) for x in row])
         train_s = [list(map(int, r)) for r in tr_all_online[:min(64, len(tr_all_online))].tolist()]
-        print(f"Online 5-domain corpus ready: train_windows={len(tr_all_online)} ({len(tr_all_online)*SEQ:,} tokens), eval_seqs={len(eval_s)}", flush=True)
+        if world > 1:
+            tr_all_online = tr_all_online[rank::world]
+        if rank == 0:
+            print(f"Online 5-domain corpus ready: rank_windows={len(tr_all_online)} ({len(tr_all_online)*SEQ*world:,} total tokens), eval_seqs={len(eval_s)}", flush=True)
     else:
         n_tr_seqs = args.train_seqs if args.train_seqs > 0 else max(64, (args.train_windows + 15) // 16)
         n_ev_seqs = args.eval_seqs if args.eval_seqs > 0 else max(8, (args.eval_windows + 3) // 4)
         train_s, eval_s = build_multidomain_sequences(tok, SEQ, n_tr_seqs, n_ev_seqs, args.data_pt, args.wikitext)
     tr_prompts = build_rollout_prompts(tok, train_s, args.rollout_seqs, args.rollout_prompt_len, is_eval=False)
     ev_prompts = build_rollout_prompts(tok, eval_s, args.eval_rollout_seqs, args.rollout_prompt_len, is_eval=True)
+    tr_prompts_rank = tr_prompts[rank::world] if world > 1 else tr_prompts
+    ev_prompts_rank = ev_prompts if rank == 0 else []
     t_gen0 = time.time()
-    roll_tr_s = generate_onpolicy_rollouts(model, tok, tr_prompts, new_tokens=args.rollout_new_tokens, batch_size=args.gen_batch)
-    roll_ev_s = generate_onpolicy_rollouts(model, tok, ev_prompts, new_tokens=args.rollout_new_tokens, batch_size=args.gen_batch)
-    print(f"On-policy rollouts ready in {time.time()-t_gen0:.1f}s: train={len(roll_tr_s)} eval={len(roll_ev_s)} "
-          f"(len={len(roll_tr_s[0]) if roll_tr_s else 0})", flush=True)
-    print(f"Precomputing teacher cache: roll_tr={len(roll_tr_s)} wiki_tr={len(train_s)} roll_ev={len(roll_ev_s)} "
-          f"wiki_ev={len(eval_s)} H={H} L={args.layers} taps={tap_ids} union={n_moe}x{n_exp}...", flush=True)
+    roll_tr_s = generate_onpolicy_rollouts(model, tok, tr_prompts_rank, new_tokens=args.rollout_new_tokens, batch_size=args.gen_batch)
+    roll_ev_s = generate_onpolicy_rollouts(model, tok, ev_prompts_rank, new_tokens=args.rollout_new_tokens, batch_size=args.gen_batch)
+    if rank == 0:
+        print(f"On-policy rollouts ready in {time.time()-t_gen0:.1f}s: rank_train={len(roll_tr_s)} eval={len(roll_ev_s)} "
+              f"(len={len(roll_tr_s[0]) if roll_tr_s else 0})", flush=True)
+        print(f"Precomputing teacher cache: roll_tr={len(roll_tr_s)} wiki_tr={len(train_s)} roll_ev={len(roll_ev_s)} "
+              f"wiki_ev={len(eval_s)} H={H} L={args.layers} taps={tap_ids} union={n_moe}x{n_exp}...", flush=True)
     t0 = time.time()
     topk_u = getattr(cfg, "num_experts_per_tok", 8)
     pb = max(1, args.precompute_batch_size)
     tr_wiki = precompute_teacher_seqs(model, train_s, tap_ids, batch_size=pb, with_union=args.with_union,
                                       n_moe=n_moe, n_exp=n_exp, topk=topk_u, soft_k=32, hidden_size=H)
-    ev_wiki = precompute_teacher_seqs(model, eval_s, tap_ids, batch_size=pb, with_union=False, soft_k=32, hidden_size=H)
+    ev_wiki = precompute_teacher_seqs(model, eval_s, tap_ids, batch_size=pb, with_union=False, soft_k=32, hidden_size=H) if rank == 0 else (None,)*7
     tr_roll = precompute_teacher_seqs(model, roll_tr_s, tap_ids, batch_size=pb, with_union=args.with_union,
                                       n_moe=n_moe, n_exp=n_exp, topk=topk_u, soft_k=32, hidden_size=H)
-    ev_roll = precompute_teacher_seqs(model, roll_ev_s, tap_ids, batch_size=pb, with_union=False, soft_k=32, hidden_size=H)
+    ev_roll = precompute_teacher_seqs(model, roll_ev_s, tap_ids, batch_size=pb, with_union=False, soft_k=32, hidden_size=H) if rank == 0 else (None,)*7
     tr_taps, tr_ids, tr_tgt, tr_th, tr_tkid, tr_tklp, tr_rout = tr_wiki
     ev_taps, ev_ids, ev_tgt, ev_th, _, _, _ = ev_wiki
-    print(f"Teacher cache ready in {time.time()-t0:.1f}s (wiki={tr_taps.shape}, roll={tr_roll[0].shape if tr_roll[0] is not None else None})", flush=True)
+    if rank == 0:
+        print(f"Teacher cache ready in {time.time()-t0:.1f}s (wiki={tr_taps.shape}, roll={tr_roll[0].shape if tr_roll[0] is not None else None})", flush=True)
     if not online_mode:
         del model
         import gc
@@ -779,15 +824,16 @@ def train_hf(args):
         torch.cuda.empty_cache()
 
     with torch.no_grad():
-        th_lg = F.linear(ev_th[:2, :32].to("cuda:0", dtype=torch.bfloat16), lm_w).argmax(-1).cpu()
-        match = float((th_lg == ev_tgt[:2, :32]).float().mean().item())
-        rms_th = float(ev_th.float().pow(2).mean().sqrt().item())
+        th_ref = ev_th if rank == 0 else tr_th
+        tgt_ref = ev_tgt if rank == 0 else tr_tgt
+        th_lg = F.linear(th_ref[:2, :32].to(dev, dtype=torch.bfloat16), lm_w).argmax(-1).cpu()
+        match = float((th_lg == tgt_ref[:2, :32]).float().mean().item())
+        rms_th = float(th_ref.float().pow(2).mean().sqrt().item())
         if not has_base_norm:
             drafter.norm.weight.data.fill_(max(0.5, rms_th))
-        print(f"Teacher head sanity check: lm_head(th)==tgt match={match:.4f} rms_th={rms_th:.3f} (norm_from_base={has_base_norm})", flush=True)
         sub = (tr_roll[0] if tr_roll[0] is not None else tr_taps)[:min(64, tr_taps.size(0))].float()
         drafter.tap_proj.weight.data.zero_()
-        eye = torch.eye(H, device="cuda:0", dtype=torch.float32)
+        eye = torch.eye(H, device=dev, dtype=torch.float32)
         n_tap = len(tap_ids)
         rms_list = []
         for ti in range(n_tap):
@@ -796,23 +842,31 @@ def train_hf(args):
             rms_list.append(rms)
             scale = (1.0 if n_tap == 1 else (0.8 if ti == n_tap - 1 else 0.05)) / max(rms, 1e-3)
             drafter.tap_proj.weight.data[:, ti * H:(ti + 1) * H].copy_(eye * scale)
-        print(f"RMS-balanced tap_proj init: rms={[round(r, 4) for r in rms_list]}", flush=True)
+        if rank == 0:
+            print(f"Teacher head sanity check: lm_head(th)==tgt match={match:.4f} rms_th={rms_th:.3f} (norm_from_base={has_base_norm})", flush=True)
+            print(f"RMS-balanced tap_proj init: rms={[round(r, 4) for r in rms_list]}", flush=True)
 
-    g_ev = torch.Generator().manual_seed(1234)
-    ev_n = 256
-    ev_wiki_pairs = torch.stack([
-        torch.randint(0, ev_taps.size(0), (ev_n,), generator=g_ev),
-        torch.randint(C, SEQ - W + 1, (ev_n,), generator=g_ev),
-    ], dim=1)
-    has_roll_ev = ev_roll[0] is not None and ev_roll[0].size(1) > C + W
-    if has_roll_ev:
-        r_seq_len = ev_roll[0].size(1)
-        ev_roll_pairs = torch.stack([
-            torch.randint(0, ev_roll[0].size(0), (ev_n,), generator=g_ev),
-            torch.randint(max(C, args.rollout_prompt_len), r_seq_len - W + 1, (ev_n,), generator=g_ev),
+    drafter_run = DDP(drafter, device_ids=[local_rank]) if world > 1 else (torch.compile(drafter) if getattr(args, "compile", False) else drafter)
+
+    ev_wiki_pairs = None
+    ev_roll_pairs = None
+    has_roll_ev = False
+    if rank == 0:
+        g_ev = torch.Generator().manual_seed(1234)
+        ev_n = 256
+        ev_wiki_pairs = torch.stack([
+            torch.randint(0, ev_taps.size(0), (ev_n,), generator=g_ev),
+            torch.randint(C, SEQ - W + 1, (ev_n,), generator=g_ev),
         ], dim=1)
-    else:
-        ev_roll_pairs = ev_wiki_pairs
+        has_roll_ev = ev_roll[0] is not None and ev_roll[0].size(1) > C + W
+        if has_roll_ev:
+            r_seq_len = ev_roll[0].size(1)
+            ev_roll_pairs = torch.stack([
+                torch.randint(0, ev_roll[0].size(0), (ev_n,), generator=g_ev),
+                torch.randint(max(C, args.rollout_prompt_len), r_seq_len - W + 1, (ev_n,), generator=g_ev),
+            ], dim=1)
+        else:
+            ev_roll_pairs = ev_wiki_pairs
 
     total_steps = args.steps if args.steps > 0 else max(500, args.epochs * max(1, (len(train_s) * 16) // args.batch_size))
     if online_mode and args.steps <= 0:
@@ -841,14 +895,10 @@ def train_hf(args):
     online_chunk_seqs = max(pb, 8)
     online_steps_per_chunk = max(16, (online_chunk_seqs * 64) // bs)
     online_cache = tr_wiki
-    online_counts = torch.zeros(lm_w.size(0), dtype=torch.long)
-    if online_mode:
-        flat_all = tr_all_online.reshape(-1).long()
-        online_counts += torch.bincount(flat_all[flat_all < lm_w.size(0)], minlength=lm_w.size(0))
     for step in range(1, total_steps + 1):
         if online_mode and (step - 1) % online_steps_per_chunk == 0:
             if online_cursor >= len(tr_all_online):
-                perm_on = torch.randperm(len(tr_all_online), generator=torch.Generator().manual_seed(step))
+                perm_on = torch.randperm(len(tr_all_online), generator=torch.Generator().manual_seed(step + rank * 997))
                 tr_all_online = tr_all_online[perm_on]
                 online_cursor = 0
             end_c = min(len(tr_all_online), online_cursor + online_chunk_seqs)
@@ -858,7 +908,7 @@ def train_hf(args):
                 model, chunk_seqs, tap_ids, batch_size=pb, with_union=args.with_union,
                 n_moe=n_moe, n_exp=n_exp, topk=topk_u, soft_k=32, hidden_size=H
             )
-        drafter.train()
+        drafter_run.train()
         use_roll = has_roll_tr and (step % 3 == 0 if online_mode else step % 2 == 0)
         src = tr_roll if use_roll else (online_cache if online_mode else tr_wiki)
         s_taps, s_ids, s_tgt, s_th, s_tkid, s_tklp, s_rout = src
@@ -869,28 +919,28 @@ def train_hf(args):
         if step % 10 < 3:
             s_ctx = rng_s.randint(16, C)
             t_cpu = t_cpu[:, -s_ctx:, :]
-        t = t_cpu.to("cuda:0", dtype=torch.bfloat16)
-        e = emb_w[aids.to("cuda:0").long()].unsqueeze(1)
-        tg = tg_cpu.to("cuda:0")
-        th = th_cpu.to("cuda:0", dtype=torch.float32) if th_cpu is not None else None
-        tkid = tkid_cpu.to("cuda:0")
-        tklp = tklp_cpu.to("cuda:0", dtype=torch.float32)
-        um = um_cpu.to("cuda:0") if um_cpu is not None else None
-        pm = None if use_roll else pm_cpu.to("cuda:0")
+        t = t_cpu.to(dev, dtype=torch.bfloat16)
+        e = emb_w[aids.to(dev).long()].unsqueeze(1)
+        tg = tg_cpu.to(dev)
+        th = th_cpu.to(dev, dtype=torch.float32) if th_cpu is not None else None
+        tkid = tkid_cpu.to(dev)
+        tklp = tklp_cpu.to(dev, dtype=torch.float32)
+        um = um_cpu.to(dev) if um_cpu is not None else None
+        pm = None if use_roll else pm_cpu.to(dev)
         opt.zero_grad()
         with torch.amp.autocast("cuda", dtype=torch.bfloat16):
-            h, ulg = drafter.forward_hidden(e, [t], W)
+            h, ulg = drafter_run(e, [t], W)
             lg = F.linear(h, lm_w)
         loss, _, _ = dflash_loss(lg.float(), tg, union_logits=ulg.float() if ulg is not None else None,
                                  target_union_mask=um, alpha_router=0.1, draft_h=h.float(), target_h=th,
                                  alpha_h=0.2 if th is not None else 0.0, topk_ids=tkid, topk_lp=tklp,
                                  pos_mask=pm)
         loss.backward()
-        torch.nn.utils.clip_grad_norm_(drafter.parameters(), 1.0)
+        torch.nn.utils.clip_grad_norm_(drafter_run.parameters(), 1.0)
         opt.step()
         sched.step()
         running_loss += loss.item()
-        if step % 500 == 0 or step == total_steps:
+        if (step % 500 == 0 or step == total_steps) and rank == 0:
             tr_acc0 = float((lg[:, 0].argmax(-1) == tg[:, 0]).float().mean().item())
             if has_roll_ev:
                 r_tau, r_acc0, r_acc1, r_acc2 = eval_cached_tau(drafter, lm_w, emb_w, ev_roll_pairs, C, W, ev_roll[0], ev_roll[1], ev_roll[2])
@@ -909,41 +959,45 @@ def train_hf(args):
                   f"roll_tau={r_tau:.2f}/{W} ({r_acc0:.3f}/{r_acc1:.3f}/{r_acc2:.3f}) "
                   f"wiki_tau={w_tau:.2f}/{W} ({w_acc0:.3f}/{w_acc1:.3f}/{w_acc2:.3f}) ({time.time()-t1:.1f}s)", flush=True)
 
-    if best_state is not None:
-        drafter.load_state_dict({k: v.to("cuda:0") for k, v in best_state.items()})
-        print(f"Restored best blended_tau={best_tau:.2f}/{W} checkpoint for export", flush=True)
-        torch.save({"state_dict": best_state, "tap_ids": tap_ids, "block": W, "best_tau": best_tau}, args.out + ".pt")
+    if rank == 0:
+        if best_state is not None:
+            drafter.load_state_dict({k: v.to(dev) for k, v in best_state.items()})
+            print(f"Restored best blended_tau={best_tau:.2f}/{W} checkpoint for export", flush=True)
+            torch.save({"state_dict": best_state, "tap_ids": tap_ids, "block": W, "best_tau": best_tau}, args.out + ".pt")
 
-    if has_roll_ev:
-        final_tau, final_acc0, final_acc1, final_acc2 = eval_cached_tau(drafter, lm_w, emb_w, ev_roll_pairs, C, W, ev_roll[0], ev_roll[1], ev_roll[2])
-        final_w_tau, final_wiki_acc0, _, _ = eval_cached_tau(drafter, lm_w, emb_w, ev_wiki_pairs, C, W, ev_taps, ev_ids, ev_tgt)
-    else:
-        final_tau, final_acc0, final_acc1, final_acc2 = eval_cached_tau(drafter, lm_w, emb_w, ev_wiki_pairs, C, W, ev_taps, ev_ids, ev_tgt)
-        final_w_tau, final_wiki_acc0 = final_tau, final_acc0
-    shortlist_ids = None
-    if args.shortlist_vocab > 0 and args.shortlist_vocab < lm_w.size(0):
-        if online_mode:
-            counts = online_counts.clone()
-            if roll_tr_s:
-                r_toks = torch.cat([torch.as_tensor(t, dtype=torch.long).reshape(-1) for t in roll_tr_s])
-                counts += torch.bincount(r_toks[r_toks < lm_w.size(0)], minlength=lm_w.size(0))
+        if has_roll_ev:
+            final_tau, final_acc0, final_acc1, final_acc2 = eval_cached_tau(drafter, lm_w, emb_w, ev_roll_pairs, C, W, ev_roll[0], ev_roll[1], ev_roll[2])
+            final_w_tau, final_wiki_acc0, _, _ = eval_cached_tau(drafter, lm_w, emb_w, ev_wiki_pairs, C, W, ev_taps, ev_ids, ev_tgt)
         else:
-            all_toks = torch.cat([torch.as_tensor(t, dtype=torch.long).reshape(-1) for t in (train_s + roll_tr_s)])
-            counts = torch.bincount(all_toks[all_toks < lm_w.size(0)], minlength=lm_w.size(0))
-        shortlist_ids = torch.topk(counts, k=args.shortlist_vocab).indices.tolist()
-        print(f"Computed frequency shortlist: V_short={len(shortlist_ids)}/{lm_w.size(0)} "
-              f"(coverage={counts[shortlist_ids].sum().item()/max(1, counts.sum().item()):.4f}) "
-              f"top15={[tok.decode([tid]) for tid in shortlist_ids[:15]]}", flush=True)
-    export_dmdf1(drafter, tap_ids, W, args.out, with_union=args.with_union, shortlist_ids=shortlist_ids)
-    print(f"EXPORTED DMDF1 {args.out} ({os.path.getsize(args.out)} B) final_tau={final_tau:.2f}/{W} "
-          f"acc@0={final_acc0:.3f} acc@1={final_acc1:.3f} acc@2={final_acc2:.3f} wiki_acc@0={final_wiki_acc0:.3f}", flush=True)
-    if args.json_out:
-        with open(args.json_out, "w") as f:
-            json.dump({"family": args.family, "model": args.model, "hidden": H, "heads": NH, "inter": inter,
-                       "layers": args.layers, "block": W, "tap_ids": tap_ids, "with_union": bool(args.with_union and n_moe > 0),
-                       "n_moe": n_moe, "n_exp": n_exp, "final_tau": round(final_tau, 3),
-                       "acc0": round(final_acc0, 4), "acc1": round(final_acc1, 4), "acc2": round(final_acc2, 4),
-                       "bytes": os.path.getsize(args.out)}, f, indent=2)
+            final_tau, final_acc0, final_acc1, final_acc2 = eval_cached_tau(drafter, lm_w, emb_w, ev_wiki_pairs, C, W, ev_taps, ev_ids, ev_tgt)
+            final_w_tau, final_wiki_acc0 = final_tau, final_acc0
+        shortlist_ids = None
+        if args.shortlist_vocab > 0 and args.shortlist_vocab < lm_w.size(0):
+            if online_mode:
+                counts = online_counts.clone()
+                if roll_tr_s:
+                    r_toks = torch.cat([torch.as_tensor(t, dtype=torch.long).reshape(-1) for t in roll_tr_s])
+                    counts += torch.bincount(r_toks[r_toks < lm_w.size(0)], minlength=lm_w.size(0))
+            else:
+                all_toks = torch.cat([torch.as_tensor(t, dtype=torch.long).reshape(-1) for t in (train_s + roll_tr_s)])
+                counts = torch.bincount(all_toks[all_toks < lm_w.size(0)], minlength=lm_w.size(0))
+            shortlist_ids = torch.topk(counts, k=args.shortlist_vocab).indices.tolist()
+            print(f"Computed frequency shortlist: V_short={len(shortlist_ids)}/{lm_w.size(0)} "
+                  f"(coverage={counts[shortlist_ids].sum().item()/max(1, counts.sum().item()):.4f}) "
+                  f"top15={[tok.decode([tid]) for tid in shortlist_ids[:15]]}", flush=True)
+        export_dmdf1(drafter, tap_ids, W, args.out, with_union=args.with_union, shortlist_ids=shortlist_ids)
+        print(f"EXPORTED DMDF1 {args.out} ({os.path.getsize(args.out)} B) final_tau={final_tau:.2f}/{W} "
+              f"acc@0={final_acc0:.3f} acc@1={final_acc1:.3f} acc@2={final_acc2:.3f} wiki_acc@0={final_wiki_acc0:.3f}", flush=True)
+        if args.json_out:
+            with open(args.json_out, "w") as f:
+                json.dump({"family": args.family, "model": args.model, "hidden": H, "heads": NH, "inter": inter,
+                           "layers": args.layers, "block": W, "tap_ids": tap_ids, "with_union": bool(args.with_union and n_moe > 0),
+                           "n_moe": n_moe, "n_exp": n_exp, "final_tau": round(final_tau, 3),
+                           "acc0": round(final_acc0, 4), "acc1": round(final_acc1, 4), "acc2": round(final_acc2, 4),
+                           "bytes": os.path.getsize(args.out)}, f, indent=2)
+    if world > 1:
+        dist.barrier()
+        dist.destroy_process_group()
 
 
 def main():
@@ -977,6 +1031,7 @@ def main():
     ap.add_argument("--shortlist-vocab", type=int, default=32768)
     ap.add_argument("--online-tokens", type=int, default=0)
     ap.add_argument("--data-dir", default="")
+    ap.add_argument("--compile", action="store_true")
     ap.add_argument("--lr", type=float, default=8e-4)
     args = ap.parse_args()
     if args.tiny:
