@@ -706,6 +706,7 @@ def train_hf(args):
             blk.o.weight.data.mul_(res_scale)
             blk.d.weight.data.mul_(res_scale)
 
+    has_base_norm = False
     with torch.no_grad():
         base_m = getattr(model, "model", model)
         if hasattr(base_m, "norm") and hasattr(base_m.norm, "weight") and base_m.norm.weight.shape == drafter.norm.weight.shape:
@@ -713,15 +714,35 @@ def train_hf(args):
             if nw.mean().item() < 0.5:
                 nw = 1.0 + nw
             drafter.norm.weight.data.copy_(nw.to("cuda:0", dtype=torch.float32))
+            has_base_norm = True
     lm_head = model.get_output_embeddings()
     lm_w = chf.read_weight(lm_head, "weight").to("cuda:0", dtype=torch.bfloat16)
     emb_w = chf.read_weight(model.get_input_embeddings(), "weight").to("cuda:0", dtype=torch.bfloat16)
-    opt = torch.optim.AdamW(drafter.parameters(), lr=args.lr, weight_decay=0.01)
+    decay_params = [p for n, p in drafter.named_parameters() if p.ndim >= 2 and "emb" not in n]
+    no_decay_params = [p for n, p in drafter.named_parameters() if p.ndim < 2 or "emb" in n]
+    opt = torch.optim.AdamW([
+        {"params": decay_params, "weight_decay": 0.01},
+        {"params": no_decay_params, "weight_decay": 0.0},
+    ], lr=args.lr)
 
     C, W, SEQ = 64, args.block, 512
-    n_tr_seqs = args.train_seqs if args.train_seqs > 0 else max(64, (args.train_windows + 15) // 16)
-    n_ev_seqs = args.eval_seqs if args.eval_seqs > 0 else max(8, (args.eval_windows + 3) // 4)
-    train_s, eval_s = build_multidomain_sequences(tok, SEQ, n_tr_seqs, n_ev_seqs, args.data_pt, args.wikitext)
+    online_mode = args.online_tokens > 0
+    tr_all_online = None
+    if online_mode:
+        data_dir = args.data_dir or os.path.join(os.path.dirname(args.out) or ".", f"dflash_data_{args.family}")
+        evals_dict, tr_all_online, _ = chf.build_multidomain_corpus(
+            tok, args.family, data_dir=data_dir, seq_len=SEQ, train_tokens=args.online_tokens, n_held=16, seed=42
+        )
+        eval_s = []
+        for p_name, p_ten in evals_dict.items():
+            for row in p_ten[:16].tolist():
+                eval_s.append([int(x) for x in row])
+        train_s = [list(map(int, r)) for r in tr_all_online[:min(64, len(tr_all_online))].tolist()]
+        print(f"Online 5-domain corpus ready: train_windows={len(tr_all_online)} ({len(tr_all_online)*SEQ:,} tokens), eval_seqs={len(eval_s)}", flush=True)
+    else:
+        n_tr_seqs = args.train_seqs if args.train_seqs > 0 else max(64, (args.train_windows + 15) // 16)
+        n_ev_seqs = args.eval_seqs if args.eval_seqs > 0 else max(8, (args.eval_windows + 3) // 4)
+        train_s, eval_s = build_multidomain_sequences(tok, SEQ, n_tr_seqs, n_ev_seqs, args.data_pt, args.wikitext)
     tr_prompts = build_rollout_prompts(tok, train_s, args.rollout_seqs, args.rollout_prompt_len, is_eval=False)
     ev_prompts = build_rollout_prompts(tok, eval_s, args.eval_rollout_seqs, args.rollout_prompt_len, is_eval=True)
     t_gen0 = time.time()
@@ -743,15 +764,19 @@ def train_hf(args):
     tr_taps, tr_ids, tr_tgt, tr_th, tr_tkid, tr_tklp, tr_rout = tr_wiki
     ev_taps, ev_ids, ev_tgt, ev_th, _, _, _ = ev_wiki
     print(f"Teacher cache ready in {time.time()-t0:.1f}s (wiki={tr_taps.shape}, roll={tr_roll[0].shape if tr_roll[0] is not None else None})", flush=True)
-    del model
-    import gc
-    gc.collect()
-    torch.cuda.empty_cache()
+    if not online_mode:
+        del model
+        import gc
+        gc.collect()
+        torch.cuda.empty_cache()
 
     with torch.no_grad():
         th_lg = F.linear(ev_th[:2, :32].to("cuda:0", dtype=torch.bfloat16), lm_w).argmax(-1).cpu()
         match = float((th_lg == ev_tgt[:2, :32]).float().mean().item())
-        print(f"Teacher head sanity check: lm_head(th)==tgt match={match:.4f}", flush=True)
+        rms_th = float(ev_th.float().pow(2).mean().sqrt().item())
+        if not has_base_norm:
+            drafter.norm.weight.data.fill_(max(0.5, rms_th))
+        print(f"Teacher head sanity check: lm_head(th)==tgt match={match:.4f} rms_th={rms_th:.3f} (norm_from_base={has_base_norm})", flush=True)
         sub = (tr_roll[0] if tr_roll[0] is not None else tr_taps)[:min(64, tr_taps.size(0))].float()
         drafter.tap_proj.weight.data.zero_()
         eye = torch.eye(H, device="cuda:0", dtype=torch.float32)
@@ -782,6 +807,8 @@ def train_hf(args):
         ev_roll_pairs = ev_wiki_pairs
 
     total_steps = args.steps if args.steps > 0 else max(500, args.epochs * max(1, (len(train_s) * 16) // args.batch_size))
+    if online_mode and args.steps <= 0:
+        total_steps = max(2000, (len(tr_all_online) * 4))
     warmup_steps = max(100, int(0.04 * total_steps))
     min_lr_ratio = 2e-5 / max(args.lr, 1e-6)
     def lr_lambda(st):
@@ -802,10 +829,30 @@ def train_hf(args):
     best_state = None
     import random
     rng_s = random.Random(7)
+    online_cursor = 0
+    online_chunk_seqs = max(pb, 8)
+    online_steps_per_chunk = max(4, (online_chunk_seqs * 16) // bs)
+    online_cache = tr_wiki
+    online_counts = torch.zeros(lm_w.size(0), dtype=torch.long)
+    if online_mode:
+        flat_all = tr_all_online.reshape(-1).long()
+        online_counts += torch.bincount(flat_all[flat_all < lm_w.size(0)], minlength=lm_w.size(0))
     for step in range(1, total_steps + 1):
+        if online_mode and (step - 1) % online_steps_per_chunk == 0:
+            if online_cursor >= len(tr_all_online):
+                perm_on = torch.randperm(len(tr_all_online), generator=torch.Generator().manual_seed(step))
+                tr_all_online = tr_all_online[perm_on]
+                online_cursor = 0
+            end_c = min(len(tr_all_online), online_cursor + online_chunk_seqs)
+            chunk_seqs = [[int(x) for x in r] for r in tr_all_online[online_cursor:end_c].tolist()]
+            online_cursor = end_c
+            online_cache = precompute_teacher_seqs(
+                model, chunk_seqs, tap_ids, batch_size=pb, with_union=args.with_union,
+                n_moe=n_moe, n_exp=n_exp, topk=topk_u, soft_k=32, hidden_size=H
+            )
         drafter.train()
-        use_roll = has_roll_tr and (step % 2 == 0)
-        src = tr_roll if use_roll else tr_wiki
+        use_roll = has_roll_tr and (step % 3 == 0 if online_mode else step % 2 == 0)
+        src = tr_roll if use_roll else (online_cache if online_mode else tr_wiki)
         s_taps, s_ids, s_tgt, s_th, s_tkid, s_tklp, s_rout = src
         si = torch.randint(0, s_taps.size(0), (bs,))
         ai = torch.randint(tr_roll_lo if use_roll else C, (tr_roll_seq_len if use_roll else SEQ) - W + 1, (bs,))
@@ -865,8 +912,14 @@ def train_hf(args):
         final_w_tau, final_wiki_acc0 = final_tau, final_acc0
     shortlist_ids = None
     if args.shortlist_vocab > 0 and args.shortlist_vocab < lm_w.size(0):
-        all_toks = torch.cat([torch.as_tensor(t, dtype=torch.long).reshape(-1) for t in (train_s + roll_tr_s)])
-        counts = torch.bincount(all_toks, minlength=lm_w.size(0))
+        if online_mode:
+            counts = online_counts.clone()
+            if roll_tr_s:
+                r_toks = torch.cat([torch.as_tensor(t, dtype=torch.long).reshape(-1) for t in roll_tr_s])
+                counts += torch.bincount(r_toks[r_toks < lm_w.size(0)], minlength=lm_w.size(0))
+        else:
+            all_toks = torch.cat([torch.as_tensor(t, dtype=torch.long).reshape(-1) for t in (train_s + roll_tr_s)])
+            counts = torch.bincount(all_toks[all_toks < lm_w.size(0)], minlength=lm_w.size(0))
         shortlist_ids = torch.topk(counts, k=args.shortlist_vocab).indices.tolist()
         print(f"Computed frequency shortlist: V_short={len(shortlist_ids)}/{lm_w.size(0)} "
               f"(coverage={counts[shortlist_ids].sum().item()/max(1, counts.sum().item()):.4f}) "
@@ -912,6 +965,8 @@ def main():
     ap.add_argument("--eval-windows", type=int, default=0)
     ap.add_argument("--taps", default="5", choices=["final", "5"])
     ap.add_argument("--shortlist-vocab", type=int, default=32768)
+    ap.add_argument("--online-tokens", type=int, default=0)
+    ap.add_argument("--data-dir", default="")
     ap.add_argument("--lr", type=float, default=8e-4)
     args = ap.parse_args()
     if args.tiny:

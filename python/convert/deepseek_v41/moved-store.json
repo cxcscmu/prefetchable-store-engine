@@ -1,348 +1,657 @@
 {
-  "format": "moved-store",
-  "format_version": "1.0",
-  "family": "deepseek_v41",
-  "name": "DeepSeek-V4.1-Flash-prefetchable-store",
-  "source": {
-    "repo": "deepseek-ai/DeepSeek-V4.1-Flash",
-    "revision": null,
-    "license": null,
-    "license_file": "LICENSE"
+ "format": "moved-store",
+ "format_version": "1.0",
+ "family": "deepseek_v41",
+ "name": "DeepSeek-V4.1-Flash-prefetchable-store",
+ "source": {
+  "repo": "deepseek-ai/DeepSeek-V4.1-Flash",
+  "revision": null,
+  "license": null,
+  "license_file": "LICENSE"
+ },
+ "converter": {
+  "code": "python/convert/deepseek_v41/convert.py (the MXFP4 store, the Engram FP8 rows, the resident file and embeddings.safetensors)",
+  "commit": null,
+  "sha256": null,
+  "date": null,
+  "expert_bits": 4
+ },
+ "complete": true,
+ "parts": [
+  {
+   "path": "LICENSE",
+   "bytes": 1084,
+   "sha256": "f2c6c602815669d292889e5be8c802f2ed950653b77999b1584e8e6aed25d040",
+   "role": "license",
+   "precision": "text"
   },
-  "converter": {
-    "code": "python/convert/deepseek_v41/convert.py (the MXFP4 store, the Engram FP8 rows, the resident file and embeddings.safetensors)",
-    "commit": null,
-    "sha256": null,
-    "date": null,
-    "expert_bits": 4
+  {
+   "path": "README.md",
+   "bytes": 13110,
+   "sha256": "347c9db4e5506acb531cbc3b724407ab88e9af8781679152f0823d7bac16d251",
+   "role": "card",
+   "precision": "text"
   },
-  "complete": false,
-  "parts": [
-    {
-      "path": "LICENSE",
-      "bytes": null,
-      "sha256": null,
-      "role": "license",
-      "precision": "text"
-    },
-    {
-      "path": "README.md",
-      "bytes": null,
-      "sha256": null,
-      "role": "card",
-      "precision": "text"
-    },
-    {
-      "path": "config.json",
-      "bytes": null,
-      "sha256": null,
-      "role": "config",
-      "precision": "text"
-    },
-    {
-      "path": "tokenizer.json",
-      "bytes": null,
-      "sha256": null,
-      "role": "tokenizer",
-      "precision": "text"
-    },
-    {
-      "path": "tokenizer_config.json",
-      "bytes": null,
-      "sha256": null,
-      "role": "tokenizer",
-      "precision": "text"
-    },
-    {
-      "path": "embeddings.safetensors",
-      "bytes": null,
-      "sha256": null,
-      "role": "embeddings",
-      "precision": "bf16"
-    },
-    {
-      "path": "dmeng_resident.bin",
-      "bytes": null,
-      "sha256": null,
-      "role": "resident",
-      "precision": "8-bit"
-    },
-    {
-      "path": "store/layer_{L:02d}.bin",
-      "bytes": null,
-      "sha256": null,
-      "role": "experts",
-      "precision": "mxfp4_g32",
-      "count": 40
-    },
-    {
-      "path": "engram/layer_{L:02d}.rows",
-      "bytes": null,
-      "sha256": null,
-      "role": "engram",
-      "precision": "fp8_e4m3_rows"
-    },
-    {
-      "path": "engram/layer_{L:02d}.scales",
-      "bytes": null,
-      "sha256": null,
-      "role": "engram",
-      "precision": "ue8m0_per_32",
-      "optional": true
-    }
-  ],
-  "model": {
-    "hidden": 5120,
-    "vocab": null,
-    "physical_layers": 40,
-    "steps": 40,
-    "step_layer": null,
-    "step_pass": null,
-    "layer_types": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
-    "layer_type_letters": {
-      "A": "CSA2 sparse attention: sliding window + compressed/shared KV selected by the indexer (per layer compress ratio in the resident cfg compress_ratios)"
-    },
-    "hyper_connections": 4,
-    "hyper_connection_rule": "single-pass mHC: 4 streams, Sinkhorn 20 iterations; a sublayer reads its input with the previous sublayer's pre mix",
-    "embedding": {
-      "file": "embeddings.safetensors",
-      "tensor": "embed.weight",
-      "dtype": "bf16"
-    }
+  {
+   "path": "config.json",
+   "bytes": 3311,
+   "sha256": "8be45ce0476004a3f529fd896115a4a2e800a129ad2d3ec05b16050f52e21879",
+   "role": "config",
+   "precision": "text"
   },
-  "experts": {
-    "layer_file": "store/layer_{L:02d}.bin",
-    "experts_per_layer": 384,
-    "top_k": 6,
-    "router": "sqrtsoftplus_bias_topk_scaled",
-    "route_scale": 1.5,
-    "router_definition": "scores = sqrt(softplus(x @ W.T)) on the fp32 MoE input; picks = top-k of scores + bias (bias for the selection only); weights = the picked unbiased scores / (their sum + 1e-20) x route_scale",
-    "shared_expert": true,
-    "shared_expert_gate": "none (unconditional, weight 1)",
-    "activation": "clamped_swiglu",
-    "activation_caps": {
-      "gate": 10.0,
-      "up": 10.0
-    },
-    "activation_definition": "silu(min(gate, 10)) * clamp(up, -10, 10)",
-    "page": 16384,
-    "layer_format": "mxfp4_g32",
-    "formats": {
-      "mxfp4_g32": {
-        "kind": "mxfp4",
-        "bits": 4,
-        "group": 32,
-        "scale_dtype": "ue8m0",
-        "record_bytes": 18808832,
-        "record_bytes_used": 18800640,
-        "matrices": [
-          {
-            "name": "gate_up",
-            "shape": [
-              4608,
-              5120
-            ],
-            "codes": 0,
-            "scales": 11796480,
-            "interleave": "rows 2j = gate (w1) row j, 2j + 1 = up (w3) row j"
-          },
-          {
-            "name": "down",
-            "shape": [
-              5120,
-              2304
-            ],
-            "codes": 12533760,
-            "scales": 18432000
-          }
-        ],
-        "code_packing": "E2M1, two per byte, element 2j in the low nibble of byte j (the release's float4_e2m1fn_x2 bytes, unchanged)",
-        "dequant": "w = e2m1(code) * 2^(scale - 127) per group of 32 along the input; scale 255 reads as zero"
-      }
-    },
-    "quantizer": "native (the release's MXFP4 bytes and UE8M0 scales, copied)"
+  {
+   "path": "tokenizer.json",
+   "bytes": 6367257,
+   "sha256": "c90dfa01249db1be4245780a052ede752e1361c612ac6d08e2bdada7d599476b",
+   "role": "tokenizer",
+   "precision": "text"
   },
-  "resident": {
-    "file": "dmeng_resident.bin",
-    "precision": "8-bit",
-    "q8_rule": {
-      "matrices": "every 2-D projection with >= 64 outputs and inputs % 64 == 0, except the released router (ffn.gate), the mHC mixes (hc_*_fn) and the Engram/indexer vectors",
-      "quantiser": "affine minmax (src/core weights.h quant_aff8)",
-      "bits": 8,
-      "group": 64,
-      "input": "the release's FP8 (128 x 128 block scales) or bf16 weights dequantised to fp32, cast to f16",
-      "keep_exact": [
-        "ffn.gate",
-        "hc_attn_fn",
-        "hc_ffn_fn",
-        "head"
-      ],
-      "embedding": "not copied: one bf16 row per token is read from embeddings.safetensors"
-    }
+  {
+   "path": "tokenizer_config.json",
+   "bytes": 801,
+   "sha256": "6ac8c8dc065ed118161d02dd532749ae3f52c243deac27872134fae2f50d8547",
+   "role": "tokenizer",
+   "precision": "text"
   },
-  "routers": [],
-  "extras": {
-    "engram": {
-      "required": true,
-      "layers": [
-        1,
-        14
-      ],
-      "files": "engram/layer_{L:02d}.rows",
-      "scales": "engram/layer_{L:02d}.scales",
-      "precision": "fp8_e4m3_rows",
-      "layout": "per row: E4M3 codes [engram_head_dim]; with a scales file one UE8M0 exponent per 32 codes, else the cfg engram weight_scale",
-      "row_of": "multiplicative-XOR hash of the compressed ids of the token and its predecessors, per n-gram order and head: row = hash % prime + offset (constants in the resident file: layers.L.engram.multipliers / primes / offsets, engram.token_map)",
-      "read": "by token id at the start of each step (the rows depend on the ids only), memory-mapped",
-      "bytes": 202800000000
-    }
+  {
+   "path": "embeddings.safetensors",
+   "bytes": 1323827296,
+   "sha256": "cdafa91bd5b8d9db8c8a249b9a3282280cd5fd6a4cc05ae7087158c2b3100aa5",
+   "role": "embeddings",
+   "precision": "bf16"
   },
-  "derived": [
-    {
-      "id": "resident_q8",
-      "from": [
-        "dmeng_resident.bin"
-      ],
-      "engine_format": "dmres1",
-      "path": "dmeng_resident.bin",
-      "sha256": null,
-      "note": "shipped: the converter writes the engine's resident file itself (no engine-side derivation rule for this family)"
-    }
-  ],
-  "legacy": [],
-  "pending": [
-    {
-      "id": "full_k4_h512",
-      "path": "routers/full_k4_h512.safetensors",
-      "default": true,
-      "form": "mlp",
-      "lag": 4,
-      "hidden": 512,
-      "index": "layer",
-      "targets": 40,
-      "features": {
-        "inputs": [
-          "emb",
-          "h_prev",
-          "h_lag"
-        ],
-        "layout": "x = [rmsnorm(emb) * emb_norm.weight, h_prev, h_lag]; h_lag absent for layers L < lag",
-        "emb": "the embed row of the token (bf16 widened to f32)",
-        "h": "the MoE block input (ffn_norm(hc_pre(x, attn_pre))); h_prev at layer L for the previous token (zero at position 0), h_lag at layer L - lag for this token",
-        "rms_eps": 1.1920929e-07,
-        "activation": "gelu_erf",
-        "output": "z = lin.weight @ x + lin.bias + mlp.2.weight @ gelu(mlp.0.weight @ x + mlp.0.bias) + mlp.2.bias; the top m of z name the experts of layer L"
-      },
-      "dtypes": "matrices f16, vectors (emb_norm, biases) f32",
-      "status": "trained (train/router_deepseek_v41.py, run dsv41_r_main); export with train/export_routers.py container deepseek_v41, then list it under routers"
-    }
-  ],
-  "unknown": [],
-  "drafting": {
-    "cost_prior": {
-      "pass_ms_over_step_ms": [
-        0,
-        1.0,
-        1.27,
-        1.61,
-        1.84,
-        2.16,
-        2.48,
-        2.79,
-        3.09
-      ],
-      "measured": "Base M4 calibrated multi-vector verify() curve (results/mac_180b_510b_calibrated_2026-12-20.json)"
-    },
-    "note": "Model::verify/commit and ScreenHead are implemented and verified; no draft head is converted yet (lookup drafts work via Model::verify)"
+  {
+   "path": "dmeng_resident.bin",
+   "bytes": 8317566976,
+   "sha256": "bf66d0ed8fbdebbb658a1ee7ae279a2fe55bc80d1d44b4a7b0dcc696b894da98",
+   "role": "resident",
+   "precision": "8-bit"
   },
-  "modes": {
-    "exact": {
-      "definition": "Generated tokens never depend on the cache, the routers or timing: the model's own router picks 6 experts per layer and the engine waits for every one.",
-      "engine": "lossless"
-    },
-    "fast": {
-      "definition": "Cache-aware fast preset: sticky cache-aware selection (beta), dynamic expert count by cumulative routing mass (dynk) and dropping a missing low-weight pick (w). Not lossless.",
-      "engine": "approx:drop:w=0.12:beta=0.15:depth=1:unbiasw=1:dynk=0.85",
-      "wait_if": {
-        "routing_weight_over": 0.12,
-        "read_in_flight": true
-      },
-      "otherwise": "left out",
-      "substitute": false,
-      "renormalise": false,
-      "carried": "verified against W3_g64 on DeepSeek-V4.1-Flash (results/dsv41_p2_kl_sweep_2026-12-23.json: kl=0.21496, top1=0.86985 vs W3_g64 0.23812, top1=0.86471)"
-    }
+  {
+   "path": "store/layer_00.bin",
+   "bytes": 7222591488,
+   "sha256": "4e459a8b93a9b47598b343e55c37f6a505c8db9a552ab66cfbe08358df8e5b5c",
+   "role": "experts",
+   "precision": "mxfp4_g32"
   },
-  "profiles": {
-    "mac": {
-      "when": "macOS",
-      "mode": "exact",
-      "drafts": {
-        "lookup": false,
-        "head": false
-      },
-      "resident": "resident_q8",
-      "precision": "8-bit",
-      "precision_detail": "8-bit affine, groups of 64",
-      "names": {
-        "rule": "confidence",
-        "tau": 0.55,
-        "candidates": 12
-      },
-      "cache": "auto",
-      "cache_rule": "locked; size chosen from free memory at start (ceiling = physical memory - 5.5 GB - the process's other memory, the Engram rows' mapped pages included); shrinks 1 GB per check under memory pressure and grows back",
-      "prefill_gpu": {
-        "projections": 0.4,
-        "experts": 0.4,
-        "note": "Metal GPU split for AFF8 resident projections and MXFP4_G32 experts"
-      },
-      "run_ahead": {
-        "picks": 6,
-        "depth": 1,
-        "note": "one-layer lookahead enabled via Flash::run_ahead_step"
-      },
-      "carried": "names and lag from bench/sim_dsv41_mac.py's planner sweep (simulated, not measured on a Mac)"
-    }
+  {
+   "path": "store/layer_01.bin",
+   "bytes": 7222591488,
+   "sha256": "2867fc19bb91c4c722cd0bb47d33479c30e866431b58a68c0ada00a32c321c87",
+   "role": "experts",
+   "precision": "mxfp4_g32"
   },
-  "prefill": {
-    "chunk": 256,
-    "span": 8192,
-    "whole_from": 1000,
-    "join": 0.25,
-    "gpu_min": 64,
-    "short_names": "router",
-    "scratch_mb": 768,
-    "fast": 1,
-    "drop_upto": 64,
-    "apart": 1,
-    "lend": 1,
-    "waves": true,
-    "gpu_min_wave": 128,
-    "pack_min": 1,
-    "dn_rows": 64
+  {
+   "path": "store/layer_02.bin",
+   "bytes": 7222591488,
+   "sha256": "bc2ec179873861444b8c4880c291874c127c07e4d4ecc0932bedc4e5c391d17b",
+   "role": "experts",
+   "precision": "mxfp4_g32"
   },
-  "defaults": {
-    "routers": [
-      "full_k4_h512"
-    ],
-    "names": {
-      "rule": "confidence",
-      "tau": 0.55,
-      "candidates": 12
-    },
-    "cross_token": null,
-    "eviction": "auto",
-    "priority_reads": true,
-    "experts": "mxfp4_g32: the release's native MXFP4 experts (store/)"
+  {
+   "path": "store/layer_03.bin",
+   "bytes": 7222591488,
+   "sha256": "bbe271a65284050d2e06950e650d86bbcbc5736910880a531e61153c4fdcad0b",
+   "role": "experts",
+   "precision": "mxfp4_g32"
   },
-  "layout": {
-    "derived_dir": "derived/",
-    "engine_cache_dir": ".dmeng/",
-    "rule": "the resident file is shipped at the folder's top (derived entry resident_q8 with its path); the engine checks it against the listed sha256",
-    "profile_rule": "the engine picks the profile from the device; --profile NAME overrides it, --mode exact|fast overrides the profile's mode"
+  {
+   "path": "store/layer_04.bin",
+   "bytes": 7222591488,
+   "sha256": "626ddc84ebd5ea2e598d4fa3b5e5de92ef7940fc001fa3bdab7e142adf1957c4",
+   "role": "experts",
+   "precision": "mxfp4_g32"
   },
-  "generated": {
-    "by": "hand (template); python/convert/deepseek_v41/convert.py fills parts, sizes, sha256 and the model's shape",
-    "date": null
+  {
+   "path": "store/layer_05.bin",
+   "bytes": 7222591488,
+   "sha256": "eeaa3662a47dac1d3bd8b4132abf2ed0c1dece99050c61c640a44d79a30507b8",
+   "role": "experts",
+   "precision": "mxfp4_g32"
+  },
+  {
+   "path": "store/layer_06.bin",
+   "bytes": 7222591488,
+   "sha256": "d8c0c2d57c3922d86567743494ecc620be544c5293256e79a564760dc8d5a1e8",
+   "role": "experts",
+   "precision": "mxfp4_g32"
+  },
+  {
+   "path": "store/layer_07.bin",
+   "bytes": 7222591488,
+   "sha256": "b274f260d79a4460c58b5e8bb44ee8ab73450a132c05ce42c80ba34246e23650",
+   "role": "experts",
+   "precision": "mxfp4_g32"
+  },
+  {
+   "path": "store/layer_08.bin",
+   "bytes": 7222591488,
+   "sha256": "01f0a4d107fabbaec15f62ef5108c667583b147f4d5c12a86dcd7acb60c2d604",
+   "role": "experts",
+   "precision": "mxfp4_g32"
+  },
+  {
+   "path": "store/layer_09.bin",
+   "bytes": 7222591488,
+   "sha256": "fa2d2921a17b3c058cceee6317640af5393c91f2feb348ed4d62a391c939a144",
+   "role": "experts",
+   "precision": "mxfp4_g32"
+  },
+  {
+   "path": "store/layer_10.bin",
+   "bytes": 7222591488,
+   "sha256": "323f1df98069be46661626bffec8e12a5b99ad7937db3ce9bd9ee739e946e7bb",
+   "role": "experts",
+   "precision": "mxfp4_g32"
+  },
+  {
+   "path": "store/layer_11.bin",
+   "bytes": 7222591488,
+   "sha256": "61fb1fe091dd7a306db9a131f91659a816bce681a1ac2947bd7efb31893d0955",
+   "role": "experts",
+   "precision": "mxfp4_g32"
+  },
+  {
+   "path": "store/layer_12.bin",
+   "bytes": 7222591488,
+   "sha256": "dac608b0e27bb8cba2ff8ee8778248ea150c018dea1538743792d942cce97bc0",
+   "role": "experts",
+   "precision": "mxfp4_g32"
+  },
+  {
+   "path": "store/layer_13.bin",
+   "bytes": 7222591488,
+   "sha256": "fb13390c7398b62dfa5e30cb3bf36de6c3962d2586d93db72bafa1c1d6bfc123",
+   "role": "experts",
+   "precision": "mxfp4_g32"
+  },
+  {
+   "path": "store/layer_14.bin",
+   "bytes": 7222591488,
+   "sha256": "7c14a0be6621abdb69289b68942f9f85e54031f057e90de7c43d6d99d0bb2f17",
+   "role": "experts",
+   "precision": "mxfp4_g32"
+  },
+  {
+   "path": "store/layer_15.bin",
+   "bytes": 7222591488,
+   "sha256": "5c685306a91d0fe826a9802eea9edfcf75002f61789664c2df8cdedc43da110b",
+   "role": "experts",
+   "precision": "mxfp4_g32"
+  },
+  {
+   "path": "store/layer_16.bin",
+   "bytes": 7222591488,
+   "sha256": "bb76aba61c4d5ea7e291aaa9dccf46a4be0b70d1f842c426e3092c6745d836d8",
+   "role": "experts",
+   "precision": "mxfp4_g32"
+  },
+  {
+   "path": "store/layer_17.bin",
+   "bytes": 7222591488,
+   "sha256": "3c3dc401c004428579c4f1e638789fab4477248827ae47cf45fd091989d31558",
+   "role": "experts",
+   "precision": "mxfp4_g32"
+  },
+  {
+   "path": "store/layer_18.bin",
+   "bytes": 7222591488,
+   "sha256": "5ec1f2c9a4a203c2b4e197feb64ab8c6ebe116d2fb5b7595d8e5708f7b1a2e5f",
+   "role": "experts",
+   "precision": "mxfp4_g32"
+  },
+  {
+   "path": "store/layer_19.bin",
+   "bytes": 7222591488,
+   "sha256": "ac35839c0c6990737a54cc2d8b253be529fec91b16a37be97a357e7a8e53d2a0",
+   "role": "experts",
+   "precision": "mxfp4_g32"
+  },
+  {
+   "path": "store/layer_20.bin",
+   "bytes": 7222591488,
+   "sha256": "740b3878be0b3e2ac052fb4915bab47e8f6a529b623ebcacf5ece979d7be9120",
+   "role": "experts",
+   "precision": "mxfp4_g32"
+  },
+  {
+   "path": "store/layer_21.bin",
+   "bytes": 7222591488,
+   "sha256": "a754480f4109999354c303e9ed89eb52a9d4cb82657e6b6c6ff5a6cbd95e017a",
+   "role": "experts",
+   "precision": "mxfp4_g32"
+  },
+  {
+   "path": "store/layer_22.bin",
+   "bytes": 7222591488,
+   "sha256": "b06d14f1152794f71163c655b5fad101f8832b094b55ee38492d846fe9e61176",
+   "role": "experts",
+   "precision": "mxfp4_g32"
+  },
+  {
+   "path": "store/layer_23.bin",
+   "bytes": 7222591488,
+   "sha256": "0dba5229cc684cdc2f56ed43b121ab1fa363d2cb12f82d3950e08b513e972b6f",
+   "role": "experts",
+   "precision": "mxfp4_g32"
+  },
+  {
+   "path": "store/layer_24.bin",
+   "bytes": 7222591488,
+   "sha256": "05b9e8628a30aab035cf0af4e31dcde1450d35a3da261e6b521657a8049995e5",
+   "role": "experts",
+   "precision": "mxfp4_g32"
+  },
+  {
+   "path": "store/layer_25.bin",
+   "bytes": 7222591488,
+   "sha256": "3b7c22d783b85a96180c083e24fe674cbcf5405548d8a7f5f5a1e16668f92181",
+   "role": "experts",
+   "precision": "mxfp4_g32"
+  },
+  {
+   "path": "store/layer_26.bin",
+   "bytes": 7222591488,
+   "sha256": "bc4abb5459ec169c1b9539c094cefcf73e5dd0ea2561b47320d014fc2de5cc46",
+   "role": "experts",
+   "precision": "mxfp4_g32"
+  },
+  {
+   "path": "store/layer_27.bin",
+   "bytes": 7222591488,
+   "sha256": "629fa8aaa6e29ce29a0f0e8b49b10737e3be07cea603c409eef4fb8f7df70b3d",
+   "role": "experts",
+   "precision": "mxfp4_g32"
+  },
+  {
+   "path": "store/layer_28.bin",
+   "bytes": 7222591488,
+   "sha256": "e19c8599a55162c7c461d6b99e465f78efcfcc1f58a4dabd17f2e5d1b20821a3",
+   "role": "experts",
+   "precision": "mxfp4_g32"
+  },
+  {
+   "path": "store/layer_29.bin",
+   "bytes": 7222591488,
+   "sha256": "3a39ae332580bdd5f1943ff2edc36c0b772994f2ad34fa6baa69154f61fdbfc9",
+   "role": "experts",
+   "precision": "mxfp4_g32"
+  },
+  {
+   "path": "store/layer_30.bin",
+   "bytes": 7222591488,
+   "sha256": "6c3f84d264c19194839590364c69b91318edaf03d3610170b1eeb15a0d294082",
+   "role": "experts",
+   "precision": "mxfp4_g32"
+  },
+  {
+   "path": "store/layer_31.bin",
+   "bytes": 7222591488,
+   "sha256": "daa6fd0fc203b8ee59a85412c8b89a430dcadaf3909c062f4b694220cee6b870",
+   "role": "experts",
+   "precision": "mxfp4_g32"
+  },
+  {
+   "path": "store/layer_32.bin",
+   "bytes": 7222591488,
+   "sha256": "94164ca8809a8cbbc470c4f3af9b76ed52b788d60f1a8cf3a27b29bcf7749a28",
+   "role": "experts",
+   "precision": "mxfp4_g32"
+  },
+  {
+   "path": "store/layer_33.bin",
+   "bytes": 7222591488,
+   "sha256": "00599eebf7eafee91c446adb11f81f4d9df9e7a22b09b6cbe220c93da354b5a4",
+   "role": "experts",
+   "precision": "mxfp4_g32"
+  },
+  {
+   "path": "store/layer_34.bin",
+   "bytes": 7222591488,
+   "sha256": "25ec4d278983ae67dc9e651862086c9284dad8188e199d46ecdc9294d5103a56",
+   "role": "experts",
+   "precision": "mxfp4_g32"
+  },
+  {
+   "path": "store/layer_35.bin",
+   "bytes": 7222591488,
+   "sha256": "272ab717f6b582bdcbc8879d5699ffe303577fa0f5e31b06ed15dc361d420f0d",
+   "role": "experts",
+   "precision": "mxfp4_g32"
+  },
+  {
+   "path": "store/layer_36.bin",
+   "bytes": 7222591488,
+   "sha256": "080c202c96fa3246c50fc8c6bcf8c17c1a57f42672ee8c8314d859a6a41ef9c8",
+   "role": "experts",
+   "precision": "mxfp4_g32"
+  },
+  {
+   "path": "store/layer_37.bin",
+   "bytes": 7222591488,
+   "sha256": "9756a04e109129cd038305424ac772207994a7f8e323e7a04680f9eaa7c6f152",
+   "role": "experts",
+   "precision": "mxfp4_g32"
+  },
+  {
+   "path": "store/layer_38.bin",
+   "bytes": 7222591488,
+   "sha256": "23a95948af665cf7d4a887c1c78caabf79a7106bc49e7d8e5a8670132d01bf25",
+   "role": "experts",
+   "precision": "mxfp4_g32"
+  },
+  {
+   "path": "store/layer_39.bin",
+   "bytes": 7222591488,
+   "sha256": "47263974c3d394cd68dd5599b75e395798e44a0d892718354ebb98e067c094d2",
+   "role": "experts",
+   "precision": "mxfp4_g32"
+  },
+  {
+   "path": "engram/layer_01.rows",
+   "bytes": 98305579008,
+   "sha256": "ada3f1b35065e3088b6cc8d45cde49320f25a1b884287d55c428618321310329",
+   "role": "engram",
+   "precision": "fp8_e4m3_rows",
+   "chunks": [
+    "engram/layer_01.rows.part00",
+    "engram/layer_01.rows.part01",
+    "engram/layer_01.rows.part02"
+   ]
+  },
+  {
+   "path": "engram/layer_14.rows",
+   "bytes": 98308270592,
+   "sha256": "7b386ab53a08afb08a72907e4ab28456dece22f71d63ab4c9382c88896fda768",
+   "role": "engram",
+   "precision": "fp8_e4m3_rows",
+   "chunks": [
+    "engram/layer_14.rows.part00",
+    "engram/layer_14.rows.part01",
+    "engram/layer_14.rows.part02"
+   ]
+  },
+  {
+   "path": "engram/layer_01.scales",
+   "bytes": 3072049344,
+   "sha256": "75a1a0818a4e512dc1e298027fc70637d92df02c0534de9c3c311c87da2e392d",
+   "role": "engram",
+   "precision": "ue8m0_per_32"
+  },
+  {
+   "path": "engram/layer_14.scales",
+   "bytes": 3072133456,
+   "sha256": "5d5ed18e6bf6f87254bd0e02c8131446b0c44144c465cd2e48d5b3bbba70b47b",
+   "role": "engram",
+   "precision": "ue8m0_per_32"
   }
+ ],
+ "model": {
+  "hidden": 5120,
+  "vocab": 129280,
+  "physical_layers": 40,
+  "steps": 40,
+  "step_layer": null,
+  "step_pass": null,
+  "layer_types": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+  "layer_type_letters": {
+   "A": "CSA2 sparse attention: sliding window + compressed/shared KV selected by the indexer (per layer compress ratio in the resident cfg compress_ratios)"
+  },
+  "hyper_connections": 4,
+  "hyper_connection_rule": "single-pass mHC: 4 streams, Sinkhorn 20 iterations; a sublayer reads its input with the previous sublayer's pre mix",
+  "embedding": {
+   "file": "embeddings.safetensors",
+   "tensor": "embed.weight",
+   "dtype": "bf16"
+  }
+ },
+ "experts": {
+  "layer_file": "store/layer_{L:02d}.bin",
+  "experts_per_layer": 384,
+  "top_k": 6,
+  "router": "sqrtsoftplus_bias_topk_scaled",
+  "route_scale": 1.5,
+  "router_definition": "scores = sqrt(softplus(x @ W.T)) on the fp32 MoE input; picks = top-k of scores + bias (bias for the selection only); weights = the picked unbiased scores / (their sum + 1e-20) x route_scale",
+  "shared_expert": true,
+  "shared_expert_gate": "none (unconditional, weight 1)",
+  "activation": "clamped_swiglu",
+  "activation_caps": {
+   "gate": 10.0,
+   "up": 10.0
+  },
+  "activation_definition": "silu(min(gate, 10)) * clamp(up, -10, 10)",
+  "page": 16384,
+  "layer_format": "mxfp4_g32",
+  "formats": {
+   "mxfp4_g32": {
+    "kind": "mxfp4",
+    "bits": 4,
+    "group": 32,
+    "scale_dtype": "ue8m0",
+    "record_bytes": 18808832,
+    "record_bytes_used": 18800640,
+    "matrices": [
+     {
+      "name": "gate_up",
+      "shape": [
+       4608,
+       5120
+      ],
+      "codes": 0,
+      "scales": 11796480,
+      "interleave": "rows 2j = gate (w1) row j, 2j + 1 = up (w3) row j"
+     },
+     {
+      "name": "down",
+      "shape": [
+       5120,
+       2304
+      ],
+      "codes": 12533760,
+      "scales": 18432000
+     }
+    ],
+    "code_packing": "E2M1, two per byte, element 2j in the low nibble of byte j (the release's float4_e2m1fn_x2 bytes, unchanged)",
+    "dequant": "w = e2m1(code) * 2^(scale - 127) per group of 32 along the input; scale 255 reads as zero"
+   }
+  },
+  "quantizer": "native (the release's MXFP4 bytes and UE8M0 scales, copied)"
+ },
+ "resident": {
+  "file": "dmeng_resident.bin",
+  "precision": "8-bit",
+  "q8_rule": {
+   "matrices": "every 2-D projection with >= 64 outputs and inputs % 64 == 0, except the released router (ffn.gate), the mHC mixes (hc_*_fn) and the Engram/indexer vectors",
+   "quantiser": "affine minmax (src/core weights.h quant_aff8)",
+   "bits": 8,
+   "group": 64,
+   "input": "the release's FP8 (128 x 128 block scales) or bf16 weights dequantised to fp32, cast to f16",
+   "keep_exact": [
+    "ffn.gate",
+    "hc_attn_fn",
+    "hc_ffn_fn",
+    "head"
+   ],
+   "embedding": "not copied: one bf16 row per token is read from embeddings.safetensors"
+  }
+ },
+ "routers": [],
+ "extras": {
+  "engram": {
+   "required": true,
+   "layers": [
+    1,
+    14
+   ],
+   "files": "engram/layer_{L:02d}.rows",
+   "scales": "engram/layer_{L:02d}.scales",
+   "precision": "fp8_e4m3_rows",
+   "layout": "per row: E4M3 codes [engram_head_dim]; with a scales file one UE8M0 exponent per 32 codes, else the cfg engram weight_scale",
+   "row_of": "multiplicative-XOR hash of the compressed ids of the token and its predecessors, per n-gram order and head: row = hash % prime + offset (constants in the resident file: layers.L.engram.multipliers / primes / offsets, engram.token_map)",
+   "read": "by token id at the start of each step (the rows depend on the ids only), memory-mapped"
+  }
+ },
+ "derived": [
+  {
+   "id": "resident_q8",
+   "from": [
+    "dmeng_resident.bin"
+   ],
+   "engine_format": "dmres1",
+   "path": "dmeng_resident.bin",
+   "sha256": "bf66d0ed8fbdebbb658a1ee7ae279a2fe55bc80d1d44b4a7b0dcc696b894da98",
+   "note": "shipped: the converter writes the engine's resident file itself (no engine-side derivation rule for this family)",
+   "bytes": 8317566976
+  }
+ ],
+ "legacy": [],
+ "pending": [
+  {
+   "id": "full_k4_h512",
+   "path": "routers/full_k4_h512.safetensors",
+   "default": true,
+   "form": "mlp",
+   "lag": 4,
+   "hidden": 512,
+   "index": "layer",
+   "targets": 40,
+   "features": {
+    "inputs": [
+     "emb",
+     "h_prev",
+     "h_lag"
+    ],
+    "layout": "x = [rmsnorm(emb) * emb_norm.weight, h_prev, h_lag]; h_lag absent for layers L < lag",
+    "emb": "the embed row of the token (bf16 widened to f32)",
+    "h": "the MoE block input (ffn_norm(hc_pre(x, attn_pre))); h_prev at layer L for the previous token (zero at position 0), h_lag at layer L - lag for this token",
+    "rms_eps": 1.1920929e-07,
+    "activation": "gelu_erf",
+    "output": "z = lin.weight @ x + lin.bias + mlp.2.weight @ gelu(mlp.0.weight @ x + mlp.0.bias) + mlp.2.bias; the top m of z name the experts of layer L"
+   },
+   "dtypes": "matrices f16, vectors (emb_norm, biases) f32",
+   "status": "trained (train/router_deepseek_v41.py, run dsv41_r_main); export with train/export_routers.py container deepseek_v41, then list it under routers"
+  }
+ ],
+ "unknown": [],
+ "drafting": {
+  "cost_prior": {
+   "pass_ms_over_step_ms": [
+    0,
+    1.0,
+    1.27,
+    1.61,
+    1.84,
+    2.16,
+    2.48,
+    2.79,
+    3.09
+   ],
+   "measured": "Base M4 calibrated multi-vector verify() curve (results/mac_180b_510b_calibrated_2026-12-20.json)"
+  },
+  "note": "Model::verify/commit and ScreenHead are implemented and verified; no draft head is converted yet (lookup drafts work via Model::verify)"
+ },
+ "modes": {
+  "exact": {
+   "definition": "Generated tokens never depend on the cache, the routers or timing: the model's own router picks 6 experts per layer and the engine waits for every one.",
+   "engine": "lossless"
+  },
+  "fast": {
+   "definition": "Cache-aware fast preset: sticky cache-aware selection (beta), dynamic expert count by cumulative routing mass (dynk) and dropping a missing low-weight pick (w). Not lossless.",
+   "engine": "approx:drop:w=0.12:beta=0.15:depth=1:unbiasw=1:dynk=0.85",
+   "wait_if": {
+    "routing_weight_over": 0.12,
+    "read_in_flight": true
+   },
+   "otherwise": "left out",
+   "substitute": false,
+   "renormalise": false,
+   "carried": "verified against W3_g64 on DeepSeek-V4.1-Flash (results/dsv41_p2_kl_sweep_2026-12-23.json: kl=0.21496, top1=0.86985 vs W3_g64 0.23812, top1=0.86471)"
+  }
+ },
+ "profiles": {
+  "mac": {
+   "when": "macOS",
+   "mode": "exact",
+   "drafts": {
+    "lookup": false,
+    "head": false
+   },
+   "resident": "resident_q8",
+   "precision": "8-bit",
+   "precision_detail": "8-bit affine, groups of 64",
+   "names": {
+    "rule": "confidence",
+    "tau": 0.55,
+    "candidates": 12
+   },
+   "cache": "auto",
+   "cache_rule": "locked; size chosen from free memory at start (ceiling = physical memory - 5.5 GB - the process's other memory, the Engram rows' mapped pages included); shrinks 1 GB per check under memory pressure and grows back",
+   "prefill_gpu": {
+    "projections": 0.4,
+    "experts": 0.4,
+    "note": "Metal GPU split for AFF8 resident projections and MXFP4_G32 experts"
+   },
+   "run_ahead": {
+    "picks": 6,
+    "depth": 1,
+    "note": "one-layer lookahead enabled via Flash::run_ahead_step"
+   },
+   "carried": "names and lag from bench/sim_dsv41_mac.py's planner sweep (simulated, not measured on a Mac)",
+   "parts": [
+    {
+     "path": "derived/sticky.dmg2.bin",
+     "bytes": 30748,
+     "sha256": "d6b36ea253fd3972a19950c5ab38239c9cbd5e515ebac4b4436f324dabef4516",
+     "role": "sticky_gates",
+     "precision": "f32"
+    }
+   ]
+  }
+ },
+ "prefill": {
+  "chunk": 256,
+  "span": 8192,
+  "whole_from": 1000,
+  "join": 0.25,
+  "gpu_min": 64,
+  "short_names": "router",
+  "scratch_mb": 768,
+  "fast": 1,
+  "drop_upto": 64,
+  "apart": 1,
+  "lend": 1,
+  "waves": true,
+  "gpu_min_wave": 128,
+  "pack_min": 1,
+  "dn_rows": 64
+ },
+ "defaults": {
+  "routers": [
+   "full_k4_h512"
+  ],
+  "names": {
+   "rule": "confidence",
+   "tau": 0.55,
+   "candidates": 12
+  },
+  "cross_token": null,
+  "eviction": "auto",
+  "priority_reads": true,
+  "experts": "mxfp4_g32: the release's native MXFP4 experts (store/)"
+ },
+ "layout": {
+  "derived_dir": "derived/",
+  "engine_cache_dir": ".dmeng/",
+  "rule": "the resident file is shipped at the folder's top (derived entry resident_q8 with its path); the engine checks it against the listed sha256",
+  "profile_rule": "the engine picks the profile from the device; --profile NAME overrides it, --mode exact|fast overrides the profile's mode"
+ },
+ "generated": {
+  "by": "python/convert/deepseek_v41/convert.py",
+  "date": null
+ },
+ "sticky_gates": {
+  "path": "derived/sticky.dmg2.bin",
+  "bytes": 30748,
+  "sha256": "d6b36ea253fd3972a19950c5ab38239c9cbd5e515ebac4b4436f324dabef4516"
+ }
 }
