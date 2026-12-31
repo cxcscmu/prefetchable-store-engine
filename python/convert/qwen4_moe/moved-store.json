@@ -612,16 +612,16 @@
   },
   {
    "path": "routers/linear_k2.safetensors",
-   "bytes": 124111856,
-   "sha256": "84e96a118679b3159ce8551d89c9f3d910d6427dedb08c93da3bcf31f2ec63e3",
+   "bytes": 124111920,
+   "sha256": "e4532982a76551fa36db87c690fdc4d388f147c2558fb836628348cf936106bf",
    "role": "router",
    "precision": "f16",
    "optional": true
   },
   {
    "path": "routers/xtok_s39_h512.safetensors",
-   "bytes": 39350304,
-   "sha256": "cd28b6d3ba3238bae62d6a8117d882d19dfd80518595588386f2b5ab4cb05dde",
+   "bytes": 39350120,
+   "sha256": "62d45a9c3b0151941d400f06645d7cb6c6e56da51a8636c0a7ffdd7484c0d735",
    "role": "router",
    "precision": "f16",
    "optional": true
@@ -629,7 +629,7 @@
   {
    "path": "derived/router.linear_k2.q8.dmr1.bin",
    "bytes": 68091904,
-   "sha256": "67ef94c51f18e234e7c402c5f15798fb0148d829d6dc2710ca89f5ea5f2fb3c9",
+   "sha256": "2a50fe4e2bf37ecc0e7233c998bc0b3d3aef14a51f55cf2d1d6f7dc4ae29a196",
    "role": "derived",
    "precision": "dmr1",
    "optional": true
@@ -661,7 +661,7 @@
   {
    "path": "derived/router.xtok_s39_h512.q8.dmr1.bin",
    "bytes": 22282240,
-   "sha256": "277c1126c55b9db3df22fcd798c78bbe6ca6aaeea38b2a757bbff3f327e45ce5",
+   "sha256": "b9dcbb510e3087b2d1b88a12cb9d8a404d1612e19cd9208c813187672302eef3",
    "role": "router",
    "precision": "q8_g64",
    "optional": true
@@ -774,8 +774,8 @@
   {
    "id": "linear_k2",
    "path": "routers/linear_k2.safetensors",
-   "bytes": 124111856,
-   "sha256": "84e96a118679b3159ce8551d89c9f3d910d6427dedb08c93da3bcf31f2ec63e3",
+   "bytes": 124111920,
+   "sha256": "e4532982a76551fa36db87c690fdc4d388f147c2558fb836628348cf936106bf",
    "default": true,
    "form": "linear",
    "lag": 2,
@@ -879,7 +879,7 @@
    "optional": true,
    "path": "derived/router.linear_k2.q8.dmr1.bin",
    "bytes": 68091904,
-   "sha256": "67ef94c51f18e234e7c402c5f15798fb0148d829d6dc2710ca89f5ea5f2fb3c9"
+   "sha256": "2a50fe4e2bf37ecc0e7233c998bc0b3d3aef14a51f55cf2d1d6f7dc4ae29a196"
   },
   {
    "id": "sticky_gates",
@@ -897,7 +897,7 @@
    "optional": true,
    "path": "derived/router.xtok_s39_h512.q8.dmr1.bin",
    "bytes": 22282240,
-   "sha256": "277c1126c55b9db3df22fcd798c78bbe6ca6aaeea38b2a757bbff3f327e45ce5"
+   "sha256": "b9dcbb510e3087b2d1b88a12cb9d8a404d1612e19cd9208c813187672302eef3"
   },
   {
    "id": "dflash",
@@ -1534,7 +1534,7 @@
     {
      "path": "derived/router.linear_k2.q8.dmr1.bin",
      "bytes": 68091904,
-     "sha256": "67ef94c51f18e234e7c402c5f15798fb0148d829d6dc2710ca89f5ea5f2fb3c9",
+     "sha256": "2a50fe4e2bf37ecc0e7233c998bc0b3d3aef14a51f55cf2d1d6f7dc4ae29a196",
      "optional": true
     },
     {
@@ -1558,13 +1558,13 @@
     {
      "path": "derived/router.xtok_s39_h512.q8.dmr1.bin",
      "bytes": 22282240,
-     "sha256": "277c1126c55b9db3df22fcd798c78bbe6ca6aaeea38b2a757bbff3f327e45ce5",
+     "sha256": "b9dcbb510e3087b2d1b88a12cb9d8a404d1612e19cd9208c813187672302eef3",
      "role": "router",
      "precision": "q8_g64",
      "optional": true
     }
    ],
-   "bytes": 44719257139,
+   "bytes": 44741539379,
    "bytes_rule": "sum of the listed parts' bytes; moved-store.json is fetched first and is not listed",
    "modes": {
     "fast": {
@@ -1956,7 +1956,7 @@
     {
      "path": "derived/router.linear_k2.q8.dmr1.bin",
      "bytes": 68091904,
-     "sha256": "67ef94c51f18e234e7c402c5f15798fb0148d829d6dc2710ca89f5ea5f2fb3c9",
+     "sha256": "2a50fe4e2bf37ecc0e7233c998bc0b3d3aef14a51f55cf2d1d6f7dc4ae29a196",
      "optional": true
     },
     {
@@ -1968,13 +1968,13 @@
     {
      "path": "derived/router.xtok_s39_h512.q8.dmr1.bin",
      "bytes": 22282240,
-     "sha256": "277c1126c55b9db3df22fcd798c78bbe6ca6aaeea38b2a757bbff3f327e45ce5",
+     "sha256": "b9dcbb510e3087b2d1b88a12cb9d8a404d1612e19cd9208c813187672302eef3",
      "role": "router",
      "precision": "q8_g64",
      "optional": true
     }
    ],
-   "bytes": 42519655987,
+   "bytes": 42541938227,
    "bytes_rule": "sum of the listed parts' bytes; moved-store.json is fetched first and is not listed"
   },
   "phone-small": {
@@ -2386,7 +2386,7 @@
     {
      "path": "derived/router.linear_k2.q8.dmr1.bin",
      "bytes": 68091904,
-     "sha256": "67ef94c51f18e234e7c402c5f15798fb0148d829d6dc2710ca89f5ea5f2fb3c9",
+     "sha256": "2a50fe4e2bf37ecc0e7233c998bc0b3d3aef14a51f55cf2d1d6f7dc4ae29a196",
      "optional": true
     },
     {
@@ -2398,13 +2398,13 @@
     {
      "path": "derived/router.xtok_s39_h512.q8.dmr1.bin",
      "bytes": 22282240,
-     "sha256": "277c1126c55b9db3df22fcd798c78bbe6ca6aaeea38b2a757bbff3f327e45ce5",
+     "sha256": "b9dcbb510e3087b2d1b88a12cb9d8a404d1612e19cd9208c813187672302eef3",
      "role": "router",
      "precision": "q8_g64",
      "optional": true
     }
    ],
-   "bytes": 31455704036,
+   "bytes": 31477986276,
    "bytes_rule": "sum of the listed parts' bytes; moved-store.json is fetched first and is not listed"
   }
  },
@@ -2444,8 +2444,8 @@
   {
    "id": "xtok_s39_h512",
    "path": "routers/xtok_s39_h512.safetensors",
-   "bytes": 39350304,
-   "sha256": "cd28b6d3ba3238bae62d6a8117d882d19dfd80518595588386f2b5ab4cb05dde",
+   "bytes": 39350120,
+   "sha256": "62d45a9c3b0151941d400f06645d7cb6c6e56da51a8636c0a7ffdd7484c0d735",
    "default": true,
    "form": "xtok",
    "source_step": 39,
