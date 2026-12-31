@@ -321,26 +321,26 @@ def simulate_live_lru_route(
 
 
 # ---------------------------------------------------------------- HF device maps & loaders
-def build_qwen4_moe_device_map(tcfg: Any, n_gpu: int):
-    """Place Qwen4Moe layers evenly across n_gpu GPUs while keeping the 41 GB PLE n-gram table on CPU."""
+def build_qwen4_moe_device_map(tcfg: Any, n_gpu: int, gpu_offset: int = 0):
+    """Place Qwen4Moe layers evenly across n_gpu GPUs starting at gpu_offset while keeping the 41 GB PLE n-gram table on CPU."""
     if n_gpu <= 0:
         return "cpu"
     from transformers.models.qwen4_moe.modeling_qwen4_moe import Qwen4MoeForCausalLM
 
     with torch.device("meta"):
         mm = Qwen4MoeForCausalLM(tcfg)
-    dm: Dict[str, Any] = {"model.embed_tokens": 0, "model.rotary_emb": 0}
+    dm: Dict[str, Any] = {"model.embed_tokens": gpu_offset, "model.rotary_emb": gpu_offset}
     nl = len(mm.model.layers)
     for L, layer in enumerate(mm.model.layers):
-        g = min(n_gpu - 1, (L * n_gpu) // nl)
+        g = gpu_offset + min(n_gpu - 1, (L * n_gpu) // nl)
         if getattr(layer, "ple", None) is not None:
             for n, _ in itertools.chain(layer.named_parameters(), layer.named_buffers()):
                 if not n.endswith("ngram_embedding.weight"):
                     dm[f"model.layers.{L}.{n}"] = g
         else:
             dm[f"model.layers.{L}"] = g
-    dm["model.hyper_connection_mixer"] = n_gpu - 1
-    dm["lm_head"] = n_gpu - 1
+    dm["model.hyper_connection_mixer"] = gpu_offset + n_gpu - 1
+    dm["lm_head"] = gpu_offset + n_gpu - 1
     del mm
     return dm
 
@@ -421,6 +421,8 @@ def load_hf_model_and_tok(
     tok_subfolder: Optional[str] = None,
     experts_implementation: Optional[str] = None,
     device_map_override: Optional[Any] = None,
+    n_gpu_override: Optional[int] = None,
+    gpu_offset: int = 0,
 ) -> Tuple[Any, nn.Module]:
     """Shared HuggingFace model + tokenizer loader for qwen4_moe, inkling2_loop, and qwen4_exp."""
     if not use_kernels:
@@ -431,12 +433,23 @@ def load_hf_model_and_tok(
     from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer
 
     n_gpu = torch.cuda.device_count() if torch.cuda.is_available() else 0
+    scoped_gpus = n_gpu_override if (n_gpu_override is not None and n_gpu_override > 0) else n_gpu
     max_mem = None
     if n_gpu > 0:
-        max_mem = {
-            i: f"{max(8, int(torch.cuda.get_device_properties(i).total_memory // (1024**3)) - 10)}GiB"
-            for i in range(n_gpu)
-        }
+        if n_gpu_override is not None and n_gpu_override > 0:
+            max_mem = {
+                i: (
+                    f"{max(8, int(torch.cuda.get_device_properties(i).total_memory // (1024**3)) - 10)}GiB"
+                    if gpu_offset <= i < gpu_offset + n_gpu_override
+                    else "0GiB"
+                )
+                for i in range(n_gpu)
+            }
+        else:
+            max_mem = {
+                i: f"{max(8, int(torch.cuda.get_device_properties(i).total_memory // (1024**3)) - 10)}GiB"
+                for i in range(n_gpu)
+            }
         max_mem["cpu"] = "110GiB"
 
     exp_impl = experts_implementation or ("grouped_mm" if n_gpu > 0 else "eager")
@@ -456,7 +469,11 @@ def load_hf_model_and_tok(
         try:
             from transformers.models.qwen4_moe.modeling_qwen4_moe import Qwen4MoeForCausalLM
 
-            dmap = device_map_override if device_map_override is not None else build_qwen4_moe_device_map(tcfg, n_gpu)
+            dmap = (
+                device_map_override
+                if device_map_override is not None
+                else build_qwen4_moe_device_map(tcfg, scoped_gpus, gpu_offset=gpu_offset)
+            )
             kw: Dict[str, Any] = dict(
                 config=tcfg,
                 dtype=torch.bfloat16,
@@ -489,11 +506,17 @@ def load_hf_model_and_tok(
             tcfg.pad_token_id = getattr(tcfg, "eos_token_id", 0)
         from transformers.models.inkling2_loop.modeling_inkling2_loop import Inkling2LoopForCausalLM
 
+        if device_map_override is not None:
+            ink_dmap, ink_mem = device_map_override, None
+        elif n_gpu_override is not None and n_gpu_override == 1 and n_gpu > 0:
+            ink_dmap, ink_mem = {"": gpu_offset}, None
+        else:
+            ink_dmap, ink_mem = ("auto" if n_gpu > 0 else "cpu"), max_mem
         kw = dict(
             config=tcfg,
             dtype=torch.bfloat16,
-            device_map=device_map_override if device_map_override is not None else ("auto" if n_gpu > 0 else "cpu"),
-            max_memory=None if device_map_override is not None else max_mem,
+            device_map=ink_dmap,
+            max_memory=ink_mem,
             trust_remote_code=trust_remote_code,
         )
         if not use_kernels:

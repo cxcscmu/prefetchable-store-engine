@@ -704,11 +704,13 @@ def train_hf(args):
     world = int(os.environ.get("WORLD_SIZE", "1"))
     local_rank = int(os.environ.get("LOCAL_RANK", "0"))
     rank = 0
+    gpr = max(1, int(args.gpus_per_rank))
+    base_gpu = local_rank * gpr
     if world > 1:
         dist.init_process_group("nccl", timeout=datetime.timedelta(minutes=90))
         rank = dist.get_rank()
-        torch.cuda.set_device(local_rank)
-        dev = torch.device(f"cuda:{local_rank}")
+        torch.cuda.set_device(base_gpu)
+        dev = torch.device(f"cuda:{base_gpu}")
     else:
         if args.family == "deepseek_v41" and torch.cuda.is_available() and torch.cuda.device_count() >= 2:
             dev = torch.device("cuda:1")
@@ -717,7 +719,7 @@ def train_hf(args):
     if torch.cuda.is_available():
         torch.set_float32_matmul_precision("high")
     if rank == 0:
-        print(f"Loading {args.model} ({args.family}) for DFlash training (world={world}, dev={dev})...", flush=True)
+        print(f"Loading {args.model} ({args.family}) for DFlash training (world={world}, gpr={gpr}, dev={dev})...", flush=True)
     if args.family == "deepseek_v41":
         bundle = chf.load_deepseek_v41(
             args.model,
@@ -731,8 +733,13 @@ def train_hf(args):
         if dev.type == "cuda":
             torch.cuda.set_device(dev)
     else:
-        dmap_ov = {"": local_rank} if world > 1 else None
-        tok, model = chf.load_hf_model_and_tok(args.family, args.model, use_kernels=False, device_map_override=dmap_ov)
+        tok, model = chf.load_hf_model_and_tok(
+            args.family,
+            args.model,
+            use_kernels=False,
+            n_gpu_override=gpr if world > 1 else None,
+            gpu_offset=base_gpu if world > 1 else 0,
+        )
     cfg = model.config.text_config if hasattr(model.config, "text_config") else model.config
     H = cfg.hidden_size
     NH = min(16, cfg.num_attention_heads)
@@ -808,6 +815,7 @@ def train_hf(args):
             for row in p_ten[:16].tolist():
                 eval_s.append([int(x) for x in row])
         train_s = [list(map(int, r)) for r in tr_all_online[:min(64, len(tr_all_online))].tolist()]
+        prompt_pool = [list(map(int, r)) for r in tr_all_online[:min(max(64, args.rollout_seqs), len(tr_all_online))].tolist()]
         if world > 1:
             tr_all_online = tr_all_online[rank::world]
         if rank == 0:
@@ -816,7 +824,8 @@ def train_hf(args):
         n_tr_seqs = args.train_seqs if args.train_seqs > 0 else max(64, (args.train_windows + 15) // 16)
         n_ev_seqs = args.eval_seqs if args.eval_seqs > 0 else max(8, (args.eval_windows + 3) // 4)
         train_s, eval_s = build_multidomain_sequences(tok, SEQ, n_tr_seqs, n_ev_seqs, args.data_pt, args.wikitext)
-    tr_prompts = build_rollout_prompts(tok, train_s, args.rollout_seqs, args.rollout_prompt_len, is_eval=False)
+        prompt_pool = train_s
+    tr_prompts = build_rollout_prompts(tok, prompt_pool, args.rollout_seqs, args.rollout_prompt_len, is_eval=False)
     ev_prompts = build_rollout_prompts(tok, eval_s, args.eval_rollout_seqs, args.rollout_prompt_len, is_eval=True)
     tr_prompts_rank = tr_prompts[rank::world] if world > 1 else tr_prompts
     ev_prompts_rank = ev_prompts if rank == 0 else []
@@ -923,7 +932,7 @@ def train_hf(args):
         if rank == 0:
             print(f"Resumed DFlash from {ckpt_path} at step={start_step} best_tau={best_tau:.3f}", flush=True)
 
-    drafter_run = DDP(drafter, device_ids=[local_rank]) if world > 1 else (torch.compile(drafter) if getattr(args, "compile", False) else drafter)
+    drafter_run = DDP(drafter, device_ids=[base_gpu]) if world > 1 else (torch.compile(drafter) if getattr(args, "compile", False) else drafter)
 
     ev_wiki_pairs = None
     ev_roll_pairs = None
@@ -1089,8 +1098,8 @@ def train_hf(args):
                            "bytes": os.path.getsize(args.out)}, f, indent=2)
     if world > 1:
         dist.barrier()
-    if dev.type == "cuda":
-        torch.cuda.set_device(dev)
+        if dev.type == "cuda":
+            torch.cuda.set_device(dev)
         dist.destroy_process_group()
 
 
@@ -1125,6 +1134,7 @@ def main():
     ap.add_argument("--shortlist-vocab", type=int, default=32768)
     ap.add_argument("--online-tokens", type=int, default=0)
     ap.add_argument("--data-dir", default="")
+    ap.add_argument("--gpus-per-rank", type=int, default=1)
     ap.add_argument("--compile", action="store_true")
     ap.add_argument("--lr", type=float, default=8e-4)
     args = ap.parse_args()
