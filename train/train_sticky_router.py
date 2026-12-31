@@ -256,7 +256,7 @@ def train_real_hf_dmg2(args: argparse.Namespace) -> int:
     print(f"[sticky-dmg2] loading {args.model} ({args.family}: E={E}, H={H}, K={K}, rule={rule})", flush=True)
     if args.family == "deepseek_v41":
         tok, _model, model_forward, routers, input_dev = load_deepseek_v41(
-            args.model, batch_size=args.batch_size, seq_len=args.seq_len
+            args.model, batch_size=args.batch_size, seq_len=args.seq_len, prepare_fast_experts=False
         )
     else:
         tok, model = load_hf_model_and_tok(args.family, args.model, use_kernels=False)

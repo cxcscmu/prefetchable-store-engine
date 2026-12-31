@@ -971,6 +971,7 @@ def load_deepseek_v41(
     *,
     tiny: bool = False,
     engram_cpu: bool = True,
+    prepare_fast_experts: bool = True,
     load_workers: int = 8,
     hf_cache: Optional[str] = None,
     hf_token: Optional[str] = None,
@@ -1175,22 +1176,27 @@ def load_deepseek_v41(
         p.requires_grad_(False)
 
     blocks = [layer.ffn for layer in ds_m.layers]
-    fast_exp = prepare_deepseek_fast_experts(blocks, mdev, ds_model, int(margs.dim), tiny=tiny)
+    fast_exp = (
+        prepare_deepseek_fast_experts(blocks, mdev, ds_model, int(margs.dim), tiny=tiny)
+        if prepare_fast_experts
+        else [None] * len(blocks)
+    )
     routers = [(f"layers.{L}.ffn.gate", layer.ffn.gate) for L, layer in enumerate(ds_m.layers)]
 
-    def forward_backbone(ids: torch.Tensor, return_logits: bool = False) -> Optional[torch.Tensor]:
+    def forward_backbone(ids: torch.Tensor, return_logits: bool = False, start_pos: int = 0) -> Optional[torch.Tensor]:
         with ds_model.set_dtype(torch.bfloat16):
-            ds_model.shared_attn.compress_kv = None
-            ds_model.shared_attn.index_k = None
-            ds_model.shared_attn.topk_idxs = None
-            ds_model.shared_attn.candidates = None
+            if start_pos == 0:
+                ds_model.shared_attn.compress_kv = None
+                ds_model.shared_attn.index_k = None
+                ds_model.shared_attn.topk_idxs = None
+                ds_model.shared_attn.candidates = None
 
             ids_cpu = ids.cpu() if ids.device.type != "cpu" else ids
-            engram_hashes = ds_m.engram_hash(ids_cpu, 0, None) if ds_m.engram_hash is not None else None
+            engram_hashes = ds_m.engram_hash(ids_cpu, start_pos, None) if ds_m.engram_hash is not None else None
             if use_gpu:
                 torch.cuda.set_device(in_dev)
             h0 = ds_m.embed(ids.to(in_dev))
-            if on_embed_cb is not None:
+            if on_embed_cb is not None and start_pos == 0:
                 on_embed_cb(h0)
             h = h0.unsqueeze(2).repeat(1, 1, ds_m.hc_mult, 1)
             pre_mix = ds_model.make_identity_pre_mix(h, ds_m.hc_mult)
@@ -1225,7 +1231,7 @@ def load_deepseek_v41(
                 if layer.engram is not None:
                     eh = engram_hashes[:, :, layer.engram.layer_hash_index, :]
                     h = layer.engram(h, eh if engram_cpu else eh.to(run_dev), None)
-                h, pre_mix = layer(h, 0, pre_mix, None)
+                h, pre_mix = layer(h, start_pos, pre_mix, None)
                 # Fix 3: apply final layer.hc_pre BEFORE offloading layer back to CPU
                 if return_logits and L == len(ds_m.layers) - 1:
                     h = layer.hc_pre(h, pre_mix)

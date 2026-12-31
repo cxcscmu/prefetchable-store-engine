@@ -678,16 +678,24 @@ class _DeepSeekDFlashTeacher(nn.Module):
     def get_output_embeddings(self):
         return self._bundle.model.head
 
+    @torch.no_grad()
     def forward(self, input_ids: torch.Tensor, **kwargs):
         h = self._bundle.forward_backbone(input_ids, return_logits=True)
-        logits = F.linear(h.float(), self._bundle.model.head.weight.float())
+        head_w = self._bundle.model.head.weight
+        logits = F.linear(h.to(head_w.dtype), head_w)
         return type("DSOut", (), {"logits": logits, "hidden_states": None, "router_logits": None})()
 
-    @torch.no_grad()
+    @torch.inference_mode()
     def generate(self, input_ids: torch.Tensor, max_new_tokens: int = 192, **kwargs):
         cur = input_ids
-        for _ in range(max_new_tokens):
-            nxt = self.forward(cur).logits[:, -1, :].argmax(dim=-1, keepdim=True).to(cur.device)
+        prompt_len = cur.size(1)
+        head_w = self._bundle.model.head.weight
+        h = self._bundle.forward_backbone(cur, return_logits=True, start_pos=0)
+        nxt = F.linear(h[:, -1:, :].to(head_w.dtype), head_w).argmax(dim=-1).to(cur.device)
+        cur = torch.cat([cur, nxt], dim=1)
+        for t in range(1, max_new_tokens):
+            h = self._bundle.forward_backbone(nxt, return_logits=True, start_pos=prompt_len + t - 1)
+            nxt = F.linear(h[:, -1:, :].to(head_w.dtype), head_w).argmax(dim=-1).to(cur.device)
             cur = torch.cat([cur, nxt], dim=1)
         return cur
 
@@ -702,20 +710,26 @@ def train_hf(args):
         torch.cuda.set_device(local_rank)
         dev = torch.device(f"cuda:{local_rank}")
     else:
-        dev = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
+        if args.family == "deepseek_v41" and torch.cuda.is_available() and torch.cuda.device_count() >= 2:
+            dev = torch.device("cuda:1")
+        else:
+            dev = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
     if torch.cuda.is_available():
         torch.set_float32_matmul_precision("high")
     if rank == 0:
-        print(f"Loading {args.model} ({args.family}) for DFlash training (world={world})...", flush=True)
+        print(f"Loading {args.model} ({args.family}) for DFlash training (world={world}, dev={dev})...", flush=True)
     if args.family == "deepseek_v41":
         bundle = chf.load_deepseek_v41(
             args.model,
             batch_size=max(args.precompute_batch_size, args.gen_batch, 1),
             seq_len=512,
+            prepare_fast_experts=False,
             return_bundle=True,
         )
         tok = bundle.tok
         model = _DeepSeekDFlashTeacher(bundle)
+        if dev.type == "cuda":
+            torch.cuda.set_device(dev)
     else:
         dmap_ov = {"": local_rank} if world > 1 else None
         tok, model = chf.load_hf_model_and_tok(args.family, args.model, use_kernels=False, device_map_override=dmap_ov)
@@ -841,6 +855,8 @@ def train_hf(args):
     ev_roll = precompute_teacher_seqs(model, roll_ev_s, tap_ids, batch_size=pb, with_union=False, soft_k=32, hidden_size=H) if rank == 0 else (None,)*7
     if world > 1:
         dist.barrier()
+    if dev.type == "cuda":
+        torch.cuda.set_device(dev)
     tr_taps, tr_ids, tr_tgt, tr_th, tr_tkid, tr_tklp, tr_rout = tr_wiki
     ev_taps, ev_ids, ev_tgt, ev_th, _, _, _ = ev_wiki
     if rank == 0:
@@ -1073,6 +1089,8 @@ def train_hf(args):
                            "bytes": os.path.getsize(args.out)}, f, indent=2)
     if world > 1:
         dist.barrier()
+    if dev.type == "cuda":
+        torch.cuda.set_device(dev)
         dist.destroy_process_group()
 
 
