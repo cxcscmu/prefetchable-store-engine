@@ -1,0 +1,49 @@
+{
+  "date": "2026-12-31",
+  "model": "Qwen4-35B-A3B",
+  "family": "qwen4_moe",
+  "artifact": "derived/dflash.dmdf1.bin",
+  "bytes": 398671937,
+  "shortlist_vocab": 32768,
+  "eval": {
+    "final_tau": 2.391,
+    "acc0": 0.6367,
+    "acc1": 0.4062,
+    "acc2": 0.3164
+  },
+  "live_m4_fixed_n120": {
+    "dflash_v7_shortlist32k": {
+      "tok_s": 13.60,
+      "wait_ms": 4.10,
+      "tau": 1.82,
+      "tokens_per_step": 1.92,
+      "drafted": 416,
+      "verified": 51,
+      "accepted": 42,
+      "df_ms_per_run": 8.86
+    },
+    "dflash_v7_full_vocab": {
+      "tok_s": 9.24,
+      "wait_ms": 4.18,
+      "tau": 1.51,
+      "tokens_per_step": 1.51,
+      "df_ms_per_run": 9.32
+    },
+    "dflash_v5_shortlist32k": {
+      "tok_s": 7.31,
+      "wait_ms": 5.29,
+      "tau": 1.14,
+      "tokens_per_step": 1.27,
+      "df_ms_per_run": 8.63
+    },
+    "baseline_fast_n200": {
+      "tok_s": 24.61
+    }
+  },
+  "exact_verify_check_32": {
+    "logits_differ": 0,
+    "fixed_bytes_differ": 0,
+    "kv_bytes_differ": 0,
+    "ok": true
+  }
+}
