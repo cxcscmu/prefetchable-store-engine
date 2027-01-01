@@ -1,0 +1,92 @@
+{
+  "mode": "dmg2",
+  "model": "Qwen/Qwen3.8-Flash-Next",
+  "family": "qwen4_exp",
+  "layers": 48,
+  "experts": 512,
+  "hidden": 2560,
+  "topk": 10,
+  "rule": "softmax",
+  "cache_slots": 64,
+  "base_nll": 1.697736,
+  "block_sens_weights": [
+    0.981,
+    0.944,
+    0.9014,
+    1.0483,
+    0.9974,
+    0.952,
+    1.0216,
+    1.1542
+  ],
+  "exact_base": {
+    "full_kl": 0.0,
+    "dnll": 0.0,
+    "top1": 1.0,
+    "lru_miss": 0.283224,
+    "churn": 0.623663
+  },
+  "published_uniform_fast": {
+    "full_kl": 0.042833,
+    "dnll": -0.002019,
+    "top1": 0.936826,
+    "lru_miss": 0.246394,
+    "churn": 0.604251,
+    "miss_reduction_pct": 13.0
+  },
+  "used_fallback": false,
+  "selected": {
+    "lambda": 0.65,
+    "full_kl": 0.136856,
+    "dnll": 0.029391,
+    "top1": 0.885938,
+    "churn_before": 0.623663,
+    "churn_after": 0.530835,
+    "lru_miss_before": 0.283224,
+    "lru_miss_after": 0.121965,
+    "miss_reduction_pct": 56.94,
+    "bias_mean": 0.6664,
+    "bias_max": 0.9224
+  },
+  "candidates": [
+    {
+      "lambda": 0.3,
+      "full_kl": 0.074479,
+      "dnll": 0.012988,
+      "top1": 0.91633,
+      "churn_before": 0.623663,
+      "churn_after": 0.574053,
+      "lru_miss_before": 0.283224,
+      "lru_miss_after": 0.190501,
+      "miss_reduction_pct": 32.74,
+      "bias_mean": 0.2992,
+      "bias_max": 0.3815
+    },
+    {
+      "lambda": 0.45,
+      "full_kl": 0.097436,
+      "dnll": 0.011899,
+      "top1": 0.904013,
+      "churn_before": 0.623663,
+      "churn_after": 0.554011,
+      "lru_miss_before": 0.283224,
+      "lru_miss_after": 0.156725,
+      "miss_reduction_pct": 44.66,
+      "bias_mean": 0.4556,
+      "bias_max": 0.5996
+    },
+    {
+      "lambda": 0.65,
+      "full_kl": 0.136856,
+      "dnll": 0.029391,
+      "top1": 0.885938,
+      "churn_before": 0.623663,
+      "churn_after": 0.530835,
+      "lru_miss_before": 0.283224,
+      "lru_miss_after": 0.121965,
+      "miss_reduction_pct": 56.94,
+      "bias_mean": 0.6664,
+      "bias_max": 0.9224
+    }
+  ]
+}
