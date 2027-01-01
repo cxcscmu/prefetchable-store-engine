@@ -1,0 +1,23 @@
+{
+  "date": "2027-01-01",
+  "model": "Inkling-2-Mini",
+  "family": "inkling2_loop",
+  "artifact": "derived/dflash.dmdf1.bin",
+  "bytes": 477980737,
+  "shortlist_vocab": 32768,
+  "eval": {
+    "final_tau": 2.395,
+    "acc0": 0.6406,
+    "acc1": 0.4375,
+    "acc2": 0.2969
+  },
+  "dflash_check_m4": {
+    "backends": "cpu+metal",
+    "layers": 5,
+    "hidden": 2304,
+    "block": 8,
+    "cpu_min_ms": 11.08,
+    "metal_min_ms": 5.72,
+    "ok": true
+  }
+}
