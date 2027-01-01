@@ -707,10 +707,13 @@ def train_hf(args):
     gpr = max(1, int(args.gpus_per_rank))
     base_gpu = local_rank * gpr
     if world > 1:
-        dist.init_process_group("nccl", timeout=datetime.timedelta(minutes=90))
-        rank = dist.get_rank()
         torch.cuda.set_device(base_gpu)
         dev = torch.device(f"cuda:{base_gpu}")
+        try:
+            dist.init_process_group("nccl", timeout=datetime.timedelta(minutes=90), device_id=dev)
+        except TypeError:
+            dist.init_process_group("nccl", timeout=datetime.timedelta(minutes=90))
+        rank = dist.get_rank()
     else:
         if args.family == "deepseek_v41" and torch.cuda.is_available() and torch.cuda.device_count() >= 2:
             dev = torch.device("cuda:1")
@@ -932,7 +935,7 @@ def train_hf(args):
         if rank == 0:
             print(f"Resumed DFlash from {ckpt_path} at step={start_step} best_tau={best_tau:.3f}", flush=True)
 
-    drafter_run = DDP(drafter, device_ids=[base_gpu]) if world > 1 else (torch.compile(drafter) if getattr(args, "compile", False) else drafter)
+    drafter_run = DDP(drafter, device_ids=[base_gpu], output_device=base_gpu) if world > 1 else (torch.compile(drafter) if getattr(args, "compile", False) else drafter)
 
     ev_wiki_pairs = None
     ev_roll_pairs = None
@@ -1009,6 +1012,8 @@ def train_hf(args):
                 model, chunk_seqs, tap_ids, batch_size=pb, with_union=args.with_union,
                 n_moe=n_moe, n_exp=n_exp, topk=topk_u, soft_k=32, hidden_size=H
             )
+            if dev.type == "cuda":
+                torch.cuda.set_device(dev)
         drafter_run.train()
         use_roll = has_roll_tr and (step % 3 == 0 if online_mode else step % 2 == 0)
         src = tr_roll if use_roll else (online_cache if online_mode else tr_wiki)
@@ -1041,6 +1046,8 @@ def train_hf(args):
         opt.step()
         sched.step()
         running_loss += loss.item()
+        if rank == 0 and (step == 10 or (step % 100 == 0 and step % 500 != 0 and step != total_steps)):
+            print(f"[progress] Step {step}/{total_steps}: loss={loss.item():.4f} ({time.time()-t1:.1f}s)", flush=True)
         if (step % 500 == 0 or step == total_steps) and rank == 0:
             tr_acc0 = float((lg[:, 0].argmax(-1) == tg[:, 0]).float().mean().item())
             if has_roll_ev:
