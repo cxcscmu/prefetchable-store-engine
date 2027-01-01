@@ -45,6 +45,11 @@ def _apply_rope(t: torch.Tensor, pos_offset: int) -> torch.Tensor:
     return torch.cat([x1 * c - x2 * s, x2 * c + x1 * s], dim=-1)
 
 
+def _rms_norm(mod: nn.RMSNorm, x: torch.Tensor) -> torch.Tensor:
+    y = F.rms_norm(x.float(), mod.normalized_shape, mod.weight.float(), mod.eps)
+    return y.to(x.dtype)
+
+
 class DFlashBlockLayer(nn.Module):
     """Single block-diffusion draft layer with joint [ctx_kv, nx] cross-attention."""
 
@@ -66,14 +71,14 @@ class DFlashBlockLayer(nn.Module):
     def forward(self, x: torch.Tensor, ctx_kv: torch.Tensor) -> torch.Tensor:
         B, W, H = x.shape
         S = ctx_kv.size(1)
-        nx = self.n1(x)
+        nx = _rms_norm(self.n1, x)
         q = _apply_rope(self.q(nx).view(B, W, self.nh, self.hd).transpose(1, 2), S)
-        kv_in = torch.cat([self.n1(ctx_kv), nx], dim=1)
+        kv_in = torch.cat([_rms_norm(self.n1, ctx_kv), nx], dim=1)
         k = _apply_rope(self.k_ctx(kv_in).view(B, S + W, self.nh, self.hd).transpose(1, 2), 0)
         v = self.v_ctx(kv_in).view(B, S + W, self.nh, self.hd).transpose(1, 2)
         att = F.scaled_dot_product_attention(q, k, v, is_causal=False)
         x = x + self.o(att.transpose(1, 2).contiguous().view(B, W, H))
-        nx2 = self.n2(x)
+        nx2 = _rms_norm(self.n2, x)
         return x + self.d(F.silu(self.g(nx2)) * self.u(nx2))
 
 
@@ -106,7 +111,7 @@ class DFlashDrafter(nn.Module):
         x = torch.cat([anchor_emb, self.mask_emb.expand(B, block_len - 1, H)], dim=1) + self.pos_emb[:, :block_len, :]
         for blk in self.layers:
             x = blk(x, ctx)
-        h = self.norm(x)
+        h = _rms_norm(self.norm, x)
         union_logits = self.union_proj(h).view(B, block_len, self.n_moe, self.n_exp) if self.union_proj is not None else None
         return h, union_logits
 
@@ -533,12 +538,12 @@ def precompute_teacher_seqs(model, seqs, tap_ids, batch_size: int = 2,
                         def _make_hk(key):
                             def _hk(_m, _inp, out):
                                 h = out[0] if isinstance(out, tuple) else out
-                                captured[key] = _slice_stream0(h, hidden_size).detach().to("cpu", dtype=torch.float16)
+                                captured[key] = _slice_stream0(h, hidden_size).detach().to("cpu", dtype=torch.bfloat16)
                             return _hk
                         handles.append(layers_list[idx].register_forward_hook(_make_hk(idx)))
                 def _norm_hk(_m, _inp, out):
                     h = out[0] if isinstance(out, tuple) else out
-                    captured["norm"] = h.detach().to("cpu", dtype=torch.float16)
+                    captured["norm"] = h.detach().to("cpu", dtype=torch.bfloat16)
                 handles.append(final_norm.register_forward_hook(_norm_hk))
             try:
                 kw = {"output_hidden_states": not can_hook, "use_cache": False}
@@ -556,14 +561,16 @@ def precompute_teacher_seqs(model, seqs, tap_ids, batch_size: int = 2,
                     dim=-1,
                 )
             else:
-                th_cpu = out.hidden_states[-1].detach().to("cpu", dtype=torch.float16)
+                th_cpu = out.hidden_states[-1].detach().to("cpu", dtype=torch.bfloat16)
                 h_t = hidden_size if hidden_size > 0 else th_cpu.size(-1)
                 t_cpu = th_cpu if use_final_only else torch.cat(
                     [th_cpu if (idx < 0 or idx == len(out.hidden_states) - 2)
-                     else _slice_stream0(out.hidden_states[idx + 1].detach().to("cpu", dtype=torch.float16), h_t)
+                     else _slice_stream0(out.hidden_states[idx + 1].detach().to("cpu", dtype=torch.bfloat16), h_t)
                      for idx in tap_ids],
                     dim=-1,
                 )
+            th_cpu = torch.nan_to_num(th_cpu, nan=0.0)
+            t_cpu = torch.nan_to_num(t_cpu, nan=0.0)
             lg = out.logits
             tk_v, tk_i = lg.float().topk(soft_k, dim=-1)
             taps_list.append(t_cpu)
@@ -917,7 +924,7 @@ def train_hf(args):
               f"(coverage={counts[shortlist_ids].sum().item()/max(1, counts.sum().item()):.4f}) "
               f"top15={[tok.decode([tid]) for tid in shortlist_ids[:15]]}", flush=True)
 
-    ckpt_path = args.out + ".ckpt.pt"
+    ckpt_path = os.path.join(args.data_dir, os.path.basename(args.out) + ".ckpt.pt") if args.data_dir else (args.out + ".ckpt.pt")
     start_step = 0
     best_tau = -1.0
     best_state = None
@@ -1015,7 +1022,7 @@ def train_hf(args):
             if dev.type == "cuda":
                 torch.cuda.set_device(dev)
         drafter_run.train()
-        use_roll = has_roll_tr and (step % 3 == 0 if online_mode else step % 2 == 0)
+        use_roll = has_roll_tr and (step % 2 == 0)
         src = tr_roll if use_roll else (online_cache if online_mode else tr_wiki)
         s_taps, s_ids, s_tgt, s_th, s_tkid, s_tklp, s_rout = src
         si = torch.randint(0, s_taps.size(0), (bs,))
@@ -1042,10 +1049,21 @@ def train_hf(args):
                                  alpha_h=0.2 if th is not None else 0.0, topk_ids=tkid, topk_lp=tklp,
                                  pos_mask=pm)
         loss.backward()
-        torch.nn.utils.clip_grad_norm_(drafter_run.parameters(), 1.0)
-        opt.step()
-        sched.step()
-        running_loss += loss.item()
+        grad_norm = torch.nn.utils.clip_grad_norm_(drafter_run.parameters(), 1.0)
+        finite_ok = torch.tensor(
+            [1 if (torch.isfinite(loss).item() and torch.isfinite(grad_norm).item()) else 0],
+            device=dev, dtype=torch.int32,
+        )
+        if world > 1:
+            dist.all_reduce(finite_ok, op=dist.ReduceOp.MIN)
+        if int(finite_ok.item()) == 1:
+            opt.step()
+            sched.step()
+            running_loss += loss.item()
+        else:
+            opt.zero_grad(set_to_none=True)
+            if rank == 0:
+                print(f"[warn] Step {step}: skipped non-finite step (loss={loss.item()}, gnorm={float(grad_norm)})", flush=True)
         if rank == 0 and (step == 10 or (step % 100 == 0 and step % 500 != 0 and step != total_steps)):
             print(f"[progress] Step {step}/{total_steps}: loss={loss.item():.4f} ({time.time()-t1:.1f}s)", flush=True)
         if (step % 500 == 0 or step == total_steps) and rank == 0:
@@ -1085,7 +1103,6 @@ def train_hf(args):
         if best_state is not None:
             drafter.load_state_dict({k: v.to(dev) for k, v in best_state.items()})
             print(f"Restored best blended_tau={best_tau:.2f}/{W} checkpoint for export", flush=True)
-            torch.save({"state_dict": best_state, "tap_ids": tap_ids, "block": W, "best_tau": best_tau}, args.out + ".pt")
 
         if has_roll_ev:
             final_tau, final_acc0, final_acc1, final_acc2 = eval_cached_tau(drafter, lm_w, emb_w, ev_roll_pairs, C, W, ev_roll[0], ev_roll[1], ev_roll[2])
