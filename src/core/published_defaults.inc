@@ -369,7 +369,32 @@ static const char* PUBLISHED_DEFAULTS = R"JSON({
    ]
   },
   "drafting": {
-   "cost_prior": null
+   "cost_prior": {
+    "measured": "Base M4 16GB Prec::I8 verify-bench (results/mac_q4_verify_v4_2026-12-16.json & mac_q4_unified_v6_2026-12-20.json)",
+    "pass_ms_over_step_ms": [
+     0,
+     1.0,
+     1.27,
+     1.61,
+     1.84,
+     2.16,
+     2.48,
+     2.79,
+     3.09
+    ],
+    "wait_over_step_wait": [
+     0,
+     1.0,
+     1.6,
+     2.1,
+     2.5,
+     3.0,
+     3.4,
+     3.8,
+     4.2
+    ]
+   },
+   "head_rule": "cost"
   },
   "modes": {
    "exact": {
@@ -400,8 +425,9 @@ static const char* PUBLISHED_DEFAULTS = R"JSON({
     "cache": "auto",
     "carried": "carried from Qwen3.6-35B-A3B's published manifest (python/convert/qwen3_5_moe/moved-store.json, where its measurements are); not measured on this model",
     "drafts": {
-     "head": false,
-     "lookup": false
+     "head": true,
+     "lookup": false,
+     "max": 3
     },
     "mode": "exact",
     "modes": {

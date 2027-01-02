@@ -36,9 +36,13 @@ class DFlashSource : public DraftSource {
   std::function<void(int, const int32_t*, int)> prefetch;
   std::function<void()> release;  // the last batch is no longer wanted (restart())
   int union_k = 8;
-  int vocab_limit = 0;        // 0: full vocab; >0: prefix shortlist VO (DMENG_DFLASH_VOCAB / --dflash-vocab)
+  int vocab_limit = 0;        // 0: embedded shortlist or full; <0: force full vocab; >0: cap shortlist VO
   std::vector<uint32_t> shortlist_ids;  // optional frequency-ranked token IDs (FLAG_SHORTLIST)
+  const uint32_t* shortlist_ptr() const {
+    return (vocab_limit < 0 || shortlist_ids.empty()) ? nullptr : shortlist_ids.data();
+  }
   int shortlist_n() const {
+    if (vocab_limit < 0) return 0;
     if (shortlist_ids.empty()) return vocab_limit;
     const int n = (int)shortlist_ids.size();
     return (vocab_limit > 0 && vocab_limit < n) ? vocab_limit : n;

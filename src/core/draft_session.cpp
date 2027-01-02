@@ -63,17 +63,16 @@ bool DraftSession::init(Model& M, Core& C, const std::string& model_dir, int ctx
   // every source is in dr.extra before dr.init, which sizes the controller's tables from them; the cheapest are asked first
   if (!o.dflash_path.empty()) {
     if (!df.load(o.dflash_path, mi, C.pool.get(), err)) return false;
-    if (o.dflash_vocab > 0) df.vocab_limit = o.dflash_vocab;
+    if (o.dflash_vocab != 0) df.vocab_limit = o.dflash_vocab;
     M.set_dflash_taps(df.tap_ids);
     df.hidden = [&M] { return M.dflash_tap(-1); };
     df.embed = [&M](int32_t t, float* e) { return M.embed_row(t, e); };
     df.head = [this, &M](const float* z, float* c) {
-      const uint32_t* sl_ptr = df.shortlist_ids.empty() ? nullptr : df.shortlist_ids.data();
-      return M.head_argmax(z, c, df.shortlist_n(), sl_ptr);
+      return M.head_argmax(z, c, df.shortlist_n(), df.shortlist_ptr());
     };
     df.head_n = [this, &M](const float* z, int n, int32_t* id, float* c) {  // on the CPU: head_argmax row by row, never the GPU's
       const int sl_n = df.shortlist_n();
-      const uint32_t* sl_ptr = df.shortlist_ids.empty() ? nullptr : df.shortlist_ids.data();
+      const uint32_t* sl_ptr = df.shortlist_ptr();
       return df.cpu_only ? M.Model::head_argmax_n(z, n, id, c, sl_n, sl_ptr)
                          : M.head_argmax_n(z, n, id, c, sl_n, sl_ptr);
     };

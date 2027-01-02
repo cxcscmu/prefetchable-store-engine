@@ -348,7 +348,7 @@ struct Flash : Model {
   // GatedResidual, after its products: normed (per-stream norms) -> mixed [H] and inj [HC] from down / up / inject rows
   void hc_norm(const HCw& w, const float* hyper, float* normed) const;
   void hc_lo(float* lo) const;  // silu(lo / HC), in place
-  bool fast_sigm() const { return !ref && core->ns.on; }  // fast mode: the mixers' sigmoid in NEON lanes (exact mode keeps expf's bits)
+  bool fast_sigm() const { return !ref && core->ns.on && core->ns.read_w > 0; }  // fast mode: the mixers' sigmoid in NEON lanes (exact & w=0 keep expf's bits)
   void hc_mix(const float* normed, const float* up, const float* inj_raw, float* mixed, float* inj) const;
   // the PLE after its products: key [HC H] (raw), value [H], hyper -> gated and normed [HC H]; then per channel the
   // convolution over [state, normed] (silu), the state moving by one (commit) or not

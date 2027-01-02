@@ -51,7 +51,7 @@ static const char* HELP_SHORT = R"(usage: dmeng --model DIR (--prompt TEXT | --p
   --cache-gb G|auto      Expert cache budget in GB (default auto: sized from free memory)
   --drafts 0|1           Speculative draft & verify in exact and fast mode (default: profile's)
   --dflash F             Optional DFlash block-diffusion drafter (.dmdf1.bin)
-  --dflash-vocab N       Prefix shortlist vocab size for DFlash head (0=full)
+  --dflash-vocab N       Prefix shortlist vocab size for DFlash head (0=embedded/full, -1=force full, >0=cap)
   --model-opt gpu_decode=0|1   Override hardware-adaptive Metal GPU decode (auto by default)
   --json F               Write structured run statistics JSON to F
   --help-advanced        Show all advanced engine, router, cache, and profiling flags
