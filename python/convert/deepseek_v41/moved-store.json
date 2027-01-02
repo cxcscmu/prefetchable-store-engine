@@ -392,6 +392,56 @@
    "role": "sticky_gates",
    "precision": "dmg2",
    "optional": true
+  },
+  {
+   "path": "routers/mlp_k4_h512.safetensors",
+   "bytes": 1081082488,
+   "sha256": "d7fd995e7cc7a416ad4052a07cfa23aefe2971abecaffe775d8eb14d324930c1",
+   "role": "router",
+   "precision": "f16/f32",
+   "optional": false
+  },
+  {
+   "path": "derived/router.mlp_k4_h512.q8.dmr1.d7fd995e7cc7.bin",
+   "bytes": 579207168,
+   "sha256": "c11c7c10fcd03420845154b86c72f536b8b9cf74000d9392b10b018714f61106",
+   "role": "router_derived",
+   "derived_id": "router.mlp_k4_h512.q8",
+   "precision": "q8",
+   "optional": false
+  },
+  {
+   "path": "routers/mlp_k8_h512.safetensors",
+   "bytes": 1044382304,
+   "sha256": "c603af7ab997e3ad773579ba34e320e94736c73dae408a3f4c6053ab86958169",
+   "role": "router",
+   "precision": "f16/f32",
+   "optional": true
+  },
+  {
+   "path": "routers/linear_k4.safetensors",
+   "bytes": 457022552,
+   "sha256": "9645401427f5095fd46d293033857b5d591414101757d502ef2cd119585f404f",
+   "role": "router",
+   "precision": "f16/f32",
+   "optional": true
+  },
+  {
+   "path": "derived/router.linear_k4.q8.dmr1.9645401427f5.bin",
+   "bytes": 246284288,
+   "sha256": "064fd44848176f13eff826cb90d47c8f0cc24f2031ed89d7300252f433290287",
+   "role": "router_derived",
+   "derived_id": "router.linear_k4.q8",
+   "precision": "q8",
+   "optional": true
+  },
+  {
+   "path": "routers/linear_k2.safetensors",
+   "bytes": 464886872,
+   "sha256": "32bd919e39465d27e89ec30d1bde52ad95f8adecc256918a892f545697b480ac",
+   "role": "router",
+   "precision": "f16/f32",
+   "optional": true
   }
  ],
  "model": {
@@ -483,7 +533,112 @@
    "embedding": "not copied: one bf16 row per token is read from embeddings.safetensors"
   }
  },
- "routers": [],
+ "routers": [
+  {
+   "id": "mlp_k4_h512",
+   "path": "routers/mlp_k4_h512.safetensors",
+   "default": true,
+   "form": "mlp",
+   "lag": 4,
+   "hidden": 512,
+   "index": "layer",
+   "targets": 40,
+   "bytes": 1081082488,
+   "sha256": "d7fd995e7cc7a416ad4052a07cfa23aefe2971abecaffe775d8eb14d324930c1",
+   "features": {
+    "inputs": [
+     "emb",
+     "h_prev",
+     "h_lag"
+    ],
+    "layout": "x = [rmsnorm(emb) * emb_norm.weight, h_prev, h_lag]; h_lag absent for layers L < lag",
+    "emb": "the embed row of the token (bf16 widened to f32)",
+    "h": "the MoE block input (ffn_norm(hc_pre(x, attn_pre))); h_prev at layer L for the previous token (zero at position 0), h_lag at layer L - lag for this token",
+    "rms_eps": 1.1920929e-07,
+    "activation": "gelu_erf",
+    "output": "z = lin.weight @ x + lin.bias [+ mlp.2.weight @ gelu(mlp.0.weight @ x + mlp.0.bias) + mlp.2.bias]; the top m of z name the experts of layer L"
+   },
+   "dtypes": "matrices f16, vectors (emb_norm, biases) f32"
+  },
+  {
+   "id": "mlp_k8_h512",
+   "path": "routers/mlp_k8_h512.safetensors",
+   "default": false,
+   "form": "mlp",
+   "lag": 8,
+   "hidden": 512,
+   "index": "layer",
+   "targets": 40,
+   "bytes": 1044382304,
+   "sha256": "c603af7ab997e3ad773579ba34e320e94736c73dae408a3f4c6053ab86958169",
+   "features": {
+    "inputs": [
+     "emb",
+     "h_prev",
+     "h_lag"
+    ],
+    "layout": "x = [rmsnorm(emb) * emb_norm.weight, h_prev, h_lag]; h_lag absent for layers L < lag",
+    "emb": "the embed row of the token (bf16 widened to f32)",
+    "h": "the MoE block input (ffn_norm(hc_pre(x, attn_pre))); h_prev at layer L for the previous token (zero at position 0), h_lag at layer L - lag for this token",
+    "rms_eps": 1.1920929e-07,
+    "activation": "gelu_erf",
+    "output": "z = lin.weight @ x + lin.bias [+ mlp.2.weight @ gelu(mlp.0.weight @ x + mlp.0.bias) + mlp.2.bias]; the top m of z name the experts of layer L"
+   },
+   "dtypes": "matrices f16, vectors (emb_norm, biases) f32"
+  },
+  {
+   "id": "linear_k4",
+   "path": "routers/linear_k4.safetensors",
+   "default": false,
+   "form": "linear",
+   "lag": 4,
+   "hidden": 0,
+   "index": "layer",
+   "targets": 40,
+   "bytes": 457022552,
+   "sha256": "9645401427f5095fd46d293033857b5d591414101757d502ef2cd119585f404f",
+   "features": {
+    "inputs": [
+     "emb",
+     "h_prev",
+     "h_lag"
+    ],
+    "layout": "x = [rmsnorm(emb) * emb_norm.weight, h_prev, h_lag]; h_lag absent for layers L < lag",
+    "emb": "the embed row of the token (bf16 widened to f32)",
+    "h": "the MoE block input (ffn_norm(hc_pre(x, attn_pre))); h_prev at layer L for the previous token (zero at position 0), h_lag at layer L - lag for this token",
+    "rms_eps": 1.1920929e-07,
+    "activation": "gelu_erf",
+    "output": "z = lin.weight @ x + lin.bias [+ mlp.2.weight @ gelu(mlp.0.weight @ x + mlp.0.bias) + mlp.2.bias]; the top m of z name the experts of layer L"
+   },
+   "dtypes": "matrices f16, vectors (emb_norm, biases) f32"
+  },
+  {
+   "id": "linear_k2",
+   "path": "routers/linear_k2.safetensors",
+   "default": false,
+   "form": "linear",
+   "lag": 2,
+   "hidden": 0,
+   "index": "layer",
+   "targets": 40,
+   "bytes": 464886872,
+   "sha256": "32bd919e39465d27e89ec30d1bde52ad95f8adecc256918a892f545697b480ac",
+   "features": {
+    "inputs": [
+     "emb",
+     "h_prev",
+     "h_lag"
+    ],
+    "layout": "x = [rmsnorm(emb) * emb_norm.weight, h_prev, h_lag]; h_lag absent for layers L < lag",
+    "emb": "the embed row of the token (bf16 widened to f32)",
+    "h": "the MoE block input (ffn_norm(hc_pre(x, attn_pre))); h_prev at layer L for the previous token (zero at position 0), h_lag at layer L - lag for this token",
+    "rms_eps": 1.1920929e-07,
+    "activation": "gelu_erf",
+    "output": "z = lin.weight @ x + lin.bias [+ mlp.2.weight @ gelu(mlp.0.weight @ x + mlp.0.bias) + mlp.2.bias]; the top m of z name the experts of layer L"
+   },
+   "dtypes": "matrices f16, vectors (emb_norm, biases) f32"
+  }
+ ],
  "extras": {
   "engram": {
    "required": true,
@@ -518,36 +673,52 @@
    "path": "derived/sticky.dmg2.bin",
    "bytes": 30748,
    "sha256": "d6b36ea253fd3972a19950c5ab38239c9cbd5e515ebac4b4436f324dabef4516"
+  },
+  {
+   "id": "router.mlp_k4_h512.q8",
+   "from": [
+    "routers/mlp_k4_h512.safetensors"
+   ],
+   "engine_format": "dmr1",
+   "bits": 8,
+   "path": "derived/router.mlp_k4_h512.q8.dmr1.d7fd995e7cc7.bin",
+   "bytes": 579207168,
+   "sha256": "c11c7c10fcd03420845154b86c72f536b8b9cf74000d9392b10b018714f61106",
+   "optional": false
+  },
+  {
+   "id": "router.mlp_k8_h512.q8",
+   "from": [
+    "routers/mlp_k8_h512.safetensors"
+   ],
+   "engine_format": "dmr1",
+   "bits": 8,
+   "path": null
+  },
+  {
+   "id": "router.linear_k4.q8",
+   "from": [
+    "routers/linear_k4.safetensors"
+   ],
+   "engine_format": "dmr1",
+   "bits": 8,
+   "path": "derived/router.linear_k4.q8.dmr1.9645401427f5.bin",
+   "bytes": 246284288,
+   "sha256": "064fd44848176f13eff826cb90d47c8f0cc24f2031ed89d7300252f433290287",
+   "optional": true
+  },
+  {
+   "id": "router.linear_k2.q8",
+   "from": [
+    "routers/linear_k2.safetensors"
+   ],
+   "engine_format": "dmr1",
+   "bits": 8,
+   "path": null
   }
  ],
  "legacy": [],
- "pending": [
-  {
-   "id": "full_k4_h512",
-   "path": "routers/full_k4_h512.safetensors",
-   "default": true,
-   "form": "mlp",
-   "lag": 4,
-   "hidden": 512,
-   "index": "layer",
-   "targets": 40,
-   "features": {
-    "inputs": [
-     "emb",
-     "h_prev",
-     "h_lag"
-    ],
-    "layout": "x = [rmsnorm(emb) * emb_norm.weight, h_prev, h_lag]; h_lag absent for layers L < lag",
-    "emb": "the embed row of the token (bf16 widened to f32)",
-    "h": "the MoE block input (ffn_norm(hc_pre(x, attn_pre))); h_prev at layer L for the previous token (zero at position 0), h_lag at layer L - lag for this token",
-    "rms_eps": 1.1920929e-07,
-    "activation": "gelu_erf",
-    "output": "z = lin.weight @ x + lin.bias + mlp.2.weight @ gelu(mlp.0.weight @ x + mlp.0.bias) + mlp.2.bias; the top m of z name the experts of layer L"
-   },
-   "dtypes": "matrices f16, vectors (emb_norm, biases) f32",
-   "status": "trained (train/router_deepseek_v41.py, run dsv41_r_main); export with train/export_routers.py container deepseek_v41, then list it under routers"
-  }
- ],
+ "pending": [],
  "unknown": [],
  "drafting": {
   "cost_prior": {
@@ -620,6 +791,20 @@
      "sha256": "d6b36ea253fd3972a19950c5ab38239c9cbd5e515ebac4b4436f324dabef4516",
      "role": "sticky_gates",
      "precision": "f32"
+    },
+    {
+     "path": "routers/mlp_k4_h512.safetensors",
+     "bytes": 1081082488,
+     "sha256": "d7fd995e7cc7a416ad4052a07cfa23aefe2971abecaffe775d8eb14d324930c1",
+     "role": "router",
+     "precision": "f16/f32"
+    },
+    {
+     "path": "derived/router.mlp_k4_h512.q8.dmr1.d7fd995e7cc7.bin",
+     "bytes": 579207168,
+     "sha256": "c11c7c10fcd03420845154b86c72f536b8b9cf74000d9392b10b018714f61106",
+     "role": "router_derived",
+     "precision": "q8"
     }
    ]
   }
@@ -643,7 +828,8 @@
  },
  "defaults": {
   "routers": [
-   "full_k4_h512"
+   "mlp_k4_h512",
+   "linear_k4"
   ],
   "names": {
    "rule": "confidence",

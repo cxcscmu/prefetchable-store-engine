@@ -12,7 +12,8 @@ static const char* PUBLISHED_DEFAULTS = R"JSON({
    },
    "priority_reads": true,
    "routers": [
-    "full_k4_h512"
+    "mlp_k4_h512",
+    "linear_k4"
    ]
   },
   "drafting": {
